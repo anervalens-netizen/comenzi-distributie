@@ -44,6 +44,11 @@ export async function runCustomerWriteContract(api, fixture) {
     db.read((tx) => tx.query(q('read', sql, pg), values));
   const write = (sql, values = [], pg = sql, db = database) =>
     db.write((tx) => tx.query(q('write', sql, pg), values));
+  // Isolated fixture setup is not application authority. The PostgreSQL driver
+  // supplies an owner client for resets and owner-only county/alias fixtures.
+  const seed = fixture.seed ?? ((action) => database.write(action));
+  const ownerWrite = (sql, values = [], pg = sql) =>
+    seed((tx) => tx.query(q('write', sql, pg), values));
   const normal = (value) =>
     typeof value === 'bigint'
       ? n(value)
@@ -138,7 +143,7 @@ export async function runCustomerWriteContract(api, fixture) {
     );
   const reset = async () => {
     now = 1000;
-    await database.write(async (tx) => {
+    await seed(async (tx) => {
       for (const table of [
         'customer_identity_aliases',
         'partner_profiles',
@@ -438,7 +443,7 @@ export async function runCustomerWriteContract(api, fixture) {
   });
   await test('customer.write.edit.county-repair-keeps-original-response-version', async () => {
     await put();
-    await write(
+    await ownerWrite(
       `INSERT INTO ${a}.location_county_overrides VALUES('customer','customer','Repaired')`,
     );
     await profile();
@@ -648,7 +653,7 @@ export async function runCustomerWriteContract(api, fixture) {
   await test('customer.write.import.alias-postcondition-refuses-whole-batch', async () => {
     await put(client('canonical', { cui: '200' }));
     await put(client(), 'warehouse-a', 0);
-    await write(
+    await ownerWrite(
       `INSERT INTO ${a}.customer_identity_aliases VALUES('customer','canonical','{}')`,
     );
     const body = importBody([client(), client('canonical', { cui: '200' })]);
@@ -666,7 +671,7 @@ export async function runCustomerWriteContract(api, fixture) {
       preview: true,
     });
     const id = preview.added[0].id;
-    await write(
+    await ownerWrite(
       `INSERT INTO ${a}.location_county_overrides VALUES('customer',?,'Repaired')`,
       [id],
       `INSERT INTO ${a}.location_county_overrides VALUES('customer',$1,'Repaired')`,

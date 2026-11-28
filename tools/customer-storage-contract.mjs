@@ -3,6 +3,35 @@
 // A future PG driver must provide the real DDL and a fresh fixture for each case.
 import assert from 'node:assert/strict';
 
+export const consumerCandidateInputs = [
+  ['a-string', '{"cui":"G"}', 1],
+  ['b-digit', '{"cui":"G1"}', 1],
+  ['c-non-ascii-digit', '{"cui":"G٠"}', 1],
+  ['d-object', '{"cui":{"g":true}}', 1],
+  ['e-object-digit', '{"cui":{"g":0}}', 1],
+  ['f-array', '{"cui":["G"]}', 1],
+  ['g-first-duplicate', '{"cui":"G","cui":"123"}', 1],
+  ['h-later-duplicate', '{"cui":"123","cui":"G"}', 1],
+  ['i-number', '{"cui":12.0}', 1],
+  ['j-null', '{"cui":null}', 1],
+  ['k-absent', '{}', 1],
+  ['l-escaped-string', '{"cui":"\\u0047"}', 1],
+  ['m-escaped-object-key', '{"cui":{"\\u0067":true}}', 1],
+  ['n-invalid-json', 'not json', 1],
+  ['o-inactive', '{"cui":"g"}', 0],
+  ['p-json5', '{cui:"G",}', 1],
+];
+
+export const consumerCandidateIds = [
+  'a-string',
+  'c-non-ascii-digit',
+  'd-object',
+  'f-array',
+  'g-first-duplicate',
+  'l-escaped-string',
+  'o-inactive',
+];
+
 const tableOrders = {
   customers: 'id',
   partner_profiles: 'customer_id',
@@ -229,13 +258,21 @@ function helpers(fixture) {
 /** All cases use wholly synthetic rows. A failed case is emitted before throw. */
 export async function runCustomerStorageContract(
   createFixture,
-  { onCase = () => {} } = {},
+  { onCase = () => {}, omitCases = new Map() } = {},
 ) {
   const results = [],
-    seen = new Set();
+    seen = new Set(),
+    notExecuted = [];
   const test = async (id, action, coverage = 'portable-storage') => {
     assert.ok(!seen.has(id), `Duplicate case ${id}`);
     seen.add(id);
+    if (omitCases.has(id)) {
+      const reason = omitCases.get(id);
+      assert.equal(typeof reason, 'string');
+      assert.ok(reason.length > 0);
+      notExecuted.push({ id, coverage, reason, passed: null });
+      return;
+    }
     const fixture = await createFixture();
     let record;
     try {
@@ -898,39 +935,14 @@ export async function runCustomerStorageContract(
   await test(
     'customer.storage.native.consumer-index-json1-predicate',
     async (h) => {
-      const inputs = [
-        ['a-string', '{"cui":"G"}', 1],
-        ['b-digit', '{"cui":"G1"}', 1],
-        ['c-non-ascii-digit', '{"cui":"G٠"}', 1],
-        ['d-object', '{"cui":{"g":true}}', 1],
-        ['e-object-digit', '{"cui":{"g":0}}', 1],
-        ['f-array', '{"cui":["G"]}', 1],
-        ['g-first-duplicate', '{"cui":"G","cui":"123"}', 1],
-        ['h-later-duplicate', '{"cui":"123","cui":"G"}', 1],
-        ['i-number', '{"cui":12.0}', 1],
-        ['j-null', '{"cui":null}', 1],
-        ['k-absent', '{}', 1],
-        ['l-escaped-string', '{"cui":"\\u0047"}', 1],
-        ['m-escaped-object-key', '{"cui":{"\\u0067":true}}', 1],
-        ['n-invalid-json', 'not json', 1],
-        ['o-inactive', '{"cui":"g"}', 0],
-        ['p-json5', '{cui:"G",}', 1],
-      ];
+      const inputs = consumerCandidateInputs;
       for (const [id, raw, active] of inputs)
         await h.insert(id, raw, 'warehouse-a', active);
       const predicate =
         "json_valid(data) AND CAST(json_extract(data,'$.cui') AS TEXT) GLOB '*[gG]*' AND CAST(json_extract(data,'$.cui') AS TEXT) NOT GLOB '*[0-9]*'";
       const query = (indexed) =>
         `SELECT id FROM ${h.t.customers}${indexed ? ' INDEXED BY idx_customers_consumer_candidates' : ''} WHERE ${predicate} ORDER BY id`;
-      const expected = [
-        'a-string',
-        'c-non-ascii-digit',
-        'd-object',
-        'f-array',
-        'g-first-duplicate',
-        'l-escaped-string',
-        'o-inactive',
-      ];
+      const expected = consumerCandidateIds;
       const automatic = await h.rows(query(false)),
         indexed = await h.rows(query(true));
       assert.deepEqual(
@@ -1035,9 +1047,15 @@ export async function runCustomerStorageContract(
     },
     'native-eligibility-edge',
   );
+  assert.equal(
+    notExecuted.length,
+    omitCases.size,
+    'Every declared omission must match one native case',
+  );
   return {
     passed: results.every((x) => x.passed),
     caseCount: results.length,
     cases: results,
+    notExecuted,
   };
 }

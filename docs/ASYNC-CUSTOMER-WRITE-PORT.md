@@ -130,10 +130,10 @@ three-operation flow. Notification publication happens after commit. A
 composable customer primitive alone does not qualify that complete flow.
 Initial seeding and offline repair utilities also require separate disposition.
 
-The PostgreSQL builder, exact object grants, parser helpers and role boundaries
-will be reviewed after the native oracle. Actual PostgreSQL qualification must
-cover the same storage effects, the closed writer's authorization and race
-contract, and failures at the transaction boundary. A nullable UNIQUE alias
-column is one candidate for preserving SQLite's nullable primary-key behavior;
-the native edge remains measured while that schema choice is evaluated.
+The prepared PostgreSQL builder, eligibility pass and explicit target qualifier
+are described in [Customer PostgreSQL preparation and qualification](POSTGRES-CUSTOMER-QUALIFICATION.md).
+Actual PostgreSQL qualification must still cover the storage effects, exact
+grants and role boundaries, the closed writer's authorization and race contract,
+and failures at the transaction boundary. The builder uses a nullable UNIQUE
+alias column; the native multiple-NULL edge remains in the target contract.
 No application selector is enabled by these source files.
