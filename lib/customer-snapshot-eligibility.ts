@@ -169,6 +169,17 @@ export function customerSourceEligibility(
     // The same enumeration validates list and count eligibility. Count adds the
     // stricter REAL-to-TEXT boundary while preserving exact integer lexemes.
     const keys = customerWarehouseCountKeys(row.data, row.warehouse_id);
+    const selected = firstMember(parts, 'warehouseIds');
+    if (selected?.startsWith('"')) {
+      // Count validation above already established this embedded JSON's strict
+      // grammar and depth. PostgreSQL decodes every quoted token, including
+      // compound descendants and object keys that enumeration does not return.
+      // Decode only this first selected membership document, never arbitrary
+      // strings or later duplicate warehouseIds members.
+      for (const token of tokens(JSON.parse(selected) as string))
+        if (token[0] === '"' && !textEligible(JSON.parse(token)))
+          return reject('decoded_json_unicode');
+    }
     if (keys.some((value) => value !== null && !textEligible(value)))
       return reject('decoded_json_unicode');
   } catch (error) {

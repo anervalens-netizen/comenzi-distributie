@@ -110,6 +110,46 @@ try {
       JSON.stringify({ warehouseIds: JSON.stringify(['a\0b']) }),
       'decoded_json_unicode',
     ],
+    [
+      'embedded-object-value-nul',
+      JSON.stringify({ warehouseIds: JSON.stringify([{ value: 'a\0b' }]) }),
+      'decoded_json_unicode',
+    ],
+    [
+      'embedded-object-value-unpaired-surrogate',
+      JSON.stringify({ warehouseIds: JSON.stringify([{ value: '\ud800' }]) }),
+      'decoded_json_unicode',
+    ],
+    [
+      'embedded-object-key-nul',
+      JSON.stringify({ warehouseIds: JSON.stringify({ ['a\0b']: 'safe' }) }),
+      'decoded_json_unicode',
+    ],
+    [
+      'embedded-object-escaped-literals',
+      JSON.stringify({
+        warehouseIds: JSON.stringify([{ ['a\\u0000b']: 'a\\u0000b\\ud800' }]),
+      }),
+      null,
+    ],
+    [
+      'first-embedded-member-safe',
+      '{"warehouseIds":' +
+        JSON.stringify(JSON.stringify(['safe'])) +
+        ',"warehouseIds":' +
+        JSON.stringify(JSON.stringify([{ value: 'a\0b' }])) +
+        '}',
+      null,
+    ],
+    [
+      'first-embedded-member-unsafe',
+      '{"warehouseIds":' +
+        JSON.stringify(JSON.stringify([{ value: 'a\0b' }])) +
+        ',"warehouseIds":' +
+        JSON.stringify(JSON.stringify(['safe'])) +
+        '}',
+      'decoded_json_unicode',
+    ],
     ['unrelated-nul', '{"metadata":"\\u0000"}', 'decoded_json_unicode'],
     ['unpaired-surrogate', '{"metadata":"\\ud800"}', 'decoded_json_unicode'],
     ['paired-surrogate', '{"metadata":"\\ud83d\\ude80"}', null],
