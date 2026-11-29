@@ -15,6 +15,7 @@ SCOPE = {'schema':'application','table':'partner_profiles'}
 class AccuracyCodecTests(unittest.TestCase):
     def test_actual_sqlite_affinity_and_native_typed_hash_are_unchanged(self):
         connection=sqlite3.connect(':memory:')
+        self.addCleanup(connection.close)
         connection.execute('CREATE TABLE sample(position_accuracy REAL)')
         values=[None,0.0,0.1,5e-324,1.7976931348623157e308,*sorted(m.ACCURACY_LABELS)]
         connection.executemany('INSERT INTO sample VALUES (?)',[(v,) for v in values])
