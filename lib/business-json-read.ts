@@ -29,3 +29,16 @@ export function postgresFirstJsonMember(expression:string,key:string):string {
   // All keys and expressions below are fixed source literals, never request SQL.
   return `(SELECT part.value FROM pg_catalog.json_each(CASE WHEN pg_catalog.json_typeof(${expression})='object' THEN ${expression} ELSE '{}'::json END) WITH ORDINALITY AS part(key,value,position) WHERE part.key='${key}' ORDER BY part.position LIMIT 1)`;
 }
+
+/** Native json_each rows for a fixed SQL expression, including objects/scalars. */
+export function postgresJsonEach(expression:string):string {
+  return `(SELECT (item.position-1)::text AS key,item.value,(item.position-1) AS number_key,item.position
+    FROM pg_catalog.json_array_elements(CASE WHEN pg_catalog.json_typeof(${expression})='array'
+      THEN ${expression} ELSE '[]'::json END) WITH ORDINALITY AS item(value,position)
+    UNION ALL
+    SELECT item.key,item.value,NULL::bigint,item.position FROM pg_catalog.json_each(
+      CASE WHEN pg_catalog.json_typeof(${expression})='object' THEN ${expression} ELSE '{}'::json END)
+      WITH ORDINALITY AS item(key,value,position)
+    UNION ALL SELECT NULL::text,${expression},NULL::bigint,1::bigint
+      WHERE pg_catalog.json_typeof(${expression}) NOT IN ('array','object'))`;
+}

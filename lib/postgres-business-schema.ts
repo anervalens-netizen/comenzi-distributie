@@ -84,6 +84,7 @@ export function postgresBusinessSchemaPlan(options: PostgresBusinessSchemaOption
   const reports = reportingDomains.map(domain => postgresReportingSchema({
     domain, schema: domain, ownerRole: application.ownerRole,
     readerRole: application.writerRole, writerRole: sales.importerRole,
+    additionalReaderRoles: [application.readerRole],
   }));
   const projection = postgresBusinessProjectionSchema({...application, importerRole: sales.importerRole, manifest});
   const importAuthority = postgresBusinessImportAuthority({applicationSchema: application.schema,

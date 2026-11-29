@@ -31,6 +31,11 @@ assert(history.createStatements.some(sql=>sql.includes('WITH (security_invoker=t
 assert.throws(()=>postgresReportingSchema({...options,domain:'unknown',schema:'history'}));
 assert.throws(()=>postgresReportingSchema({...options,domain:'history',schema:'public'}));
 assert.throws(()=>postgresReportingSchema({...options,domain:'history',schema:'history',writerRole:options.ownerRole}));
+assert.throws(()=>postgresReportingSchema({...options,domain:'history',schema:'history',additionalReaderRoles:[options.writerRole]}),/distinct/);
+assert.throws(()=>postgresReportingSchema({...options,domain:'history',schema:'history',additionalReaderRoles:['unsafe-role']}));
+const secondary=postgresReportingSchema({...options,domain:'history',schema:'history',additionalReaderRoles:['synthetic_readonly']});
+assert(secondary.activateStatements.includes('GRANT USAGE ON SCHEMA "history" TO "synthetic_reader", "synthetic_readonly", "synthetic_importer"'));
+assert(secondary.activateStatements.some(sql=>sql.includes('a.grantee=ANY(reader_ids)')&&sql.includes("a.privilege_type<>'SELECT'")));
 
 // Optional metadata-only fixture, captured from actual SQLite catalogs. It has
 // no business rows. Its independent CREATE statements are executed only in

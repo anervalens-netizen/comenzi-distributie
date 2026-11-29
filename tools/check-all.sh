@@ -45,6 +45,7 @@ node tools/test-finalization-shared-inputs.mjs
 node tools/test-leave-repository-async.mjs
 node tools/test-manager-ai-analysis-projection.mjs
 node tools/test-manager-ai-billing-async.mjs
+node tools/test-manager-ai-report-reads.mjs
 node tools/test-manager-ai-chat-repository-async.mjs
 node tools/test-operational-status-postgres.mjs
 node tools/test-order-draft-sqlite.mjs

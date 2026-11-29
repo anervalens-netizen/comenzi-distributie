@@ -6,6 +6,7 @@ import type {AiScope} from './manager-ai-data';
 import type {AiSource, AiSourceRow} from './manager-ai-query';
 import {db,fail} from './server';
 import {stockForWarehouses} from './stock-server';
+import {managerWarehouseScopeQuery,managerOrderLinesQuery,managerTransferLinesQuery,managerInventoryLinesQuery} from './manager-ai-report-queries';
 
 const day = new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Europe/Bucharest'});
 const date = (timestamp:string) => day.format(new Date(timestamp));
@@ -19,10 +20,7 @@ type Warehouse = {id:string;name:string|null;site:string|null};
 
 async function warehouseScope(scope:AiScope):Promise<Warehouse[]> {
   const constraint = selected(scope.filter?.warehouseIds);
-  const result = await db().prepare(`SELECT warehouse_id id,MAX(warehouse_name) name,
-    CASE WHEN COUNT(DISTINCT site_code)=1 THEN MAX(site_code) ELSE NULL END site
-    FROM users WHERE role='agent' AND active=1 AND warehouse_id IS NOT NULL
-    AND (? IS NULL OR warehouse_id IN (SELECT value FROM json_each(?))) GROUP BY warehouse_id ORDER BY warehouse_id`)
+  const result = await db().prepare(managerWarehouseScopeQuery)
     .bind(constraint,constraint).all<Warehouse>();
   return result.results;
 }
@@ -64,28 +62,7 @@ export async function managerAiOperations(
   const {start,end} = bucharestMonthUtcRange(month), agents = selected(scope.filter?.agentIds);
   let rows:AiSourceRow[];
   if (dataset==='orders') {
-    const result = await db().prepare(`SELECT o.number document,COALESCE(o.finalized_at,o.created_at) at,o.status phase,o.kind,
-      json_extract(o.payload,'$.warehouseName') warehouse,json_extract(line.value,'$.code') sku,
-      json_extract(line.value,'$.name') product,json_extract(line.value,'$.quantity') units,NULL simZeroUnits
-      FROM orders o JOIN json_each(o.payload, '$.items') line
-      WHERE o.kind IN ('accessories','stands','combined') AND o.status IN ('draft','finalized')
-      AND COALESCE(o.finalized_at,o.created_at)>=? AND COALESCE(o.finalized_at,o.created_at)<?
-      AND (? IS NULL OR o.user_id IN (SELECT value FROM json_each(?)))
-      UNION ALL
-      SELECT o.number,COALESCE(o.finalized_at,o.created_at),o.status,o.kind,
-      json_extract(o.payload,'$.warehouseName'),json_extract(line.value,'$.code'),
-      json_extract(line.value,'$.name'),json_extract(line.value,'$.quantity'),NULL
-      FROM orders o JOIN json_each(o.payload, '$.standItems') line
-      WHERE o.kind='combined' AND o.status IN ('draft','finalized')
-      AND COALESCE(o.finalized_at,o.created_at)>=? AND COALESCE(o.finalized_at,o.created_at)<?
-      AND (? IS NULL OR o.user_id IN (SELECT value FROM json_each(?)))
-      UNION ALL
-      SELECT o.number,COALESCE(o.finalized_at,o.created_at),o.status,o.kind,
-      json_extract(o.payload,'$.warehouseName'),NULL,'SIM 0 Vodafone',NULL,COALESCE(json_array_length(o.payload,'$.serials'),0)
-      FROM orders o WHERE ? AND o.kind IN ('sim','combined') AND o.status IN ('draft','finalized')
-      AND COALESCE(o.finalized_at,o.created_at)>=? AND COALESCE(o.finalized_at,o.created_at)<?
-      AND (? IS NULL OR o.user_id IN (SELECT value FROM json_each(?)))
-      AND (o.kind='sim' OR json_array_length(o.payload,'$.serials')>0) ORDER BY at,document LIMIT ?`)
+    const result = await db().prepare(managerOrderLinesQuery)
       .bind(start,end,agents,agents,start,end,agents,agents,Number(!!options),start,end,agents,agents,limit).all<OrdersLine>();
     assertOperationBudget(result.results.length,max);
     rows=result.results.filter(row=>include(row.sku)).map(row=>({month,date:date(row.at),document:row.document,
@@ -93,15 +70,7 @@ export async function managerAiOperations(
       ...(row.simZeroUnits!==null?{group:'vodafone_0'}:{})}));
   } else if (dataset==='transfers') {
     const warehouses=selected(scope.filter?.warehouseIds);
-    const result = await db().prepare(`SELECT json_extract(s.value,'$.number') document,json_extract(s.value,'$.finalizedAt') at,
-      json_extract(s.value,'$.source.warehouseName') warehouse,
-      CASE WHEN (? IS NULL OR json_extract(s.value,'$.destination.warehouseId') IN (SELECT value FROM json_each(?)))
-        THEN json_extract(s.value,'$.destination.warehouseName') ELSE NULL END target,
-      json_extract(line.value,'$.code') sku,json_extract(line.value,'$.name') product,json_extract(line.value,'$.quantity') units
-      FROM settings s JOIN json_each(s.value,'$.lines') line
-      WHERE s.key LIKE 'transfer-v1:%' AND json_extract(s.value,'$.status')='finalized'
-      AND json_extract(s.value,'$.finalizedAt')>=? AND json_extract(s.value,'$.finalizedAt')<?
-      AND (? IS NULL OR json_extract(s.value,'$.source.agentId') IN (SELECT value FROM json_each(?))) ORDER BY at,document LIMIT ?`)
+    const result = await db().prepare(managerTransferLinesQuery)
       .bind(warehouses,warehouses,start,end,agents,agents,limit).all<TransferLine>();
     assertOperationBudget(result.results.length,max);
     rows=result.results.filter(row=>include(row.sku)).map(row=>({month,date:date(row.at),document:row.document,warehouse:row.warehouse,
@@ -109,13 +78,7 @@ export async function managerAiOperations(
   } else {
     const warehouses=await warehouseScope(scope);
     const names=new Map(warehouses.map(warehouse=>[warehouse.id,warehouse.name]));
-    const result=await db().prepare(`SELECT json_extract(s.value,'$.finalizedAt') at,json_extract(s.value,'$.warehouseId') warehouseId,
-      json_extract(line.value,'$.code') sku,json_extract(line.value,'$.name') product,json_extract(line.value,'$.expected') expected,
-      json_extract(line.value,'$.counted') counted
-      FROM settings s JOIN json_each(s.value,'$.lines') line
-      WHERE s.key LIKE 'inventory-v1:%' AND json_extract(s.value,'$.status')='finalized'
-      AND json_extract(s.value,'$.finalizedAt')>=? AND json_extract(s.value,'$.finalizedAt')<?
-      AND json_extract(s.value,'$.warehouseId') IN (SELECT value FROM json_each(?)) ORDER BY at,warehouseId LIMIT ?`)
+    const result=await db().prepare(managerInventoryLinesQuery)
       .bind(start,end,JSON.stringify([...names.keys()]),limit).all<InventoryLine>();
     assertOperationBudget(result.results.length,max);
     rows=result.results.filter(row=>include(row.sku)).map(row=>({month,date:date(row.at),warehouse:names.get(row.warehouseId)??null,

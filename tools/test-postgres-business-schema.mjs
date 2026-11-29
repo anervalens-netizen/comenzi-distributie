@@ -37,7 +37,8 @@ try {
     usage: api.postgresUsageSchema({...application, schema: 'usage'}),
   };
   const reports = api.reportingDomains.map(domain => api.postgresReportingSchema({domain, schema: domain,
-    ownerRole: application.ownerRole, readerRole: application.writerRole, writerRole: sales.importerRole}));
+    ownerRole: application.ownerRole, readerRole: application.writerRole, writerRole: sales.importerRole,
+    additionalReaderRoles: [application.readerRole]}));
   const tables = {application: ['authority', 'customer', 'order', 'notification', 'chat', 'additions', 'crm']
     .flatMap(key => native[key].tables), sales: native.sales.tables, usage: native.usage.tables,
     ...Object.fromEntries(reports.map(report => [report.domain, report.tables]))};

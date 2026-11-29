@@ -6,7 +6,7 @@ export type ReportingColumn=Readonly<{name:string;type:'text'|'bigint'|'double p
 export type ReportingForeignKey=Readonly<{columns:readonly string[];target:string;targetColumns:readonly string[];onUpdate:string;onDelete:string}>;
 export type ReportingIndex=Readonly<{name:string;unique:boolean;expression:string;where?:string}>;
 export type ReportingTable=Readonly<{name:string;columns:readonly ReportingColumn[];primaryKey:readonly string[];uniqueKeys:readonly(readonly string[])[];foreignKeys:readonly ReportingForeignKey[];checks:readonly string[];indexes:readonly ReportingIndex[]}>;
-export type ReportingSchemaOptions=Readonly<{domain:ReportingDomain;schema:string;ownerRole:string;readerRole:string;writerRole:string}>;
+export type ReportingSchemaOptions=Readonly<{domain:ReportingDomain;schema:string;ownerRole:string;readerRole:string;writerRole:string;additionalReaderRoles?:readonly string[]}>;
 export type ReportingSchemaPlan=Readonly<{
   version:'postgres-reporting-schema-v1';domain:ReportingDomain;schema:string;
   definitions:readonly ReportingTable[];tables:readonly string[];views:readonly string[];sequences:readonly string[];
@@ -114,18 +114,20 @@ function identifier(value:string):string {
  */
 export function postgresReportingSchema(options:ReportingSchemaOptions):ReportingSchemaPlan {
   const {domain,schema,ownerRole,readerRole,writerRole}=options;
-  const tables=reportingTableDefinitions(domain),s=identifier(schema),owner=identifier(ownerRole),reader=identifier(readerRole),writer=identifier(writerRole);
-  if(new Set([ownerRole,readerRole,writerRole]).size!==3)throw new Error('Reporting roles must be distinct');
-  const roleNames=[ownerRole,readerRole,writerRole].map(name=>`'${name}'`).join(',');
+  const readerRoles=[readerRole,...options.additionalReaderRoles??[]];
+  const tables=reportingTableDefinitions(domain),s=identifier(schema),owner=identifier(ownerRole),reader=readerRoles.map(identifier).join(', '),writer=identifier(writerRole);
+  const roles=[ownerRole,...readerRoles,writerRole];
+  if(new Set(roles).size!==roles.length)throw new Error('Reporting roles must be distinct');
+  const roleNames=roles.map(name=>`'${name}'`).join(','),readerNames=readerRoles.map(name=>`'${name}'`).join(',');
   const table=(name:string)=>s+'.'+sqlIdentifier(name),columns=(names:readonly string[])=>names.map(sqlIdentifier).join(',');
   const createStatements:string[]=[`DO $reporting_roles$ BEGIN
  PERFORM pg_catalog.set_config('search_path','pg_catalog',true);
- IF (SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN (${roleNames}))<>3
+ IF (SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN (${roleNames}))<>${roles.length}
  OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname IN (${roleNames}) AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
  OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='${ownerRole}' AND rolcanlogin) THEN
   RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='Reporting roles require explicit nonadministrative provisioning';
  END IF;
- IF EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname<>'${readerRole}' AND pg_catalog.pg_has_role('${readerRole}',r.oid,'MEMBER'))
+ IF ${readerRoles.map(role=>`EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname<>'${role}' AND pg_catalog.pg_has_role('${role}',r.oid,'MEMBER'))`).join('\n OR ')}
  OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname NOT IN ('${writerRole}','${readerRole}') AND pg_catalog.pg_has_role('${writerRole}',r.oid,'MEMBER'))
  OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname<>'${ownerRole}' AND pg_catalog.pg_has_role('${ownerRole}',r.oid,'MEMBER'))
  OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE NOT r.rolsuper AND r.rolname NOT IN ('${ownerRole}',current_user,session_user) AND pg_catalog.pg_has_role(r.oid,'${ownerRole}','MEMBER'))
@@ -187,7 +189,7 @@ END $history_revision$`,
  IF (SELECT count(*) FROM ${revisionTable} WHERE id=1)<>1 THEN
   RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Copy the original history epoch and revision before activation';
  END IF;
- IF pg_catalog.has_function_privilege('${readerRole}','${schema}.bump_history_revision()','EXECUTE')
+ IF ${readerRoles.map(role=>`pg_catalog.has_function_privilege('${role}','${schema}.bump_history_revision()','EXECUTE')`).join('\n OR ')}
  OR pg_catalog.has_function_privilege('${writerRole}','${schema}.bump_history_revision()','EXECUTE') THEN
   RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='History revision function is owner-only';
  END IF;
@@ -200,18 +202,18 @@ END $history_copy$`);
   }
   for(const name of views)activateStatements.push(`GRANT SELECT ON TABLE ${table(name)} TO ${reader}, ${writer}`);
   const names=[...tables.map(value=>value.name),...views].map(name=>`'${name}'`).join(',');
-  activateStatements.push(`DO $reporting_acl$ DECLARE owner_id oid;reader_id oid;writer_id oid;BEGIN
+  activateStatements.push(`DO $reporting_acl$ DECLARE owner_id oid;reader_ids oid[];writer_id oid;BEGIN
  SELECT oid INTO STRICT owner_id FROM pg_catalog.pg_roles WHERE rolname='${ownerRole}';
- SELECT oid INTO STRICT reader_id FROM pg_catalog.pg_roles WHERE rolname='${readerRole}';
+ SELECT array_agg(oid) INTO STRICT reader_ids FROM pg_catalog.pg_roles WHERE rolname IN (${readerNames});
  SELECT oid INTO STRICT writer_id FROM pg_catalog.pg_roles WHERE rolname='${writerRole}';
- IF pg_catalog.has_schema_privilege('${readerRole}','${schema}','CREATE') OR pg_catalog.has_schema_privilege('${writerRole}','${schema}','CREATE')
+ IF ${readerRoles.map(role=>`pg_catalog.has_schema_privilege('${role}','${schema}','CREATE') OR NOT pg_catalog.has_schema_privilege('${role}','${schema}','USAGE')`).join('\n OR ')} OR pg_catalog.has_schema_privilege('${writerRole}','${schema}','CREATE')
  OR (SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='${schema}' AND c.relname IN (${names}) AND c.relkind IN('r','v') AND c.relowner=owner_id)<>${tables.length+views.length}
  OR EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
    CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
    WHERE n.nspname='${schema}' AND c.relname IN (${names}) AND a.grantee<>owner_id
-   AND (a.grantor<>owner_id OR a.is_grantable OR a.grantee NOT IN(reader_id,writer_id)
+   AND (a.grantor<>owner_id OR a.is_grantable OR NOT (a.grantee=ANY(reader_ids) OR a.grantee=writer_id)
      OR a.privilege_type NOT IN('SELECT','INSERT','UPDATE','DELETE')
-     OR (a.grantee=reader_id AND a.privilege_type<>'SELECT')
+     OR (a.grantee=ANY(reader_ids) AND a.privilege_type<>'SELECT')
      OR ((c.relname='history_revision' OR c.relkind='v') AND a.privilege_type<>'SELECT')))
  OR EXISTS(SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='${schema}' AND c.relname IN (${names}) AND a.attacl IS NOT NULL) THEN
