@@ -1,3 +1,5 @@
+import {sqlQuery,safeSqlInteger} from './sql-database';
+import {postgresFirstJsonMember} from './business-json-read';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   db,
@@ -67,7 +69,7 @@ const validEmail = (s: string) =>
 const now = () => new Date().toISOString();
 async function hrEmail() {
   const row = await db()
-    .prepare("SELECT value FROM settings WHERE key='leave-mail-to-v1'")
+    .prepare(sqlQuery('read',"SELECT value FROM settings WHERE key='leave-mail-to-v1'","SELECT value FROM \"application\".settings WHERE key='leave-mail-to-v1'"))
     .first<{ value: string }>();
   return row?.value || '';
 }
@@ -110,7 +112,7 @@ function profileView(
     email: emailById.get(id) || email,
   }));
   const verified =
-    !!p.verified &&
+    safeSqlInteger(p.verified)!==0 &&
     approvers.length > 0 &&
     sameApprovers(saved, eligible) &&
     saved.every((approver) => validEmail(approver.email));
@@ -125,7 +127,7 @@ function profileView(
     holidayCalendar: p.holiday_calendar,
     extraHolidays: JSON.parse(p.extra_holidays),
     verified,
-    revision: p.revision,
+    revision: safeSqlInteger(p.revision),
   };
 }
 function snapshotApprovers(
@@ -156,7 +158,7 @@ function view(r: Row, user: User): LeaveRecord {
     approverId: r.approver_id,
     startDate: r.start_date,
     endDate: r.end_date,
-    days: r.days,
+    days: safeSqlInteger(r.days),
     status: r.status,
     snapshot,
     signedAt: r.signed_at,
@@ -164,26 +166,27 @@ function view(r: Row, user: User): LeaveRecord {
     decisionNote: r.decision_note,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-    revision: r.revision,
+    revision: safeSqlInteger(r.revision),
     canDecide,
   };
 }
 function scope(user: User, alias = 'r') {
   return user.role === 'agent'
-    ? { sql: alias + '.agent_id=?', args: [user.id] }
+    ? { sql: alias + '.agent_id=?', args: [user.id],postgresql:(offset=0)=>alias+'.agent_id=$'+(offset+1) }
     : isGlobalManager(user)
-      ? { sql: '1=1', args: [] }
+      ? { sql: '1=1', args: [],postgresql:()=> 'TRUE' }
       : {
           sql:
             'EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=' +
             alias +
             '.agent_id)',
           args: [user.id],
+          postgresql:(offset=0)=>'EXISTS (SELECT 1 FROM \"application\".manager_agents ma WHERE ma.manager_id=$'+(offset+1)+' AND ma.agent_id='+alias+'.agent_id)',
         };
 }
 async function profile(agentId: string) {
   const row = await db()
-    .prepare('SELECT * FROM employee_profiles WHERE user_id=?')
+    .prepare(sqlQuery('read','SELECT * FROM employee_profiles WHERE user_id=?','SELECT * FROM "application".employee_profiles WHERE user_id=$1'))
     .bind(agentId)
     .first<ProfileRow>();
   if (!row)
@@ -191,16 +194,16 @@ async function profile(agentId: string) {
       409,
       'Profilul angajatului nu este încă disponibil. Managerul îl poate configura.',
     );
-  return row;
+  return {...row,verified:safeSqlInteger(row.verified),revision:safeSqlInteger(row.revision)};
 }
 // All current active assigned managers are required. Global decision access is
 // handled by the authorization predicate, independently of email recipients.
-function eligibleManagers(agentExpr: string) {
+function eligibleManagers(agentExpr: string,postgresql=false) {
   const assigned =
     'SELECT assigned.id FROM manager_agents ma JOIN users assigned ON assigned.id=ma.manager_id WHERE ma.agent_id=' +
     agentExpr +
     " AND assigned.active=1 AND assigned.role='manager'";
-  return assigned;
+  return postgresql ? 'SELECT assigned.id FROM \"application\".manager_agents ma JOIN \"application\".users assigned ON assigned.id=ma.manager_id WHERE ma.agent_id='+agentExpr+" AND assigned.active=1 AND assigned.role='manager'" : assigned;
 }
 function uniqueEmails(emails: string[]) {
   const distinct = new Map<string, string>();
@@ -225,12 +228,15 @@ async function choicesByAgent(agentIds: string[]) {
   const result = new Map<string, ManagerChoice[]>();
   if (!agentIds.length) return result;
   const rows = await db()
-    .prepare(
+    .prepare(sqlQuery('read',
       'SELECT a.value agentId,m.id,m.name,s.value FROM json_each(?) a JOIN users m ON m.id IN (' +
         eligibleManagers('a.value') +
         ') ' +
         "LEFT JOIN settings s ON s.key='manager-mail:'||m.id ORDER BY m.name COLLATE NOCASE,m.id",
-    )
+      `SELECT a.value "agentId",m.id,m.name,s.value FROM json_array_elements_text($1::json) AS a(value)
+        JOIN "application".users m ON m.id IN (${eligibleManagers('a.value',true)})
+        LEFT JOIN "application".settings s ON s.key='manager-mail:'||m.id
+        ORDER BY translate(m.name,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz') COLLATE "C",m.id`))
     .bind(JSON.stringify(agentIds))
     .all<{ agentId: string; id: string; name: string; value: string | null }>();
   for (const row of rows.results) {
@@ -262,35 +268,41 @@ function approverSetGuard(agentId: string, approvers: Approver[]) {
       eligible +
       ')))',
     args: [agentId, JSON.stringify(approvers.map((approver) => approver.id))],
+    postgresql:(offset=0)=>`EXISTS (SELECT 1 FROM (SELECT $${offset+1}::text AS agent_id,$${offset+2}::json AS ids) expected
+      WHERE (SELECT COUNT(*) FROM (${eligibleManagers('expected.agent_id',true)}) AS eligible)=json_array_length(expected.ids)
+      AND NOT EXISTS (SELECT 1 FROM json_array_elements_text(expected.ids) AS a(value) WHERE a.value NOT IN (${eligibleManagers('expected.agent_id',true)})))`,
   };
 }
 async function profiles(user: User, params = new URLSearchParams()) {
   const filter =
     user.role === 'agent'
-      ? { sql: 'u.id=?', args: [user.id] }
+      ? { sql: 'u.id=?', args: [user.id], pg:'u.id=$1' }
       : isGlobalManager(user)
-        ? { sql: '1=1', args: [] }
+        ? { sql: '1=1', args: [], pg:'TRUE' }
         : {
             sql: 'EXISTS(SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=u.id)',
+            pg:'EXISTS(SELECT 1 FROM \"application\".manager_agents ma WHERE ma.manager_id=$1 AND ma.agent_id=u.id)',
             args: [user.id],
           };
   const selectedAgent = params.get('agentId'),
     selectedManager = params.get('managerId');
   if (selectedAgent) {
     filter.sql += ' AND u.id=?';
+    filter.pg += ' AND u.id=$'+(filter.args.length+1);
     filter.args.push(selectedAgent);
   }
   if (selectedManager) {
     filter.sql +=
       ' AND EXISTS(SELECT 1 FROM manager_agents chosen WHERE chosen.manager_id=? AND chosen.agent_id=u.id)';
+    filter.pg += ' AND EXISTS(SELECT 1 FROM \"application\".manager_agents chosen WHERE chosen.manager_id=$'+(filter.args.length+1)+' AND chosen.agent_id=u.id)';
     filter.args.push(selectedManager);
   }
   const rows = await db()
-    .prepare(
+    .prepare(sqlQuery('read',
       "SELECT p.* FROM employee_profiles p JOIN users u ON u.id=p.user_id WHERE u.role='agent' AND u.active=1 AND " +
         filter.sql +
         ' ORDER BY p.legal_name,p.user_id',
-    )
+      `SELECT p.* FROM "application".employee_profiles p JOIN "application".users u ON u.id=p.user_id WHERE u.role='agent' AND u.active=1 AND ${filter.pg} ORDER BY p.legal_name,p.user_id`))
     .bind(...filter.args)
     .all<ProfileRow>();
   const choices = await choicesByAgent(rows.results.map((row) => row.user_id));
@@ -316,11 +328,11 @@ async function get(id: string, user: User) {
   if (!uuid(id)) fail(404, 'Cererea nu a fost găsită.');
   const s = scope(user),
     row = await db()
-      .prepare('SELECT r.* FROM leave_requests r WHERE r.id=? AND ' + s.sql)
+      .prepare(sqlQuery('read','SELECT r.* FROM leave_requests r WHERE r.id=? AND ' + s.sql,'SELECT r.* FROM "application".leave_requests r WHERE r.id=$1 AND '+s.postgresql(1)))
       .bind(id, ...s.args)
       .first<Row>();
   if (!row) fail(404, 'Cererea nu a fost găsită.');
-  return row;
+  return {...row,days:safeSqlInteger(row.days),revision:safeSqlInteger(row.revision)};
 }
 function requirePdfProfileText(legalName: string, employer: string) {
   if (!leavePdfSupportsText(legalName) || !leavePdfSupportsText(employer))
@@ -401,6 +413,8 @@ function profileGuard(
       "AND EXISTS(SELECT 1 FROM settings WHERE key='leave-mail-to-v1' AND value=?) AND " +
       managers.sql,
     args: [agentId, snapshot.profileRevision, snapshot.to, ...managers.args],
+    postgresql:(offset=0)=>`EXISTS(SELECT 1 FROM "application".employee_profiles p JOIN "application".users a ON a.id=p.user_id WHERE p.user_id=$${offset+1} AND p.revision=$${offset+2} AND p.verified=1 AND a.active=1 AND a.role='agent')
+      AND EXISTS(SELECT 1 FROM "application".settings WHERE key='leave-mail-to-v1' AND value=$${offset+3}) AND ${managers.postgresql(offset+3)}`,
   };
 }
 function eventInsert(
@@ -412,10 +426,10 @@ function eventInsert(
   time: string,
 ) {
   return db()
-    .prepare(
+    .prepare(sqlQuery('write',
       'INSERT INTO leave_events(id,request_id,actor_id,action,note,created_at) SELECT ?,?,?,?,?,? WHERE changes()=1',
-    )
-    .bind(id, requestId, user.id, action, note, time);
+      'INSERT INTO "application".leave_events(id,request_id,actor_id,action,note,created_at) VALUES ($1,$2,$3,$4,$5,$6)'))
+    .bind(id, requestId, user.id, action, note, time).whenPreviousChanged();
 }
 function conflict(): never {
   fail(
@@ -524,6 +538,7 @@ function leaveNotifications(
   const guard = {
     sql: 'EXISTS(SELECT 1 FROM leave_events WHERE id=?)',
     args: [eventId],
+    postgresql:(offset=0)=>'EXISTS(SELECT 1 FROM \"application\".leave_events WHERE id=$'+(offset+1)+')',
   };
   return ids.map((recipientId) =>
     notificationInsert(
@@ -591,13 +606,15 @@ async function submit(
   const guard = operationalWriteGuard(req, user, { agentId: user.id }),
     pg = profileGuard(user.id, row.approver_id, snapshot);
   const changed = db()
-    .prepare(
+    .prepare(sqlQuery('write',
       "UPDATE leave_requests SET status='submitted',signature=?,signed_at=?,submitted_at=?,updated_at=?,revision=revision+1 WHERE id=? AND agent_id=? AND status='draft' AND revision=? AND " +
         guard.sql +
         ' AND ' +
         pg.sql +
         " AND NOT EXISTS(SELECT 1 FROM leave_requests other WHERE other.agent_id=leave_requests.agent_id AND other.id<>leave_requests.id AND other.status IN ('submitted','approved') AND other.start_date<=leave_requests.end_date AND other.end_date>=leave_requests.start_date)",
-    )
+      `UPDATE "application".leave_requests SET status='submitted',signature=$1,signed_at=$2,submitted_at=$3,updated_at=$4,revision=revision+1 WHERE id=$5 AND agent_id=$6 AND status='draft' AND revision=$7
+        AND ${guard.postgresql(7)} AND ${pg.postgresql(7+guard.args.length)}
+        AND NOT EXISTS(SELECT 1 FROM "application".leave_requests other WHERE other.agent_id=leave_requests.agent_id AND other.id<>leave_requests.id AND other.status IN ('submitted','approved') AND other.start_date<=leave_requests.end_date AND other.end_date>=leave_requests.start_date)`))
     .bind(
       signature ? JSON.stringify(signature) : null,
       time,
@@ -612,6 +629,7 @@ async function submit(
   const eventGuard = {
     sql: 'EXISTS(SELECT 1 FROM leave_events WHERE id=?)',
     args: [eventId],
+    postgresql:(offset=0)=>'EXISTS(SELECT 1 FROM \"application\".leave_events WHERE id=$'+(offset+1)+')',
   };
   const result = await db().batch([
     changed,
@@ -626,10 +644,10 @@ async function submit(
       time,
     ),
     db()
-      .prepare(
+      .prepare(sqlQuery('write',
         "INSERT INTO leave_documents(request_id,version,kind,content,mime,digest,created_at) SELECT ?,?,'signed',?,'application/pdf',?,? WHERE " +
           eventGuard.sql,
-      )
+        `INSERT INTO "application".leave_documents(request_id,version,kind,content,mime,digest,created_at) SELECT $1,$2,'signed',$3,'application/pdf',$4,$5 WHERE ${eventGuard.postgresql(5)}`))
       .bind(
         row.id,
         newVersion,
@@ -668,11 +686,11 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
     if (!validEmail(to)) fail(400, 'Adresă HR invalidă.');
     const guard = operationalWriteGuard(req, user, { globalOnly: true });
     const result = await db()
-      .prepare(
+      .prepare(sqlQuery('write',
         "INSERT INTO settings(key,value) SELECT 'leave-mail-to-v1',? WHERE " +
           guard.sql +
           ' ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-      )
+        `INSERT INTO "application".settings(key,value) SELECT 'leave-mail-to-v1',$1 WHERE ${guard.postgresql(1)} ON CONFLICT(key) DO UPDATE SET value=excluded.value`))
       .bind(to, ...guard.args)
       .run();
     if (!result.meta.changes) conflict();
@@ -751,12 +769,12 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       version = revision(body.revision),
       managers = approverSetGuard(action, saved);
     const result = await db()
-      .prepare(
+      .prepare(sqlQuery('write',
         'UPDATE employee_profiles SET legal_name=?,employer=?,email=?,approver_id=?,approver_email=?,approvers=?,holiday_calendar=?,extra_holidays=?,verified=?,revision=revision+1,updated_at=? WHERE user_id=? AND revision=? AND ' +
           guard.sql +
           ' AND ' +
           managers.sql,
-      )
+        `UPDATE "application".employee_profiles SET legal_name=$1,employer=$2,email=$3,approver_id=$4,approver_email=$5,approvers=$6,holiday_calendar=$7,extra_holidays=$8,verified=$9,revision=revision+1,updated_at=$10 WHERE user_id=$11 AND revision=$12 AND ${guard.postgresql(12)} AND ${managers.postgresql(12+guard.args.length)}`))
       .bind(
         legalName,
         employer,
@@ -800,10 +818,12 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
   if (!id && req.method === 'GET') {
     const s = scope(user),
       clauses = [s.sql],
+      pgClauses = [s.postgresql(0)],
       args: (string | number)[] = [...s.args];
     const agentId = url.searchParams.get('agentId');
     if (agentId) {
       clauses.push('r.agent_id=?');
+      pgClauses.push('r.agent_id=$'+(args.length+1));
       args.push(agentId);
     }
     const managerId = url.searchParams.get('managerId');
@@ -811,6 +831,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       clauses.push(
         'EXISTS(SELECT 1 FROM manager_agents mm WHERE mm.manager_id=? AND mm.agent_id=r.agent_id)',
       );
+      pgClauses.push('EXISTS(SELECT 1 FROM \"application\".manager_agents mm WHERE mm.manager_id=$'+(args.length+1)+' AND mm.agent_id=r.agent_id)');
       args.push(managerId);
     }
     const month = url.searchParams.get('month'),
@@ -825,10 +846,12 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
           .toISOString()
           .slice(0, 10);
       clauses.push('r.end_date>=? AND r.start_date<=?');
+      pgClauses.push(`r.end_date>=$${args.length+1} AND r.start_date<=$${args.length+2}`);
       args.push(start, end);
     } else if (year) {
       if (!/^\d{4}$/.test(year)) fail(400, 'An invalid.');
       clauses.push('r.end_date>=? AND r.start_date<=?');
+      pgClauses.push(`r.end_date>=$${args.length+1} AND r.start_date<=$${args.length+2}`);
       args.push(year + '-01-01', year + '-12-31');
     }
     if (status && status !== 'all') {
@@ -839,6 +862,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       )
         fail(400, 'Status invalid.');
       clauses.push('r.status=?');
+      pgClauses.push('r.status=$'+(args.length+1));
       args.push(status);
     }
     const offset = Math.max(
@@ -851,19 +875,19 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       );
     if (!Number.isInteger(offset) || !Number.isInteger(limit))
       fail(400, 'Paginare invalidă.');
-    const where = clauses.join(' AND '),
+    const where = clauses.join(' AND '),pgWhere=pgClauses.join(' AND '),
       rows = await db()
-        .prepare(
+        .prepare(sqlQuery('read',
           'SELECT r.* FROM leave_requests r WHERE ' +
             where +
             ' ORDER BY r.created_at DESC,r.id DESC LIMIT ? OFFSET ?',
-        )
+          `SELECT r.* FROM "application".leave_requests r WHERE ${pgWhere} ORDER BY r.created_at DESC,r.id DESC LIMIT $${args.length+1} OFFSET $${args.length+2}`))
         .bind(...args, limit, offset)
         .all<Row>();
-    const total = (await db()
-      .prepare('SELECT COUNT(*) n FROM leave_requests r WHERE ' + where)
+    const total = safeSqlInteger((await db()
+      .prepare(sqlQuery('read','SELECT COUNT(*) n FROM leave_requests r WHERE ' + where,'SELECT COUNT(*) n FROM "application".leave_requests r WHERE '+pgWhere))
       .bind(...args)
-      .first<{ n: number }>())!.n;
+      .first<{ n: number }>())!.n);
     return response({
       items: rows.results.map((r) => view(r, user)),
       total,
@@ -882,10 +906,10 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
     const guard = operationalWriteGuard(req, user, { agentId: user.id });
     const replay = () =>
       db()
-        .prepare(
+        .prepare(sqlQuery('read',
           'SELECT * FROM leave_requests WHERE id=? AND agent_id=? AND start_date=? AND end_date=? AND ' +
             guard.sql,
-        )
+          `SELECT * FROM "application".leave_requests WHERE id=$1 AND agent_id=$2 AND start_date=$3 AND end_date=$4 AND ${guard.postgresql(4)}`))
         .bind(requestId, user.id, start, end, ...guard.args)
         .first<Row>();
     const existing = await replay();
@@ -896,13 +920,13 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       eventId = randomUUID();
     const result = await db().batch([
       db()
-        .prepare(
+        .prepare(sqlQuery('write',
           "INSERT INTO leave_requests(id,agent_id,approver_id,start_date,end_date,days,status,snapshot,created_at,updated_at) SELECT ?,?,?,?,?,?,'draft',?,?,? WHERE " +
             guard.sql +
             ' AND ' +
             pg.sql +
             ' ON CONFLICT(id) DO NOTHING',
-        )
+          `INSERT INTO "application".leave_requests(id,agent_id,approver_id,start_date,end_date,days,status,snapshot,created_at,updated_at) SELECT $1,$2,$3,$4,$5,$6,'draft',$7,$8,$9 WHERE ${guard.postgresql(9)} AND ${pg.postgresql(9+guard.args.length)} ON CONFLICT(id) DO NOTHING`))
         .bind(
           requestId,
           user.id,
@@ -929,9 +953,9 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
     record = view(row, user);
   if (req.method === 'GET' && !action) {
     const events = await db()
-      .prepare(
+      .prepare(sqlQuery('read',
         'SELECT e.id,e.action,e.note,e.created_at createdAt,u.name actorName FROM leave_events e JOIN users u ON u.id=e.actor_id WHERE e.request_id=? ORDER BY e.created_at,e.id',
-      )
+        'SELECT e.id,e.action,e.note,e.created_at "createdAt",u.name "actorName" FROM "application".leave_events e JOIN "application".users u ON u.id=e.actor_id WHERE e.request_id=$1 ORDER BY e.created_at,e.id'))
       .bind(id)
       .all();
     return response({
@@ -942,9 +966,9 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
   }
   if (req.method === 'GET' && action === 'pdf') {
     const document = await db()
-      .prepare(
+      .prepare(sqlQuery('read',
         "SELECT content,digest FROM leave_documents WHERE request_id=? AND kind='signed' ORDER BY version DESC LIMIT 1",
-      )
+        `SELECT content,digest FROM "application".leave_documents WHERE request_id=$1 AND kind='signed' ORDER BY version DESC LIMIT 1`))
       .bind(id)
       .first<{ content: string; digest: string }>();
     let bytes: Uint8Array;
@@ -996,12 +1020,12 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       pg = profileGuard(user.id, approverId, snapshot);
     const result = await db().batch([
       db()
-        .prepare(
+        .prepare(sqlQuery('write',
           "UPDATE leave_requests SET approver_id=?,start_date=?,end_date=?,days=?,snapshot=?,signature=NULL,signed_at=NULL,updated_at=?,revision=revision+1 WHERE id=? AND agent_id=? AND status='draft' AND revision=? AND " +
             guard.sql +
             ' AND ' +
             pg.sql,
-        )
+          `UPDATE "application".leave_requests SET approver_id=$1,start_date=$2,end_date=$3,days=$4,snapshot=$5,signature=NULL,signed_at=NULL,updated_at=$6,revision=revision+1 WHERE id=$7 AND agent_id=$8 AND status='draft' AND revision=$9 AND ${guard.postgresql(9)} AND ${pg.postgresql(9+guard.args.length)}`))
         .bind(
           approverId,
           start,
@@ -1086,6 +1110,13 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       ? '1=1'
       : "(EXISTS(SELECT 1 FROM json_each(snapshot,'$.approvers') a WHERE json_extract(a.value,'$.id')=? ) OR " +
         "(COALESCE(json_array_length(snapshot,'$.approvers'),0)=0 AND approver_id=?) OR EXISTS(SELECT 1 FROM users WHERE id=? AND role='manager' AND manager_scope='global'))";
+    const approverOffset=6+guard.args.length;
+    const snapshotApproversSql=postgresFirstJsonMember('snapshot::json','approvers');
+    const pgApprovers=`CASE WHEN json_typeof((${snapshotApproversSql})::json)='array' THEN (${snapshotApproversSql})::json ELSE '[]'::json END`;
+    const approverIdSql=postgresFirstJsonMember('a.value','id');
+    const pgApproverGuard=ownCancel ? 'TRUE' : `(EXISTS(SELECT 1 FROM json_array_elements(${pgApprovers}) AS a(value) WHERE json_typeof(${approverIdSql})='string' AND (${approverIdSql} #>> ARRAY[]::text[])=$${approverOffset+1})
+      OR (json_array_length(${pgApprovers})=0 AND approver_id=$${approverOffset+2})
+      OR EXISTS(SELECT 1 FROM "application".users WHERE id=$${approverOffset+3} AND role='manager' AND manager_scope='global'))`;
     const title = 'Cerere de concediu actualizată';
     const summary =
       record.snapshot.legalName +
@@ -1097,12 +1128,12 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       ] || '');
     const result = await db().batch([
       db()
-        .prepare(
+        .prepare(sqlQuery('write',
           'UPDATE leave_requests SET status=?,decision_note=?,updated_at=?,revision=revision+1 WHERE id=? AND status=? AND revision=? AND ' +
             guard.sql +
             ' AND ' +
             approverGuard,
-        )
+          `UPDATE "application".leave_requests SET status=$1,decision_note=$2,updated_at=$3,revision=revision+1 WHERE id=$4 AND status=$5 AND revision=$6 AND ${guard.postgresql(6)} AND ${pgApproverGuard}`))
         .bind(
           String(status),
           note,
