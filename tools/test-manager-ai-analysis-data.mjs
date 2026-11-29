@@ -13,7 +13,7 @@ process.env.MOBIUP_ACTIVATIONS_PILOT_ADDITIONAL_MANAGER_IDS='global';
 const sql=new DatabaseSync(join(root,'mobiup.sqlite'));
 globalThis.syntheticManagerAnalysisDb={
   prepare(query){
-    const statement=sql.prepare(query);
+    const statement=sql.prepare(typeof query==='string'?query:query.sqlite);
     function bound(args=[]){
       return {bind:(...values)=>bound(values),all:async()=>({results:statement.all(...args)}),
         first:async()=>statement.get(...args)??null};
@@ -37,6 +37,7 @@ try {
       export {selectedSql} from './lib/portfolio-read-model';
     `},
     bundle:true,platform:'node',format:'esm',outfile:modulePath,
+    banner:{js:"import {createRequire as fixtureRequire} from 'node:module'; const require=fixtureRequire(process.cwd()+'/package.json');"},
     alias:{
       '#mobiup-activation-store':activationApi,
       '#mobiup-import-engine':resolve('lib/import-engine-node.ts'),
@@ -47,6 +48,11 @@ try {
     },
     plugins:[{name:'read-only-fixture',setup(plugin){
       plugin.onResolve({filter:/^(?:@\/lib\/runtime|#mobiup-runtime)$/},()=>({path:'runtime',namespace:'fixture'}));
+      plugin.onResolve({filter:/^\.\/business-projection-node$/},()=>({path:'business-projection',namespace:'fixture'}));
+      plugin.onLoad({filter:/^business-projection$/,namespace:'fixture'},()=>({contents:`
+        export async function getBusinessProjection(){throw Error('Unexpected PostgreSQL projection in SQLite fixture');}
+        export async function businessReportingVersion(){throw Error('Unexpected PostgreSQL revision in SQLite fixture');}
+      `}));
       plugin.onResolve({filter:/^\.\/error-reporting$/},()=>({path:'error-reporting',namespace:'fixture'}));
       plugin.onLoad({filter:/^runtime$/,namespace:'fixture'},()=>({contents:`
         export const env={DB:globalThis.syntheticManagerAnalysisDb};

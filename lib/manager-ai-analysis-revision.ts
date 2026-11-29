@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {businessReportingVersion} from './business-projection-node';
 import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { vodafoneSim0CatalogRevision } from './vodafone-bonus-node';
@@ -8,6 +10,7 @@ import { vodafoneBonusEvidenceSetting } from './vodafone-bonus-evidence';
 
 export async function managerAiAnalysisRevision(tables:readonly string[]) {
   if(!tables.length)return '';
+  if(postgresBusinessEnabled())return businessReportingVersion();
   const data=resolve(process.env.MOBIUP_DATA_DIR||'./work/server-data');
   const activations=resolve(process.env.MOBIUP_ACTIVATIONS_DIR||data);
   const activation=tables.some(table=>table.startsWith('activation_')&&table!=='activation_sim0_clients');

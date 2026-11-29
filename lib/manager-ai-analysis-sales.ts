@@ -1,4 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import {managerAiAnalysisSource,checkManagerAiAnalysisSource,type AnalysisSource} from './manager-ai-analysis-source';
 import { salesYield } from './client-sales-cooperative';
 import { historyFileGeneration } from './history-source-generation';
 import { HistoricalSalesChangedError, iterateHistoricalSalesMonth } from './historical-sales';
@@ -15,11 +17,15 @@ export type AnalysisSalesLine = {
  * complete coverage, sales office attribution and amounts as the Sales view. */
 export async function scanManagerAiAnalysisSales(
   month:string, scope:SalesScope|undefined, onLine:(line:AnalysisSalesLine)=>void, signal?:AbortSignal,
+  providedSource?:AnalysisSource|null,
 ) {
   signal?.throwIfAborted();
+  const source=providedSource===undefined ? await managerAiAnalysisSource() : providedSource;
+  await checkManagerAiAnalysisSource(source);
+  const databasePath=source ? join(source.directory,'sales.sqlite') : salesDatabasePath;
   let readRows=0;
-  const generation=historyFileGeneration(salesDatabasePath);
-  const connection=generation?new DatabaseSync(salesDatabasePath,{readOnly:true}):null;
+  const generation=historyFileGeneration(databasePath);
+  const connection=generation?new DatabaseSync(databasePath,{readOnly:true}):null;
   try {
     if (connection) {
       connection.function('sales_location_key',{deterministic:true},value=>salesLocationKey(String(value??'')));
@@ -43,7 +49,7 @@ export async function scanManagerAiAnalysisSales(
           note:'Liniile importului activ. Data limită este ultima observație din selecție și nu certifică o lună închisă.'};
       }
     }
-    const lines=iterateHistoricalSalesMonth(month,scope,connection);
+    const lines=iterateHistoricalSalesMonth(month,scope,connection,source?.directory);
     try {
       for (;;) {
         const next=lines.next();
@@ -65,5 +71,8 @@ export async function scanManagerAiAnalysisSales(
       throw error;
     } finally { lines.return(null); }
     return {source:'Vânzări',month,available:false,note:'Lipsește importul lunar sau acoperirea integrală a istoricului.'};
-  } finally { connection?.close(); }
+  } finally {
+    connection?.close();
+    await checkManagerAiAnalysisSource(source);
+  }
 }
