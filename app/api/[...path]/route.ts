@@ -324,7 +324,7 @@ async function dispatch(req: Request) {
   if(path.join('/')==='health' && req.method==='GET') return response({status:'ok',service:'comenzi-distributie'});
   if(path.join('/')==='admin/status' && req.method==='GET') {
     requireGlobalManager(await requireUser(req));
-    return response(await operationalStatus());
+    return response(operationalStatus());
   }
   await seedDatabase();
   if(path.join('/')==='auth/login' && req.method==='POST') {
@@ -347,7 +347,7 @@ async function dispatch(req: Request) {
     const token=Buffer.from(randomBytes(32)).toString('base64url');
     const sessionResults=await db().batch([db().prepare('INSERT INTO sessions (token_hash,user_id,expires_at) SELECT ?,id,? FROM users WHERE id=? AND active=1 AND username=? AND password_hash=? AND profile_revision=?').bind(sha256(token),now+SESSION_TTL_MS,row.id,row.username,row.password_hash,row.profile_revision),db().prepare('DELETE FROM login_attempts WHERE key=? AND EXISTS (SELECT 1 FROM sessions WHERE token_hash=?)').bind(keys[0],sha256(token)),db().prepare('DELETE FROM sessions WHERE expires_at<?').bind(now)]);
     if(!sessionResults[0]?.meta.changes)fail(401,'Datele de acces s-au modificat. Autentifică-te din nou.');
-    usageAuth(req,String(row.id),'login',token);
+    void usageAuth(req,String(row.id),'login',token);
     return response({user:await reportingProfile(userView(row))},200,{'Set-Cookie':cookie(req,token)});
   }
   if((path[0]==='bootstrap'||path.join('/')==='auth/session') && req.method==='GET') {
@@ -513,7 +513,7 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
   if(path.join('/')==='admin/stock/import'&&req.method==='POST')return stockUpload(req,user,true);
   if(path.join('/')==='auth/logout' && req.method==='POST') {
     await db().prepare('DELETE FROM sessions WHERE token_hash=?').bind(sha256(sessionToken(req))).run();
-    usageAuth(req,user.id,'logout');
+    void usageAuth(req,user.id,'logout');
     return response({ok:true},200,{'Set-Cookie':cookie(req,'',0)});
   }
   if(path.join('/')==='auth/password' && req.method==='POST') {

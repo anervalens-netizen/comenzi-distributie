@@ -194,7 +194,9 @@ export async function runCoreHttpContract({owner,core,origin,fixture,exportRoot,
  assert.equal(serverBinding.exportRoot,exportRoot);assert.ok(/^[a-f0-9]{64}$/.test(serverBinding.buildSha256));
  const checks=[],cookies=new Map();
  async function call(key,path,method='GET',body,extra={}){
-  const response=await fetch(new URL('/api/'+path,origin),{method,headers:{Origin:origin,...(cookies.has(key)?{Cookie:cookies.get(key)}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),...extra},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(30000)});
+  const options={method,headers:{Origin:origin,...(cookies.has(key)?{Cookie:cookies.get(key)}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),...extra},redirect:'error',signal:AbortSignal.timeout(30000)};
+  if(body!==undefined){assert.notEqual(method,'GET');assert.notEqual(method,'HEAD');options.body=JSON.stringify(body);}
+  const response=await fetch(new URL('/api/'+path,origin),options);
   const bytes=Buffer.from(await response.arrayBuffer()),value=response.headers.get('content-type')?.includes('application/json')?JSON.parse(bytes.toString()):null;
   return {status:response.status,headers:response.headers,bytes,value};
  }

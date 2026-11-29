@@ -8,7 +8,7 @@ import {sqlQuery} from './sql-database';
 import {usageAuth} from './usage-api';
 import {sendNotificationPush} from './push-notifications';
 import {mailFor,emlFor} from './exports';
-import {db,fail,jsonBody,textField,response,sessionToken,sha256,verifyPassword,hashPassword,
+import {db,fail,jsonBody,textField,response,sha256,verifyPassword,hashPassword,
   SESSION_TTL_SECONDS,requireManager,requireGlobalManager,settingsForOrder,warehouses} from './server';
 import type {User} from './types';
 
@@ -38,7 +38,7 @@ export async function businessLogin(req:Request):Promise<Response>{
     verify:encoded=>verifyPassword(plaintext,encoded||'scrypt:00000000000000000000000000000000:'+'0'.repeat(64)),
     issueTokenHash:()=>tokenHash});
   const context=requestIdentity.getStore();if(context)context.identity={userId:session.user.id,tokenHash};
-  usageAuth(req,session.user.id,'login',token);
+  void usageAuth(req,session.user.id,'login',token);
   return response({user:await businessReportingProfile(businessUser(session.user))},200,{'Set-Cookie':cookie(req,token)});
 }
 function publishNotification(value:ApprovalMutation){
@@ -50,7 +50,7 @@ function publishNotification(value:ApprovalMutation){
 export async function businessCoreRoute(req:Request,path:string[],user:User):Promise<Response|null>{
   const route=path.join('/'),method=req.method,app=businessApplication(),identity=businessIdentity();
   if(route==='auth/logout'&&method==='POST'){
-    await app.accounts.logout(identity);usageAuth(req,user.id,'logout');
+    await app.accounts.logout(identity);void usageAuth(req,user.id,'logout');
     return response({ok:true},200,{'Set-Cookie':cookie(req,'',0)});
   }
   if(route==='auth/password'&&method==='POST'){

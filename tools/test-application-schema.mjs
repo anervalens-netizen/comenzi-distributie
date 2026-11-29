@@ -14,11 +14,11 @@ try {
  const options={schema:'application',ownerRole:'fixture_owner',readerRole:'fixture_reader',writerRole:'fixture_writer'};
  const plan=postgresApplicationSchema(options);
  assert.equal(new Set(plan.tables).size,10);assert(!plan.tables.includes('warehouses'));assert.deepEqual(plan.controlTables,['business_runtime_contract']);
- assert.equal(plan.createStatements.filter(s=>/^CREATE TABLE /.test(s)).length,11);
+ assert.equal(plan.createStatements.filter(s=>s.startsWith('CREATE TABLE ')).length,11);
  const notifications=postgresNotificationSchema(options);
  assert.deepEqual(notifications.tables,['notifications']);assert(!plan.tables.includes('notifications'));
  assert(![...plan.createStatements,...plan.activateStatements,...plan.triggerStatements,...plan.grantStatements].some(s=>s.includes('notifications')));
- assert.equal([...plan.createStatements,...notifications.createStatements].filter(s=>s.startsWith('CREATE TABLE \"application\".\"notifications\"')).length,1);
+ assert.equal([...plan.createStatements,...notifications.createStatements].filter(s=>s.startsWith('CREATE TABLE "application"."notifications"')).length,1);
  assert.equal(new Set([...plan.tables,...notifications.tables]).size,11);
  const visits=plan.createStatements.find(s=>s.startsWith('CREATE TABLE "application"."partner_visits"'));
  assert.match(visits,/created_at text COLLATE "C" NOT NULL,next_step text COLLATE "C" NOT NULL DEFAULT '',follow_up_date text COLLATE "C"/);
