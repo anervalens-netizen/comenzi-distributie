@@ -1,0 +1,102 @@
+/** Exact per-column conversion for migration pipes. No global pg type parser. */
+import { Buffer } from 'node:buffer';
+
+export const MAX_WIRE_LINE = 48 * 1024 ** 2;
+export const MIN_I64 = -(1n << 63n);
+export const MAX_I64 = (1n << 63n) - 1n;
+export function requireValue(ok, message) { if (!ok) throw new Error(message); }
+export function identifier(value) {
+  requireValue(typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value), 'Invalid migration identifier');
+  return `"${value}"`;
+}
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+  requireValue(value === null || ['string', 'boolean', 'number'].includes(typeof value), 'Invalid canonical metadata');
+  if (typeof value === 'number') requireValue(Number.isSafeInteger(value), 'Metadata number must be a safe integer');
+  return JSON.stringify(value);
+}
+function i64(value) {
+  requireValue(typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,18})$/.test(value), 'Noncanonical int64');
+  const number = BigInt(value);
+  requireValue(number >= MIN_I64 && number <= MAX_I64, 'Integer outside int64');
+  return value;
+}
+function decodeBase64(value) {
+  requireValue(typeof value === 'string', 'Invalid base64 payload');
+  const bytes = Buffer.from(value, 'base64');
+  requireValue(bytes.toString('base64') === value, 'Noncanonical base64');
+  return bytes;
+}
+function validText(value) {
+  requireValue(typeof value === 'string' && !value.includes('\0') && Buffer.from(value, 'utf8').toString('utf8') === value,
+    'Text cannot be preserved by PostgreSQL');
+  return value;
+}
+export function parameter(cell, column) {
+  requireValue(Array.isArray(cell), 'Invalid typed cell');
+  if (cell.length === 1 && cell[0] === 'n') {
+    requireValue(column.nullable === true, 'NULL violates source contract');
+    return null;
+  }
+  requireValue(cell.length === 2 && typeof cell[1] === 'string', 'Invalid typed cell payload');
+  const [kind, value] = cell;
+  if (column.affinity === 'integer' && kind === 'i') return i64(value);
+  if (column.affinity === 'real' && kind === 'r') {
+    requireValue(/^[a-f0-9]{16}$/.test(value), 'Invalid IEEE754 payload');
+    const number = Buffer.from(value, 'hex').readDoubleBE();
+    requireValue(Number.isFinite(number), 'Non-finite real');
+    return Object.is(number, -0) ? '-0' : String(number);
+  }
+  if (column.affinity === 'blob' && kind === 'b') return decodeBase64(value);
+  if (column.affinity === 'text' && kind === 't') {
+    const bytes = decodeBase64(value);
+    const decoded = validText(bytes.toString('utf8'));
+    requireValue(Buffer.from(decoded, 'utf8').equals(bytes), 'Invalid UTF8');
+    return decoded;
+  }
+  throw new Error('Typed cell differs from column contract');
+}
+export function validatePgFields(fields, columns) {
+  requireValue(fields.length === columns.length, 'PostgreSQL field count differs');
+  const allowed = { integer: new Set([20, 21, 23]), real: new Set([701]), text: new Set([25]), blob: new Set([17]) };
+  fields.forEach((field, index) => requireValue(field.name === columns[index].name && allowed[columns[index].affinity]?.has(field.dataTypeID),
+    'PostgreSQL native field type or order differs'));
+}
+export function pgCell(value, column, oid) {
+  if (value === null) { requireValue(column.nullable === true, 'Target NULL differs'); return ['n']; }
+  if (column.affinity === 'integer' && [20, 21, 23].includes(oid)) {
+    if (oid === 20) return ['i', i64(value)]; // Qualified pg preserves int8 as strings.
+    requireValue(typeof value === 'number' && Number.isSafeInteger(value), 'Target integer parser differs');
+    return ['i', i64(String(value))];
+  }
+  if (column.affinity === 'real' && oid === 701) {
+    requireValue(typeof value === 'number' && Number.isFinite(value), 'Target real parser differs');
+    const bytes = Buffer.alloc(8); bytes.writeDoubleBE(value); return ['r', bytes.toString('hex')];
+  }
+  if (column.affinity === 'text' && oid === 25) return ['t', Buffer.from(validText(value), 'utf8').toString('base64')];
+  if (column.affinity === 'blob' && oid === 17) {
+    requireValue(Buffer.isBuffer(value), 'Target bytea parser differs'); return ['b', value.toString('base64')];
+  }
+  throw new Error('Target native type differs from explicit column contract');
+}
+export async function* events(readable) {
+  let pieces = [], bytes = 0;
+  for await (const chunk of readable) {
+    let offset = 0;
+    for (;;) {
+      const newline = chunk.indexOf(10, offset);
+      const stop = newline === -1 ? chunk.length : newline + 1;
+      const piece = chunk.subarray(offset, stop); pieces.push(piece); bytes += piece.length;
+      requireValue(bytes <= MAX_WIRE_LINE, 'Typed pipe line exceeded bound');
+      if (newline === -1) break;
+      const line = Buffer.concat(pieces, bytes);
+      requireValue(Buffer.from(line.toString('utf8'), 'utf8').equals(line), 'Invalid UTF8 in pipe');
+      const value = JSON.parse(line.toString('utf8'));
+      requireValue(value && typeof value === 'object' && !Array.isArray(value), 'Invalid typed event');
+      yield value; pieces = []; bytes = 0; offset = stop;
+      if (offset === chunk.length) break;
+    }
+  }
+  requireValue(bytes === 0, 'Truncated typed pipe');
+}
