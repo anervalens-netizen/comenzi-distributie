@@ -24,6 +24,7 @@ node tools/test-application-database.mjs
 node tools/test-application-schema.mjs
 node tools/test-authority-session-sqlite.mjs
 node tools/test-business-cloudflare-boundary.mjs
+node tools/test-business-http-errors.mjs
 node tools/test-business-import-runtime.mjs
 node tools/test-business-import-recovery.mjs
 node tools/test-business-projection.mjs

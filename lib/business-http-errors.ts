@@ -23,5 +23,10 @@ export const businessErrorMessages:Readonly<Record<string,string>>={
   settings_changed:'Setările s-au modificat. Reîncarcă înainte de salvare.',
   invalid_settings_email:'Introdu o singură adresă de e-mail validă pentru fiecare tip.',
   product_photo_not_found:'Poza produsului nu a fost găsită.',
-  active_site_in_use:'SiteCode-ul este deja alocat altui agent activ.',
+  site_code_in_use:'SiteCode-ul este deja alocat altui agent activ.',
+  own_global_account_required:'Poți modifica doar propriul cont global.',
+  own_password_route_required:'Schimbă parola ta din meniul contului.',
+  cannot_toggle_self:'Nu îți poți dezactiva propriul cont.',
+  agent_not_active:'Unul dintre agenții selectați nu este activ sau nu există.',
+  invalid_warehouse:'Completează numele, un utilizator valid, gestiunea și o parolă de minimum 10 caractere.',
 };

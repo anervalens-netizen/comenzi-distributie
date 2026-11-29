@@ -8,6 +8,7 @@ import {businessApplication,businessIdentity,businessUser} from './business-appl
 import {requestIdentity} from './request-write-context';
 import {AccountWriteError} from './session-repository-async';
 import {CustomerWriteError} from './customer-write-repository-async';
+import {ImportAuthorizationChangedError} from './import-write-authorization-async';
 import {businessErrorMessages} from './business-http-errors';
 import {sqlIdentifier,sqlQuery} from './sql-database';
 import {readAppSettingsSnapshot,readAgentSettingsSnapshot,readRegionalSettingsSnapshot,readManagerMailSettingsSnapshot,readOrderSettingsSnapshot} from './settings-repository-async';
@@ -226,7 +227,7 @@ export async function settingsForOrder(order:Pick<Order,'userId'>):Promise<Setti
 export function response(data: unknown,status=200,extra?: HeadersInit) { const headers=new Headers(extra);headers.set('Cache-Control','no-store');headers.set('X-Content-Type-Options','nosniff');return Response.json(data,{status,headers}); }
 export function handleError(err: unknown) {
   if(err instanceof AppError) return response({error:err.message,...(err.currentRevision!==undefined?{currentRevision:err.currentRevision}:{})},err.status);
-  if(err instanceof CustomerWriteError)return response({error:err.message},err.status);
+  if(err instanceof CustomerWriteError||err instanceof ImportAuthorizationChangedError)return response({error:err.message},err.status);
   if(err instanceof AccountWriteError){
     const revision='currentRevision' in err?String(err.currentRevision):undefined;
     return response({error:businessErrorMessages[err.code]||'Operațiunea nu este disponibilă în starea curentă. Reîncarcă datele și încearcă din nou.',...(revision===undefined?{}:{currentRevision:revision})},err.status);
