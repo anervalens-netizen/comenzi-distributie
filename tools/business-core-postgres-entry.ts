@@ -5,6 +5,7 @@ export {hashPassword} from '../lib/server';
 export {repairOrderExport} from '../lib/exports';
 export {orderFromRow} from '../lib/order-finalization-state-async';
 export {OrderLimitRepository} from '../lib/order-limit-repository-async';
+export {partnerStandSlipQuery} from '../lib/partner-stand-query';
 export {businessApplication} from '../lib/business-application';
 export {selectedSql,pagedBrowse,readyReadModel} from '../lib/portfolio-read-model';
 export {partnerDetail,updatePartner,recordVisit,partnerScope} from '../lib/partner-portfolio';

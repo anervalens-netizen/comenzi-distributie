@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {standFixtureOrders,nativeStandRows,checkNativeStandCases} from './partner-stand-contract.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -144,6 +145,13 @@ export async function runCorePortfolioContract({owner,core,fixture}){
  await assert.rejects(()=>core.businessApplication().drafts.create(authority,{id:randomUUID(),kind:'accessories'}));
  await owner.query('INSERT INTO application.sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)',[sha(agent.token),agent.id,Date.now()+3600000]);
  checks.push({case:'revoked-session-refuses-captured-write',passed:true});
+ const standOrders=standFixtureOrders(fixture.prefix,first.id);
+ checkNativeStandCases(core.partnerStandSlipQuery);
+ for(const row of standOrders)await owner.query('INSERT INTO application.orders(id,number,user_id,warehouse_id,kind,status,payload,created_at,finalized_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+  [row.id,row.number,agent.id,agent.warehouseId,row.kind,row.status,row.payload,row.created_at,row.finalized_at]);
+ const expected=nativeStandRows(core.partnerStandSlipQuery,standOrders,[first.id,'42']);
+ const actual=await database.read(tx=>tx.query(core.partnerStandSlipQuery,[JSON.stringify([first.id,'42'])]));
+ assert.deepEqual(actual.rows,expected);checks.push({case:'stand-slips-native-json-types-first-members-and-key-order',passed:true,rows:actual.rows.length});
  return {passed:true,checks};
 }
 
