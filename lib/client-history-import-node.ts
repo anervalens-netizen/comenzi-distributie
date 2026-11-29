@@ -26,12 +26,21 @@ function load(user:User,id:string):InternalJob{
 function exposed(job:InternalJob):HistoryJob{const {id,operation,state,phase,message,filename,createdAt,updatedAt,preview,result,error}=job;return {id,operation,state,phase,message,filename,createdAt,updatedAt,preview,result,error};}
 async function reconcile(job:InternalJob):Promise<InternalJob>{
  if(!postgresBusinessEnabled()||job.operation!=='import'||job.state!=='failed'||!job.businessSourceHash)return job;
+ let sourceSize=job.businessSourceSize;
+ // Earlier persisted jobs can recover their size only from the hash-verified
+ // frozen input. Receipt reconciliation never substitutes a placeholder size.
+ if(sourceSize===undefined){
+  const bytes=readFileSync(job.source);
+  if(createHash('sha256').update(bytes).digest('hex')!==job.businessSourceHash)throw Error('Fișierul importului s-a schimbat.');
+  sourceSize=bytes.length;
+ }
+ if(!Number.isSafeInteger(sourceSize)||sourceSize<1||sourceSize>32*1024*1024)throw Error('Dimensiunea fișierului importului nu este validă.');
  const result=await executePostgresImport({mode:'reconcile',action:'commit',action_id:job.id,directHistory:true,
-  job:{id:job.id,kind:'sales_location',actor:{id:job.userId},source:{filename:job.filename,sha256:job.businessSourceHash,size:1}}});
+  job:{id:job.id,kind:'sales_location',actor:{id:job.userId},source:{filename:job.filename,sha256:job.businessSourceHash,size:sourceSize}}});
  if(result.state==='completed'&&result.receipt?.verified===true&&result.result){
   const path=join(location(job.id),'status.json'),current=readJob(root(),path);
   if(current.state!==job.state||current.attempt!==job.attempt||current.updatedAt!==job.updatedAt)return current;
-  current.result=result.result as InternalJob['result'];current.state='completed';current.phase='done';
+  current.businessSourceSize=sourceSize;current.result=result.result as InternalJob['result'];current.state='completed';current.phase='done';
   current.message='Importul este confirmat în PostgreSQL.';delete current.error;current.updatedAt=new Date().toISOString();
   atomic(path,current);cleanupStaging(root(),current);return current;
  }
@@ -81,7 +90,7 @@ export async function historyImportPreview(req:Request,user:User){
  const id=randomUUID(),dir=location(id),now=new Date().toISOString();mkdirSync(dir,{mode:0o700});
  const source=join(dir,'input.xlsx');writeFileSync(source,bytes,{mode:0o600});
  if(postgresBusinessEnabled())writeFileSync(join(dir,'preview-authorization.json'),JSON.stringify(importAuthorization(req,user)),{mode:0o600,flag:'wx'});
- const job:InternalJob={id,userId:user.id,directory:root(),source,filename,operation:'preview',state:'running',phase:'parsing',message:'Se verifică fișierul cumulativ…',createdAt:now,updatedAt:now,...(postgresBusinessEnabled()?{businessSourceHash:createHash('sha256').update(bytes).digest('hex')}:{})};
+ const job:InternalJob={id,userId:user.id,directory:root(),source,filename,operation:'preview',state:'running',phase:'parsing',message:'Se verifică fișierul cumulativ…',createdAt:now,updatedAt:now,...(postgresBusinessEnabled()?{businessSourceHash:createHash('sha256').update(bytes).digest('hex'),businessSourceSize:bytes.length}:{})};
  atomic(join(dir,'status.json'),job);atomic(pointer(user),{id});return response({job:launch(job)},202);
  });
 }

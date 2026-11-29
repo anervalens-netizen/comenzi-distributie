@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,realpathSync,rmdirSync,unlinkSync,writeFileSync,renameSync} from 'node:fs';
 import {join,resolve,dirname,basename} from 'node:path';
 import type {HistoryJob} from './client-history-import-types';
-export type ImportJob=HistoryJob&{userId:string;directory:string;source:string;pid?:number;processIdentity?:string;attempt?:string;businessSourceHash?:string};
+export type ImportJob=HistoryJob&{userId:string;directory:string;source:string;pid?:number;processIdentity?:string;attempt?:string;businessSourceHash?:string;businessSourceSize?:number};
 export const JOB_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const RETENTION={ttlMs:7*24*60*60*1000,terminalCount:128,terminalBytes:256*1024*1024,totalBytes:1024*1024*1024};
 const managedFiles=new Set(['input.xlsx','status.json','request.json','commit.json','preview-authorization.json','reference-partners.json','reference-master.json']);

@@ -11,7 +11,7 @@ import {sqlQuery,type SqlReader,type SqlWriter,type SqlValue} from './sql-databa
 import type {BusinessDatabaseKey} from './business-runtime';
 import type {ImportAuthorization} from './import-write-authorization';
 import {assertStageIdentity,prepareStage,publishStageArchives,readStage,runStageProcess,saveStage,
-  stageDirectory,stageSourceVersion,verifySource,type ImportStage,type StagedImportRequest,type StagedImportResult} from './business-import-stage';
+  stageDirectory,stageDependencyKeys,stageSourceVersion,verifySource,type ImportStage,type StagedImportRequest,type StagedImportResult} from './business-import-stage';
 import {withImportStageLock,withAvailableImportStageLock,cleanupPublishedStage} from './business-import-stage';
 import {historyLogicalRevision} from './history-source-generation';
 import {businessRowByteLimit} from './business-resource-bounds';
@@ -39,7 +39,8 @@ export async function currentStageVersion(transaction:SqlReader,context:ImportSt
   const state=await readBusinessSourceState(transaction);
   const rules=context.rules===null?null:(await transaction.query(read('SELECT application.business_import_distribution_rules() AS value'))).rows[0]?.value;
   if(rules!==null&&typeof rules!=='string')throw Error('Distribution rules unavailable');
-  return stageSourceVersion(state,Object.keys(context.revisions) as BusinessDatabaseKey[],rules as string|null);
+  // Recompute the current dependency set so an older preview cannot omit a newly required source.
+  return stageSourceVersion(state,stageDependencyKeys(context.kind),rules as string|null);
 }
 async function assertSource(transaction:SqlReader,context:ImportStage){
   if(await currentStageVersion(transaction,context)!==context.sourceVersion)throw Error('Import preview is stale; prepare a new preview');

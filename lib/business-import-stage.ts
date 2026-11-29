@@ -101,12 +101,13 @@ export function stageSourceVersion(state:BusinessSourceState,keys:readonly Busin
   return sourceDigest(JSON.stringify([STAGE_FORMAT,state.generation,state.manifestHash,keys.map(key=>[key,sourceSchemaVersion(state,key)]),rules]));
 }
 function domains(kind:string):{changed:BusinessDatabaseKey[];dependencies:BusinessDatabaseKey[]}{
-  if(kind==='sales_location')return {changed:['history','partner_activity'],dependencies:['history','partner_activity']};
+  if(kind==='sales_location')return {changed:['history','partner_activity'],dependencies:['history','partner_activity','application']};
   if(!['sim_sales_vodafone','sim_activations_vodafone','sim_sales_digi','sim_activations_digi'].includes(kind))throw Error('Unsupported staged business import');
   const digi=kind.endsWith('_digi');
   return digi?{changed:['digi_ledger','digi_report'],dependencies:['digi_ledger','digi_report','vodafone_ledger']}
     :{changed:['vodafone_ledger','vodafone_report','vodafone_focus'],dependencies:['vodafone_ledger','vodafone_report','vodafone_focus']};
 }
+export function stageDependencyKeys(kind:string){return domains(kind).dependencies;}
 export function sourceExtension(filename:string){
   const ext=['.json.gz','.xlsx','.xls'].find(value=>filename.toLowerCase().endsWith(value));
   if(!ext)throw Error('Invalid frozen import extension');return ext;

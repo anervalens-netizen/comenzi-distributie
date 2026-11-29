@@ -44,7 +44,8 @@ try{
  writeFileSync(request,JSON.stringify({operation:job.operation,directory:job.directory,source:job.source,filename:job.filename,jobId:job.id,requireAuthorization:job.operation==='import',...commit}),{mode:0o600});save();
  if(postgresBusinessEnabled()){
   const source=readFileSync(job.source),hash=createHash('sha256').update(source).digest('hex');
-  if(hash!==job.businessSourceHash)throw Error('Fișierul importului s-a schimbat.');
+  if(hash!==job.businessSourceHash||job.businessSourceSize!==undefined&&job.businessSourceSize!==source.length)throw Error('Fișierul importului s-a schimbat.');
+  job.businessSourceSize=source.length;save();
   const auth=job.operation==='import'?commit.authorization:JSON.parse(readFileSync(join(dir,'preview-authorization.json'),'utf8'));
   const out=await executePostgresImport({mode:'execute',action:job.operation==='import'?'commit':'preview',action_id:job.id,directHistory:true,
    job:{id:job.id,kind:'sales_location',actor:{id:job.userId},source:{filename:job.filename,sha256:hash,size:source.length},
