@@ -57,7 +57,7 @@ export function orderFromForeignKeys(tables, foreignKeys) {
   }
   const result = [];
   while (parents.size) {
-    const ready = [...parents].filter(([, dependencies]) => dependencies.size === 0).map(([key]) => key).sort();
+    const ready = [...parents].filter(([, dependencies]) => dependencies.size === 0).map(([key]) => key).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
     requireValue(ready.length > 0, 'Immediate FK cycle requires an explicit domain load contract');
     for (const key of ready) {
       result.push(byKey.get(key)); parents.delete(key);

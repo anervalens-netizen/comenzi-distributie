@@ -25,7 +25,7 @@ async function* source(profile, order, { wrongCount = false } = {}) {
   yield { kind: 'end', tables: order.length, profile_sha256: 'a'.repeat(64) };
 }
 
-test('foreign-key order preserves immediate parents and rejects unqualified cycles/scope', () => {
+await test('foreign-key order preserves immediate parents and rejects unqualified cycles/scope', () => {
   const tables = profileTables(fixture());
   const fk = { child_schema: 'application', child_table: 'sample', parent_schema: 'sales', parent_table: 'sample', deferrable: false };
   const ordered = orderFromForeignKeys(tables, [fk]);
@@ -35,7 +35,7 @@ test('foreign-key order preserves immediate parents and rejects unqualified cycl
   assert.equal(orderFromForeignKeys(tables, [{ ...fk, child_schema: 'sales', deferrable: true }]).length, 10);
 });
 
-test('load uses parameters, retains int64 strings/NULL and refuses false completion', async () => {
+await test('load uses parameters, retains int64 strings/NULL and refuses false completion', async () => {
   const profile = fixture(), order = profileTables(profile).reverse(), calls = [], progress = [];
   const client = { async query(sql, parameters) {
     assert(sql.startsWith('INSERT INTO ')); assert(!sql.includes('ON CONFLICT'));
@@ -48,7 +48,7 @@ test('load uses parameters, retains int64 strings/NULL and refuses false complet
   await assert.rejects(loadRows(client, source(profile, order, { wrongCount: true }), profile, 'a'.repeat(64), order));
 });
 
-test('target cursor requires one RR/RO snapshot and emits only explicitly typed rows', async () => {
+await test('target cursor requires one RR/RO snapshot and emits only explicitly typed rows', async () => {
   const profile = fixture(); let fetched = false, closed = 0;
   const fields = [{ name: 'id', dataTypeID: 20 }, { name: 'label', dataTypeID: 25 }];
   const client = { async query(value) {
@@ -66,7 +66,7 @@ test('target cursor requires one RR/RO snapshot and emits only explicitly typed 
   await assert.rejects(async () => { for await (const event of targetEvents(unsafe, profile, 'a'.repeat(64))) void event; });
 });
 
-test('actual empty-target NOT NULL is checked against all source rows before any insert', async () => {
+await test('actual empty-target NOT NULL is checked against all source rows before any insert', async () => {
   const profile = fixture(); let reads = 0;
   function client(nullable) { return { async query(input) {
     const sql = typeof input === 'string' ? input : input.text;
