@@ -64,7 +64,7 @@ export async function runAuxUsageContract(options){
   for(const repo of [pg,reference]){await repo.recordAuth(user,auth,'login','','',now);await repo.recordAuth(user,auth,'logout','','',now+60001);await repo.recordPulse(user,auth,{...pulse,seq:4},'','',now+90000);}
   const day=a.usageDayAsync(now),read=(db,repo)=>db.read(tx=>repo.readInTransaction(tx,day,day,[user],user,now-3600000,now+3600000));
   // Only random event identifiers are removed. Every business field is compared.
-  const project=value=>({...value,days:sortRows(value.days),events:value.events.map(({id,...row})=>row),visits:plain(value.visits)});
+  const project=value=>({...value,days:sortRows(value.days),events:value.events.map(event=>{const row={...event};delete row.id;return row;}),visits:plain(value.visits)});
   assert.deepEqual(project(await read(runtime.database,pg)),project(await read(sqlite,reference)));
   checks.push(checked('actual-postgresql-versus-sqlite-pulse-auth-throttle-closed-parity'));
   const fresh={...pulse,id:randomUUID()};await Promise.all([pg.recordPulse(user,auth,fresh,'','',now+120000),pg.recordPulse(user,auth,fresh,'','',now+120000)]);
@@ -94,7 +94,7 @@ export async function runAuxChatContract(options){
  const conversation=await write(db=>a.createAiConversation(db,account.owner,'low'));
  const input={id:randomUUID(),digest:'synthetic-'+randomUUID(),text:'Synthetic request',context:'',scopeKey:'synthetic-scope',files:[],model:'gpt-6.1-terra',effort:'low'};
  const concurrent=await Promise.all([write(db=>a.beginAiSubmission(db,account,conversation.id,'turn',input)),write(db=>a.beginAiSubmission(db,account,conversation.id,'turn',input))]);
- assert.deepEqual(concurrent.map(row=>row.created).sort(),[false,true]);assert.equal(new Set(concurrent.map(row=>row.status.run_id)).size,1);
+ assert.deepEqual(concurrent.map(row=>row.created).sort((a,b)=>Number(a)-Number(b)),[false,true]);assert.equal(new Set(concurrent.map(row=>row.status.run_id)).size,1);
  await assert.rejects(write(db=>a.beginAiSubmission(db,account,conversation.id,'turn',{...input,digest:'different'})),denied(409));
  const runId=concurrent[0].status.run_id,order=concurrent[0].status.order_key;
  const state=async()=>({messages:(await owner.query('SELECT id,role,text,status,attachments FROM application.manager_ai_messages WHERE conversation_id=$1 ORDER BY id',[conversation.id])).rows,
@@ -185,7 +185,7 @@ export async function runAuxLeaveNotificationContract(options){
  const configured=await call(assigned,'PUT','profiles/'+agent.id,{legalName:'Synthetic Agent',employer:'Synthetic Company',email:'agent@example.invalid',approvers:[{id:assigned.id,email:'manager@example.invalid'}],holidayCalendar:'orthodox',extraHolidays:[],verified:true,revision:Number(profile[0].revision)});
  assert.equal(configured.body.profile.verified,true);
  const id=randomUUID(),draft={id,startDate:'2030-02-04',endDate:'2030-02-08'};
- const duplicate=await Promise.all([call(agent,'POST','',draft),call(agent,'POST','',draft)]);assert.deepEqual(duplicate.map(row=>row.status).sort(),[200,201]);
+ const duplicate=await Promise.all([call(agent,'POST','',draft),call(agent,'POST','',draft)]);assert.deepEqual(duplicate.map(row=>row.status).sort((a,b)=>a-b),[200,201]);
  const record=duplicate[0].body.request;assert.equal(record.days,5);assert.equal(record.revision,1);
  const domainState=async requestId=>({request:(await owner.query('SELECT * FROM application.leave_requests WHERE id=$1',[requestId])).rows,
   events:(await owner.query('SELECT * FROM application.leave_events WHERE request_id=$1 ORDER BY id',[requestId])).rows,

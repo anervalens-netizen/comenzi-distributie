@@ -94,7 +94,7 @@ try{
   assert.equal(profileResult.body.profile.revision,2,'bigint database revision becomes a safe JSON number');
   const id=randomUUID(),body={id,startDate:'2027-02-01',endDate:'2027-02-05'};
   const duplicate=await Promise.all([call(actors.agent,'POST','',body),call(actors.agent,'POST','',body)]);
-  assert.deepEqual(duplicate.map(value=>value.status).sort(),[200,201]);
+  assert.deepEqual(duplicate.map(value=>value.status).sort((a,b)=>a-b),[200,201]);
   assert.equal(count('leave_requests',id),1);assert.equal(count('leave_events',id),1);
   const record=duplicate[0].body.request;assert.equal(record.days,5);assert.equal(record.revision,1);
   await assert.rejects(call(actors.foreign,'GET',id),checkError(404));

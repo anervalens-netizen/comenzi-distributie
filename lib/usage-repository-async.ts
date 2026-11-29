@@ -22,6 +22,12 @@ function numeric<T>(row:SqlRow,keys:readonly string[]):T {
   return result as T;
 }
 
+function storedIntervalText(value:unknown):string {
+  if(value===undefined||value===null||value==='')return '[]';
+  if(typeof value!=='string')throw new Error('Usage intervals must be stored as text');
+  return value;
+}
+
 /** No file, schema, seed or transport opens here. Composed callers use the tx methods. */
 export class UsageRepository {
   private readonly s:string;
@@ -74,8 +80,8 @@ export class UsageRepository {
     for(const [day,spans] of byDay){
       const previous=(await tx.query(sqlQuery('read',`SELECT visible,active,opens FROM ${s}.usage_days WHERE day=? AND user_id=?`,
         `SELECT visible,active,opens FROM ${s}.usage_days WHERE day=$1 AND user_id=$2`),[day,userId])).rows[0];
-      const v=unionIntervals([...JSON.parse(String(previous?.visible||'[]')),...spans]);
-      const a=unionIntervals([...JSON.parse(String(previous?.active||'[]')),...(activeByDay.get(day)||[])]);
+      const v=unionIntervals([...JSON.parse(storedIntervalText(previous?.visible)),...spans]);
+      const a=unionIntervals([...JSON.parse(storedIntervalText(previous?.active)),...(activeByDay.get(day)||[])]);
       if(v.length>4096||a.length>4096)throw new Error('Usage interval budget exceeded');
       await tx.query(sqlQuery('write',
         `INSERT INTO ${s}.usage_days(user_id,day,visible,active,visible_ms,active_ms,opens,last_seen) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(day,user_id) DO UPDATE SET visible=excluded.visible,active=excluded.active,visible_ms=excluded.visible_ms,active_ms=excluded.active_ms,opens=excluded.opens,last_seen=excluded.last_seen`,

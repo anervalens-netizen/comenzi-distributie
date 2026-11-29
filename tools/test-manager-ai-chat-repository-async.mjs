@@ -17,7 +17,7 @@ try{
   const conversation=await write(tx=>api.createAiConversation(tx,account.owner,'low'));
   const input={id:randomUUID(),digest:'same-request',text:'Synthetic request',context:'',scopeKey:'scope',files:[],model:'gpt-6.1-terra',effort:'low'};
   const concurrent=await Promise.all([write(tx=>api.beginAiSubmission(tx,account,conversation.id,'turn',input)),write(tx=>api.beginAiSubmission(tx,account,conversation.id,'turn',input))]);
-  assert.deepEqual(concurrent.map(row=>row.created).sort(),[false,true]);
+  assert.deepEqual(concurrent.map(row=>row.created).sort((a,b)=>Number(a)-Number(b)),[false,true]);
   assert.equal(new Set(concurrent.map(row=>row.status.run_id)).size,1);
   const runId=concurrent[0].status.run_id,order=concurrent[0].status.order_key;
   await assert.rejects(write(tx=>api.beginAiSubmission(tx,account,conversation.id,'turn',{...input,digest:'different-request'})),error=>error.status===409);

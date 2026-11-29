@@ -181,7 +181,7 @@ function scope(user: User, alias = 'r') {
             alias +
             '.agent_id)',
           args: [user.id],
-          postgresql:(offset=0)=>'EXISTS (SELECT 1 FROM \"application\".manager_agents ma WHERE ma.manager_id=$'+(offset+1)+' AND ma.agent_id='+alias+'.agent_id)',
+          postgresql:(offset=0)=>'EXISTS (SELECT 1 FROM "application".manager_agents ma WHERE ma.manager_id=$'+(offset+1)+' AND ma.agent_id='+alias+'.agent_id)',
         };
 }
 async function profile(agentId: string) {
@@ -203,7 +203,7 @@ function eligibleManagers(agentExpr: string,postgresql=false) {
     'SELECT assigned.id FROM manager_agents ma JOIN users assigned ON assigned.id=ma.manager_id WHERE ma.agent_id=' +
     agentExpr +
     " AND assigned.active=1 AND assigned.role='manager'";
-  return postgresql ? 'SELECT assigned.id FROM \"application\".manager_agents ma JOIN \"application\".users assigned ON assigned.id=ma.manager_id WHERE ma.agent_id='+agentExpr+" AND assigned.active=1 AND assigned.role='manager'" : assigned;
+  return postgresql ? 'SELECT assigned.id FROM "application".manager_agents ma JOIN "application".users assigned ON assigned.id=ma.manager_id WHERE ma.agent_id='+agentExpr+" AND assigned.active=1 AND assigned.role='manager'" : assigned;
 }
 function uniqueEmails(emails: string[]) {
   const distinct = new Map<string, string>();
@@ -281,7 +281,7 @@ async function profiles(user: User, params = new URLSearchParams()) {
         ? { sql: '1=1', args: [], pg:'TRUE' }
         : {
             sql: 'EXISTS(SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=u.id)',
-            pg:'EXISTS(SELECT 1 FROM \"application\".manager_agents ma WHERE ma.manager_id=$1 AND ma.agent_id=u.id)',
+            pg:'EXISTS(SELECT 1 FROM "application".manager_agents ma WHERE ma.manager_id=$1 AND ma.agent_id=u.id)',
             args: [user.id],
           };
   const selectedAgent = params.get('agentId'),
@@ -294,7 +294,7 @@ async function profiles(user: User, params = new URLSearchParams()) {
   if (selectedManager) {
     filter.sql +=
       ' AND EXISTS(SELECT 1 FROM manager_agents chosen WHERE chosen.manager_id=? AND chosen.agent_id=u.id)';
-    filter.pg += ' AND EXISTS(SELECT 1 FROM \"application\".manager_agents chosen WHERE chosen.manager_id=$'+(filter.args.length+1)+' AND chosen.agent_id=u.id)';
+    filter.pg += ' AND EXISTS(SELECT 1 FROM "application".manager_agents chosen WHERE chosen.manager_id=$'+(filter.args.length+1)+' AND chosen.agent_id=u.id)';
     filter.args.push(selectedManager);
   }
   const rows = await db()
@@ -538,7 +538,7 @@ function leaveNotifications(
   const guard = {
     sql: 'EXISTS(SELECT 1 FROM leave_events WHERE id=?)',
     args: [eventId],
-    postgresql:(offset=0)=>'EXISTS(SELECT 1 FROM \"application\".leave_events WHERE id=$'+(offset+1)+')',
+    postgresql:(offset=0)=>'EXISTS(SELECT 1 FROM "application".leave_events WHERE id=$'+(offset+1)+')',
   };
   return ids.map((recipientId) =>
     notificationInsert(
@@ -629,7 +629,7 @@ async function submit(
   const eventGuard = {
     sql: 'EXISTS(SELECT 1 FROM leave_events WHERE id=?)',
     args: [eventId],
-    postgresql:(offset=0)=>'EXISTS(SELECT 1 FROM \"application\".leave_events WHERE id=$'+(offset+1)+')',
+    postgresql:(offset=0)=>'EXISTS(SELECT 1 FROM "application".leave_events WHERE id=$'+(offset+1)+')',
   };
   const result = await db().batch([
     changed,
@@ -831,7 +831,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       clauses.push(
         'EXISTS(SELECT 1 FROM manager_agents mm WHERE mm.manager_id=? AND mm.agent_id=r.agent_id)',
       );
-      pgClauses.push('EXISTS(SELECT 1 FROM \"application\".manager_agents mm WHERE mm.manager_id=$'+(args.length+1)+' AND mm.agent_id=r.agent_id)');
+      pgClauses.push('EXISTS(SELECT 1 FROM "application".manager_agents mm WHERE mm.manager_id=$'+(args.length+1)+' AND mm.agent_id=r.agent_id)');
       args.push(managerId);
     }
     const month = url.searchParams.get('month'),

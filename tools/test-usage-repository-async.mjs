@@ -23,7 +23,7 @@ try{
   await repo.recordAuth('agent','auth','logout','','',now+60001);native.recordUsageAuth('agent','auth','logout','','',now+60001);
   await repo.recordPulse('agent','auth',{...pulse,seq:4},'','',now+90000);native.recordUsagePulse('agent','auth',{...pulse,seq:4},'','',now+90000);
   const day=usageDayAsync(now),actual=await repo.read(day,day,['agent'],'agent',now-3600000,now+3600000),expected=native.readUsage(day,day,['agent'],'agent',now-3600000,now+3600000);
-  const project=x=>({...x,since:0,days:x.days.map(row=>({...row})),visits:x.visits.map(row=>({...row})),events:x.events.map(({id,...row})=>row)});assert.deepEqual(project(actual),project(expected));
+  const project=x=>({...x,since:0,days:x.days.map(row=>({...row})),visits:x.visits.map(row=>({...row})),events:x.events.map(event=>{const row={...event};delete row.id;return row;})});assert.deepEqual(project(actual),project(expected));
   assert.equal(actual.since,since,'original usage generation is not re-seeded');
   await assert.rejects(database.read(tx=>repo.readInTransaction(tx,day,day,['agent'],'foreign',0,now)),/authorized/);
   const before=connection.prepare('SELECT COUNT(*) n FROM usage_auth').get().n;

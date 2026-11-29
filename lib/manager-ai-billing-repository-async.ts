@@ -47,8 +47,13 @@ export function postgresBillingSnapshot(tx:SqlReader,schemas:BusinessSchemas):Bi
   const s=sqlIdentifier(schemas.history);
   return {
     generation:()=>readHistoryGeneration(tx,schemas),
-    reference:async()=>String((await tx.query(sqlQuery('read',`SELECT value FROM ${s}.history_meta WHERE key='current_reference'`,
-      `SELECT value FROM ${s}.history_meta WHERE key='current_reference'`))).rows[0]?.value||''),
+    reference:async()=>{
+      const value=(await tx.query(sqlQuery('read',`SELECT value FROM ${s}.history_meta WHERE key='current_reference'`,
+        `SELECT value FROM ${s}.history_meta WHERE key='current_reference'`))).rows[0]?.value;
+      if(value===undefined||value===null)return '';
+      if(typeof value!=='string')throw new Error('Billing reference must be stored as text');
+      return value;
+    },
     imports:async(from,to)=>(await tx.query(sqlQuery('read',`SELECT id,sha256,period_start "from",period_end "to" FROM ${s}.history_imports WHERE state='active' AND period_start<=? AND period_end>=? ORDER BY period_start,id`,
       `SELECT id,sha256,period_start "from",period_end "to" FROM ${s}.history_imports WHERE state='active' AND period_start<=$1 AND period_end>=$2 ORDER BY period_start,id`),[to,from])).rows.map(row=>({...row,id:safeSqlInteger(row.id)}) as BillingImport),
     async *records(reference,from,to,skus){
