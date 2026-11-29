@@ -4,7 +4,7 @@ import {mkdirSync,rmSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 const folder=process.cwd()+'/work/usage-unit';rmSync(folder,{recursive:true,force:true});mkdirSync(folder,{recursive:true});process.env.MOBIUP_DATA_DIR=folder;
-async function load(path){const result=await build({entryPoints:[path],bundle:true,platform:'node',format:'esm',write:false});return import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));}
+async function load(path){const result=await build({entryPoints:[path],bundle:true,platform:'node',format:'esm',write:false,banner:{js:"import {createRequire as fixtureRequire} from 'node:module'; const require=fixtureRequire(process.cwd()+'/package.json');"}});return import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));}
 const {UsageTimeline}=await load('lib/usage-client.ts'),{parseUsagePulse,unionIntervals,intervalDuration}=await load('lib/usage-model.ts'),store=await load('lib/usage-store-node.ts');
 const timeline=new UsageTimeline(0,true);
 for(let t=30000;t<=180000;t+=30000)timeline.sample(t);

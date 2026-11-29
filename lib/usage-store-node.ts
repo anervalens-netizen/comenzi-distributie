@@ -2,11 +2,27 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync,chmodSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {getBusinessRuntime,postgresBusinessEnabled} from './business-runtime-node';
+import {BoundedUsageWriter,UsageRepository} from './usage-repository-async';
 import {unionIntervals,intervalDuration,USAGE_RETENTION_DAYS,type Interval,type UsagePulse,type UsageSnapshot,type UsageDay,type UsageVisit,type UsageAuth} from './usage-model';
 
 const dayFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Bucharest',year:'numeric',month:'2-digit',day:'2-digit'});
 export const usageDay=(at:number)=>dayFormat.format(at);
 let connection:DatabaseSync|undefined,disabledUntil=0,prunedDay='';
+let postgresRepository:UsageRepository|undefined;
+const postgresUsageDiagnostics={busy:0,failed:0};
+let lastUsageWarning=0;
+const postgresWrites=new BoundedUsageWriter(reason=>{
+  postgresUsageDiagnostics[reason]++;
+  // No actor, IP, payload, SQL or connection details enter the application log.
+  if(Date.now()-lastUsageWarning>=60_000){lastUsageWarning=Date.now();console.warn('Usage event not recorded:',reason);}
+});
+function pgUsage(){
+  if(!postgresRepository){const runtime=getBusinessRuntime();postgresRepository=new UsageRepository(runtime.database,runtime.schemas.usage);}
+  return postgresRepository;
+}
+export const usageWriteDiagnostics=()=>({...postgresUsageDiagnostics});
+export const drainUsageWrites=()=>postgresWrites.drain();
 function database(now=Date.now()) {
   if(process.env.MOBIUP_USAGE_DISABLED==='1')throw new Error('Usage disabled');
   if(now<disabledUntil)throw new Error('Usage unavailable');
@@ -40,6 +56,8 @@ function prune(db:DatabaseSync,now:number){
 }
 export function recordUsageAuth(userId:string,authId:string,event:'login'|'logout',ip:string,device:string,now=Date.now()){
   try{
+    if(postgresBusinessEnabled())return process.env.MOBIUP_USAGE_DISABLED==='1'?false:
+      postgresWrites.run(()=>pgUsage().recordAuth(userId,authId,event,ip,device,now));
     const db=database(now);prune(db,now);
     db.prepare('INSERT INTO usage_auth VALUES(?,?,?,?,?,?,?)').run(randomUUID(),userId,authId,event,now,ip,device);
     if(event==='logout')db.prepare('UPDATE usage_visits SET closed_at=? WHERE auth_id=? AND closed_at IS NULL').run(now,authId);
@@ -62,6 +80,8 @@ function splitDays(intervals:Interval[]){
 }
 export function recordUsagePulse(userId:string,authId:string,pulse:UsagePulse,ip:string,device:string,now=Date.now()){
   try{
+    if(postgresBusinessEnabled())return process.env.MOBIUP_USAGE_DISABLED==='1'?false:
+      postgresWrites.run(()=>pgUsage().recordPulse(userId,authId,pulse,ip,device,now));
     const db=database(now);prune(db,now);
     db.exec('BEGIN IMMEDIATE');
     try{
@@ -87,7 +107,11 @@ export function recordUsagePulse(userId:string,authId:string,pulse:UsagePulse,ip
     }catch(error){db.exec('ROLLBACK');throw error;}
   }catch{return false;}
 }
-export function readUsage(from:string,to:string,userIds:string[],detailId:string|undefined,fromAt:number,toAt:number):UsageSnapshot {
+export function readUsage(from:string,to:string,userIds:string[],detailId:string|undefined,fromAt:number,toAt:number):UsageSnapshot|Promise<UsageSnapshot> {
+  if(postgresBusinessEnabled()){
+    if(process.env.MOBIUP_USAGE_DISABLED==='1')throw new Error('Usage disabled');
+    return pgUsage().read(from,to,userIds,detailId,fromAt,toAt);
+  }
   const db=database();prune(db,Date.now());
   const allowed=new Set(userIds);
   const days=(db.prepare('SELECT user_id,day,visible_ms,active_ms,opens,last_seen FROM usage_days WHERE day>=? AND day<=?').all(from,to) as UsageDay[]).filter(r=>allowed.has(r.user_id));

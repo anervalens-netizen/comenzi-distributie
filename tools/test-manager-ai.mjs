@@ -18,6 +18,7 @@ const {outputFiles} = await build({
     export * from './lib/manager-ai-billing.ts';
   `},
   bundle:true,platform:'node',format:'esm',write:false,
+  banner:{js:"import {createRequire as fixtureRequire} from 'node:module'; const require=fixtureRequire(process.cwd()+'/package.json');"},
   plugins:[managerAiTestSdk,{name:'isolated-app-error',setup(build){
     build.onResolve({filter:/^\.\/server$/},()=>({path:'server',namespace:'test'}));
     build.onResolve({filter:/^#mobiup-import-engine$/},()=>({path:'import-engine',namespace:'test'}));
