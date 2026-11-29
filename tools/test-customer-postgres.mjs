@@ -14,7 +14,7 @@ import {
   createNativeCustomerStorageFixture,
 } from './customer-sqlite-fixture.mjs';
 import { runCustomerStorageContract } from './customer-storage-contract.mjs';
-import { runCustomerWriteContract } from './customer-write-contract.mjs';
+import { runCustomerWriteContract, customerSnapshotRows } from './customer-write-contract.mjs';
 import { runCustomerPostgresContract } from './customer-postgres-contract.mjs';
 import { buildCustomerOriginalOracle } from './customer-original-oracle.mjs';
 
@@ -77,16 +77,6 @@ let client,
   primaryError,
   receipt,
   attemptedSchema = false;
-const normal = (value) =>
-  typeof value === 'bigint'
-    ? api.safeSqlInteger(value)
-    : Array.isArray(value)
-      ? value.map(normal)
-      : value && typeof value === 'object'
-        ? Object.fromEntries(
-            Object.entries(value).map(([key, item]) => [key, normal(item)]),
-          )
-        : value;
 try {
   client = await bootstrap.connect();
   const identity = (
@@ -363,7 +353,7 @@ try {
     const snapshot = await database.read(async (tx) => {
       const values = {};
       for (const [table, order] of tables)
-        values[table] = normal(
+        values[table] = customerSnapshotRows(api, table,
           (
             await tx.query(
               api.sqlQuery(

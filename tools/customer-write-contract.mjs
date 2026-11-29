@@ -17,6 +17,37 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+// The driver deliberately preserves PostgreSQL int8 strings. Decode only the
+// captured integer columns of this fixture before comparing its raw SQL rows
+// with the native SQLite clone; text, JSON, floating values and int4 stay exact.
+export const customerSnapshotInt8Columns = Object.freeze({
+  users: Object.freeze(['profile_revision']),
+  sessions: Object.freeze(['expires_at']),
+  manager_agents: Object.freeze([]),
+  customers: Object.freeze(['active']),
+  partner_profiles: Object.freeze(['revision']),
+  portfolio_revision: Object.freeze(['data_revision', 'scope_revision']),
+  portfolio_dirty: Object.freeze([]),
+  location_county_overrides: Object.freeze([]),
+  customer_identity_aliases: Object.freeze([]),
+  crm_directory_revision: Object.freeze(['revision']),
+  activation_portfolio_memberships: Object.freeze([]),
+});
+
+export function customerSnapshotRows(api, table, rows) {
+  assert(Object.hasOwn(customerSnapshotInt8Columns, table), 'Unknown snapshot table');
+  assert(Array.isArray(rows), 'Snapshot rows must be an array');
+  return rows.map((row) => {
+    assert(row && typeof row === 'object' && !Array.isArray(row), 'Invalid snapshot row');
+    const value = { ...row };
+    for (const column of customerSnapshotInt8Columns[table]) {
+      assert(Object.hasOwn(row, column), 'Missing snapshot integer column');
+      value[column] = api.safeSqlInteger(row[column]);
+    }
+    return value;
+  });
+}
+
 export async function runCustomerWriteContract(api, fixture) {
   const { database, other, applicationSchema } = fixture;
   const a = api.sqlIdentifier(applicationSchema),
@@ -49,16 +80,6 @@ export async function runCustomerWriteContract(api, fixture) {
   const seed = fixture.seed ?? ((action) => database.write(action));
   const ownerWrite = (sql, values = [], pg = sql) =>
     seed((tx) => tx.query(q('write', sql, pg), values));
-  const normal = (value) =>
-    typeof value === 'bigint'
-      ? n(value)
-      : Array.isArray(value)
-        ? value.map(normal)
-        : value && typeof value === 'object'
-          ? Object.fromEntries(
-              Object.entries(value).map(([key, item]) => [key, normal(item)]),
-            )
-          : value;
   const tables = [
     ['users', 'id'],
     ['sessions', 'token_hash'],
@@ -76,7 +97,7 @@ export async function runCustomerWriteContract(api, fixture) {
     database.read(async (tx) => {
       const result = {};
       for (const [table, sort] of tables)
-        result[table] = normal(
+        result[table] = customerSnapshotRows(api, table,
           (
             await tx.query(
               q(
@@ -112,15 +133,15 @@ export async function runCustomerWriteContract(api, fixture) {
       `INSERT INTO ${a}.customers(id,warehouse_id,data,active) VALUES($1,$2,$3,$4)`,
     );
   const record = async (id = 'customer') =>
-    normal(
+    customerSnapshotRows(api, 'customers',
       (
         await read(
           `SELECT * FROM ${a}.customers WHERE id=?`,
           [id],
           `SELECT * FROM ${a}.customers WHERE id=$1`,
         )
-      ).rows[0],
-    );
+      ).rows,
+    )[0];
   const editBody = async (extra = {}, id = 'customer') => ({
     agentIds: ['agent-a'],
     version: sha((await record(id)).data),
