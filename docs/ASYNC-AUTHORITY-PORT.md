@@ -1,9 +1,10 @@
-# Prepared asynchronous account and session repository
+# Asynchronous account and session repository
 
-This slice supplies explicit SQLite and PostgreSQL statements for account,
-session and assignment changes. It is preparation code. The HTTP application
-continues to use the existing SQLite runtime. No database selector, deployment,
-schema migration, package script or production route is changed by this slice.
+The repository supplies explicit SQLite and PostgreSQL statements for account,
+session and assignment changes. The Node HTTP application selects these
+repositories when `MOBIUP_DATABASE_ENGINE=postgresql`; the explicit SQLite
+runtime remains available. This document describes the source wiring and its
+authority contract. It does not certify a production database switch.
 
 ## Transaction boundary
 
@@ -15,9 +16,9 @@ transaction client. Helpers do not open nested transactions.
 
 The adapter's application writer lock must cover **every participating writer**,
 including imports, administrative scripts and initializers. A direct connection
-that skips this protocol is outside this proof. This repository must not be
-selected in production until the remaining writers and schema migrations are
-ported and qualified together.
+that skips this protocol is outside this proof. Before selecting PostgreSQL
+in production, qualify all participating writers, schema migrations, transferred
+authority data and the deployed runtime together.
 
 Inputs are server-side values. The repository expects normalized account fields,
 trusted warehouse catalog IDs, hashed session tokens and password hashes already
@@ -182,23 +183,47 @@ cleanup, full rollback after cleanup/assignment failure, preserved own-device
 sessions, login throttling, resets during verification, and site-code behavior.
 It checks row values and negative effects, not only successful command counts.
 
-## Runtime integration still required
+## Runtime integration and release gates
 
-These callsites have been inspected but remain **unwired**:
+The PostgreSQL selector wires these application boundaries:
 
-| Existing code | Prepared replacement / remaining responsibility |
+| Existing code | Selected repository / retained HTTP responsibility |
 | --- | --- |
-| `lib/server.ts` `currentUser`, `refreshSession` | Session read/refresh; retain `userView`, reporting profile and caller checks |
-| `route.ts` `auth/login` | `authenticate`; preserve password policy/fallback, random token, cookie and usage event |
-| `route.ts` `auth/logout` | `logout`; preserve response cookie and usage event |
-| `route.ts` `auth/password` | Prepare/verify password outside lock, then `changeOwnPassword` |
-| `route.ts` manager POST/PUT | Capture request actor, prepare target/hash, call create/update; retain response assembly |
-| `route.ts` agent PUT and create/reset/toggle POST | Corresponding repository method; retain existing body normalization and trusted warehouse catalog |
-| `runtime-node.ts` fixed seed normalization and first assignment table fill | Explicit reviewed schema-migration calls with durable first-creation evidence |
+| `lib/server.ts` `currentUser`, `refreshSession` | Session read/refresh; retain reporting profile and caller checks |
+| `lib/business-core-http.ts` `businessLogin` | `authenticate`; retain password policy/fallback, random token, cookie and usage event |
+| `lib/business-core-http.ts` `auth/logout` | `logout`; clear the cookie and emit the usage event after successful exact-session revocation |
+| `lib/business-core-http.ts` `auth/password` | Prepare/verify the password outside the lock, then `changeOwnPassword` |
+| `lib/business-core-http.ts` manager POST/PUT | Capture actor, prepare target/hash, call create/update; retain response assembly |
+| `lib/business-core-http.ts` agent PUT and create/reset/toggle POST | Corresponding repository method; retain body normalization and trusted warehouse catalog |
 
-The HTTP integration must map `AccountWriteError.status/code` to the existing
-application error/translation mechanism. Until then, passing this error directly
-to the old generic handler would return a generic server error. Full account
-schema conversion, authority triggers, other writers, import publication, route
-wiring, password HTTP races and real PostgreSQL parity remain separate gates.
-This slice alone does not make a production PostgreSQL switch ready.
+`businessCoreRoute()` runs before legacy application routes and returns `null`
+only for another explicitly owned HTTP subsystem. The application database
+adapter rejects raw SQLite strings when PostgreSQL is selected. This guard
+requires every remaining reachable caller to supply an explicit dialect pair
+or use its qualified repository/reporting projection.
+
+`handleError()` maps `AccountWriteError.status/code`, customer write errors and
+`ImportAuthorizationChangedError` to their public status and actionable message.
+An import session/profile/scope revocation remains HTTP 401. Unknown errors
+remain private HTTP 500 responses. `tools/test-business-http-errors.mjs` checks
+the actual error boundary, including the account-denial translations.
+
+The authority contract deliberately rechecks an unexpired exact session after
+the writer lock. If it expires or is revoked while logout waits, logout returns
+401 and does not claim a successful deletion or send the success cookie.
+The expired row cannot authenticate; successful login cleanup can later remove
+it. Initial invalid authentication is 401; a captured ordinary write that loses
+authority returns 409. Administrative writes also enforce the current
+password-change flag. An assigned manager's out-of-scope account write returns
+403 with no account data. These outcomes are covered by the authority contract
+tests.
+
+A transfer of an existing database must preserve and qualify `manager_scope`
+and `manager_agents`. The seed-scope and first-assignment-table helpers above
+are explicit migration tools, not automatic repairs for transferred data.
+Their first-creation predicates must be established before they are used.
+
+Current source tests cover authority races, schema contracts and route
+integration. Exact-head native PostgreSQL qualification, source reconciliation,
+backup/restoration and authenticated deployed behavior remain separate release
+gates. A local contract pass alone does not make a production switch ready.
