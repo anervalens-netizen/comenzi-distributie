@@ -2,7 +2,10 @@ import { BUSINESS_DATABASE_KEYS, type BusinessDatabaseKey } from './business-run
 
 export const BUSINESS_PROJECTION_VERSION = 'comenzi-pg-report-projection-v1';
 export type StorageAffinity = 'integer' | 'real' | 'text' | 'blob';
-export type StorageColumn = Readonly<{name: string; affinity: StorageAffinity; nullable: boolean}>;
+export type StorageColumn = Readonly<{
+  name: string; affinity: StorageAffinity; nullable: boolean;
+  storageCodec?: 'sqlite-real-text-json-v1';
+}>;
 export type StorageObject = Readonly<{type: 'table' | 'index' | 'view' | 'trigger'; name: string; table: string; sql: string}>;
 export type StorageTable = Readonly<{name: string; columns: readonly StorageColumn[]; primaryKey: readonly string[]}>;
 export type StorageSchema = Readonly<{key: BusinessDatabaseKey; tables: readonly StorageTable[]; objects: readonly StorageObject[]}>;
@@ -50,6 +53,12 @@ export function validateStorageManifest(value: unknown): BusinessStorageManifest
         storageIdentifier(column.name);
         if (columns.has(column.name) || !['integer', 'real', 'text', 'blob'].includes(column.affinity)
           || typeof column.nullable !== 'boolean') throw new Error('Invalid storage column');
+        const mixedPosition = schema.key === 'application' && table.name === 'partner_profiles'
+          && column.name === 'position_accuracy';
+        if (mixedPosition) {
+          if (!Object.hasOwn(column, 'storageCodec') || column.storageCodec !== 'sqlite-real-text-json-v1'
+            || column.affinity !== 'real' || column.nullable !== true) throw new Error('Invalid position accuracy storage codec');
+        } else if ('storageCodec' in column) throw new Error('Storage codec outside its declared scope');
         columns.add(column.name);
       }
       if (!Array.isArray(table.primaryKey) || table.primaryKey.some((key: string) => !columns.has(key))
