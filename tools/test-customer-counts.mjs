@@ -11,8 +11,8 @@ let customerReads=0,checks=0;
 const equal=(a,b,label)=>{assert.deepEqual(a,b,label);checks++;};
 const adapter={prepare(query){const sql=typeof query==='string'?query:query.sqlite;return {args:[],bind(...args){this.args=args;return this;},async all(){if(sql==='SELECT id,warehouse_id,data FROM customers WHERE active=1')customerReads++;return {results:sqlite.prepare(sql).all(...this.args)};},async first(){return sqlite.prepare(sql).get(...this.args)||null;}};}};
 globalThis.__customerCountDb=adapter;
-const stubs={server:`export const db=()=>globalThis.__customerCountDb;export const isGlobalManager=u=>u.role==='manager'&&u.managerScope==='global';export const requireManager=u=>{if(u.role!=='manager')throw new Error('Forbidden');};export const fail=(status,message)=>{throw new Error(message);};export const textField=x=>typeof x==='string'?x:'';export const requireAgentAccess=async()=>{};`,'push-notifications':`export const sendPartnerRequestPush=()=>{throw new Error('Unexpected push');};`};
-const plugin={name:'isolated-activity',setup(b){b.onResolve({filter:/^\.\/(server|push-notifications)$/},args=>({path:args.path.slice(2),namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'js',contents:stubs[args.path]}));}};
+const stubs={'business-runtime-node':`export const postgresBusinessEnabled=()=>globalThis.__nativeCounts===true;export const getBusinessRuntime=()=>globalThis.__nativeCountRuntime;`,'business-application':`export const businessIdentity=()=>globalThis.__nativeCountIdentity;`,server:`export const db=()=>globalThis.__customerCountDb;export const isGlobalManager=u=>u.role==='manager'&&u.managerScope==='global';export const requireManager=u=>{if(u.role!=='manager')throw new Error('Forbidden');};export const fail=(status,message)=>{throw new Error(message);};export const textField=x=>typeof x==='string'?x:'';export const requireAgentAccess=async()=>{};`,'push-notifications':`export const sendPartnerRequestPush=()=>{throw new Error('Unexpected push');};`};
+const plugin={name:'isolated-activity',setup(b){b.onResolve({filter:/^\.\/(server|push-notifications|business-runtime-node|business-application)$/},args=>({path:args.path.slice(2),namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'js',contents:stubs[args.path]}));}};
 async function load(entry,plugins=[]){const outfile=join(dir,entry.replace(/\W/g,'_')+'.mjs');await build({entryPoints:[entry],outfile,bundle:true,platform:'node',format:'esm',plugins,logLevel:'silent'});return import(pathToFileURL(outfile));}
 try{
  sqlite.exec(`CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,role TEXT,warehouse_id TEXT,warehouse_name TEXT,active INTEGER,site_code TEXT,manager_scope TEXT);
@@ -52,5 +52,52 @@ try{
  customerReads=0;const empty=await activity.listPartnerRequests(user('manager'),'2026-07');equal(empty.requests,[],'empty list contract');equal(customerReads,0,'empty requests do not read all customers');
  customerReads=0;const emptyManager=await activity.managerActivity(user('manager'),new URLSearchParams('month=2026-07&agentId=empty-agent'));equal(emptyManager.activity.partnerRequests,[],'empty selected manager workspace');equal(customerReads,0,'empty manager scope does not decorate customers');
  const regional=await activity.teamActivity(user('regional','assigned'),'2026-09');equal(regional.agents.map(r=>r.agentId),['a'],'internal regional team ownership unaffected');
- console.log(`PASS: ${checks} customer count parity and activity contract checks (isolated synthetic SQLite).`);
-}finally{sqlite.close();rmSync(dir,{recursive:true,force:true});delete globalThis.__customerCountDb;}
+
+ // Execute the real native caller and existing raw-text membership helper over
+ // the same synthetic records. Only runtime acquisition is replaced; every
+ // session/scope/count statement must stay inside one read callback.
+ sqlite.exec("ALTER TABLE users ADD COLUMN username TEXT NOT NULL DEFAULT 'synthetic';ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;ALTER TABLE users ADD COLUMN profile_revision INTEGER NOT NULL DEFAULT 1;CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,expires_at INTEGER);");
+ sqlite.prepare('INSERT INTO sessions VALUES(?,?,?)').run('manager-session','manager',Date.now()+60_000);
+ sqlite.prepare('INSERT INTO sessions VALUES(?,?,?)').run('regional-session','regional',Date.now()+60_000);
+ let snapshots=0,inside=false,nativeQueries=[];
+ const nativeReader={dialect:'postgresql',async query(query,values=[]){
+   assert(inside,'native SQL escaped its read snapshot');assert.equal(query.kind,'read');
+   assert(!query.postgresql.includes('business_customer_members'),'native activity must reuse the raw-text count helper');
+   nativeQueries.push(query.postgresql);
+   return {rows:sqlite.prepare(query.sqlite.replaceAll('"application".','')).all(...values),changes:0};
+ }};
+ globalThis.__nativeCountRuntime={schemas:{application:'application'},database:{async read(action){
+   assert.equal(inside,false,'nested native read');snapshots++;inside=true;sqlite.exec('BEGIN');
+   try{return await action(nativeReader);}finally{sqlite.exec('ROLLBACK');inside=false;}
+ }}};
+ globalThis.__nativeCounts=true;globalThis.__nativeCountIdentity={userId:'manager',tokenHash:'manager-session'};
+ const nativeTeam=await activity.teamActivity(user('manager'),'2026-09');
+ equal(nativeTeam,team,'native caller preserves all global activity fields, ordering, null/empty/numeric aliases, inactive and shared users');
+ equal(snapshots,1,'agent visibility, live session and membership counts share one native snapshot');
+ equal(nativeQueries.filter(q=>q.includes('.customers WHERE active=1')).length,1,'native activity reads the active customer set once');
+ equal(nativeQueries.filter(q=>q.includes('.manager_agents ORDER BY')).length,1,'existing helper assignment semantics retained');
+ equal(nativeQueries[0].includes('.sessions s JOIN'),true,'live authorization precedes data reads');
+ nativeQueries=[];globalThis.__nativeCountIdentity={userId:'regional',tokenHash:'regional-session'};
+ const nativeRegional=await activity.teamActivity(user('regional','assigned'),'2026-09');
+ equal(nativeRegional,regional,'native assigned manager retains exact scope and metadata');
+ equal(snapshots,2,'assigned manager also uses one snapshot');
+ globalThis.__nativeCountIdentity={userId:'manager',tokenHash:'manager-session'};
+ const nativeManager=await activity.managerActivity(user('manager'),new URLSearchParams('month=2026-09&agentId=a'));
+ equal(nativeManager,manager,'selected manager activity keeps counts and inventory/request/order semantics');
+ globalThis.__nativeCountIdentity={userId:'regional',tokenHash:'regional-session'};
+ await assert.rejects(activity.teamActivity(user('manager'),'2026-09'),e=>e.status===401);checks++;
+ globalThis.__nativeCountIdentity={userId:'manager',tokenHash:'revoked'};
+ await assert.rejects(activity.teamActivity(user('manager'),'2026-09'),e=>e.status===401);checks++;
+ globalThis.__nativeCountIdentity={userId:'manager',tokenHash:'manager-session'};
+ sqlite.prepare("UPDATE users SET role='agent' WHERE id='manager'").run();
+ await assert.rejects(activity.teamActivity(user('manager'),'2026-09'),e=>e.status===403);checks++;
+ sqlite.prepare("UPDATE users SET role='manager',must_change_password=1 WHERE id='manager'").run();
+ await assert.rejects(activity.teamActivity(user('manager'),'2026-09'),e=>e.status===428);checks++;
+
+ sqlite.prepare("UPDATE users SET must_change_password=0 WHERE id='manager'").run();
+ globalThis.__nativeCountIdentity={userId:'regional',tokenHash:'regional-session'};
+ const nationalReadTeam=await activity.teamActivity(user('regional','global'),'2026-09');
+ equal(nationalReadTeam,team,'the route intentionally gives every manager a national read view without changing the live account scope');
+ console.log(`PASS: ${checks} customer count parity and activity contract checks (isolated synthetic SQLite/native caller).`);
+
+}finally{sqlite.close();rmSync(dir,{recursive:true,force:true});delete globalThis.__customerCountDb;delete globalThis.__nativeCounts;delete globalThis.__nativeCountRuntime;delete globalThis.__nativeCountIdentity;}

@@ -1,4 +1,8 @@
-import {sqlQuery,safeSqlInteger} from './sql-database';
+import {getBusinessRuntime,postgresBusinessEnabled} from './business-runtime-node';
+import {businessIdentity} from './business-application';
+import {AccountWriteError,requireSessionInTransaction} from './session-repository-async';
+import {readUsersWithClientCounts} from './user-read-repository-async';
+import {sqlQuery,safeSqlInteger,sqlIdentifier} from './sql-database';
 import { db, fail, isGlobalManager, requireAgentAccess, requireManager, textField } from './server';
 import { bucharestMonthKey, bucharestMonthUtcRange } from './bucharest-month';
 import { managerFilter, type ManagerFilter } from './manager-scope';
@@ -99,11 +103,33 @@ export async function teamActivity(user:User,monthInput:string|null,selected:Man
   return readTeamActivity(user,monthInput,selected,true);
 }
 
+type ActivityAgentRow={id:string;name:string;active:number;warehouse_id:string|null;warehouse_name:string;client_count:number};
+
+async function nativeActivityAgents(user:User):Promise<ActivityAgentRow[]>{
+  const runtime=getBusinessRuntime(),schema=sqlIdentifier(runtime.schemas.application),identity=businessIdentity();
+  if(identity.userId!==user.id)throw new AccountWriteError(401,'session_changed');
+  return runtime.database.read(async tx=>{
+    const {user:viewer}=await requireSessionInTransaction(tx,schema,identity,Date.now());
+    if(viewer.role!=='manager')throw new AccountWriteError(403,'manager_required');
+    if(viewer.mustChangePassword)throw new AccountWriteError(428,'password_change_required');
+    // Read routes intentionally grant every manager a national read view.
+    // Keep the activity projection and database ordering; the shared helper's
+    // user display-name fallbacks are intentionally not used here.
+    const select="SELECT u.id,u.name,u.active,u.warehouse_id,COALESCE(u.warehouse_name,'') warehouse_name FROM "+schema+".users u WHERE u.role='agent'";
+    const assigned=" AND EXISTS (SELECT 1 FROM "+schema+".manager_agents ma WHERE ma.manager_id=";
+    const query=isGlobalManager(user)?sqlQuery('read',select+' ORDER BY u.name',select+' ORDER BY u.name'):
+      sqlQuery('read',select+assigned+'? AND ma.agent_id=u.id) ORDER BY u.name',select+assigned+'$1 AND ma.agent_id=u.id) ORDER BY u.name');
+    const rows=(await tx.query<Omit<ActivityAgentRow,'client_count'>>(query,isGlobalManager(user)?[]:[viewer.id])).rows;
+    const counts=new Map((await readUsersWithClientCounts(tx,schema,viewer,[])).map(row=>[row.id,row.clientCount??0]));
+    return rows.map(row=>({...row,client_count:counts.get(row.id)??0}));
+  });
+}
+
 async function readTeamActivity(user:User,monthInput:string|null,selected:ManagerFilter|null,includeRequests:boolean):Promise<TeamActivityView>{
   requireManager(user);
   const month=monthValue(monthInput),agentSelect=selectUsersWithClientCounts("u.id,u.name,u.active,u.warehouse_id,COALESCE(u.warehouse_name,'') warehouse_name")+" WHERE u.role='agent'";
   const pgAgentSelect="SELECT u.id,u.name,u.active,u.warehouse_id,COALESCE(u.warehouse_name,'') warehouse_name,COALESCE(counts.client_count,0) client_count FROM application.users u LEFT JOIN (SELECT membership.value warehouse_id,COUNT(DISTINCT c.id) client_count FROM application.customers c CROSS JOIN LATERAL application.business_customer_members(c.data,c.warehouse_id) membership WHERE c.active=1 GROUP BY membership.value) counts ON counts.warehouse_id=u.warehouse_id WHERE u.role='agent'";
-  const visibleAgents=isGlobalManager(user)?(await db().prepare(sqlQuery('read','SELECT * FROM ('+agentSelect+') agents ORDER BY name',pgAgentSelect+' ORDER BY u.name')).all<{id:string;name:string;active:number;warehouse_id:string|null;warehouse_name:string;client_count:number}>()).results:(await db().prepare(sqlQuery('read','SELECT * FROM ('+agentSelect+' AND EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=u.id)) agents ORDER BY name',pgAgentSelect+' AND EXISTS (SELECT 1 FROM application.manager_agents ma WHERE ma.manager_id=$1 AND ma.agent_id=u.id) ORDER BY u.name')).bind(user.id).all<{id:string;name:string;active:number;warehouse_id:string|null;warehouse_name:string;client_count:number}>()).results;
+  const visibleAgents=postgresBusinessEnabled()?await nativeActivityAgents(user):isGlobalManager(user)?(await db().prepare(sqlQuery('read','SELECT * FROM ('+agentSelect+') agents ORDER BY name',pgAgentSelect+' ORDER BY u.name')).all<{id:string;name:string;active:number;warehouse_id:string|null;warehouse_name:string;client_count:number}>()).results:(await db().prepare(sqlQuery('read','SELECT * FROM ('+agentSelect+' AND EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=u.id)) agents ORDER BY name',pgAgentSelect+' AND EXISTS (SELECT 1 FROM application.manager_agents ma WHERE ma.manager_id=$1 AND ma.agent_id=u.id) ORDER BY u.name')).bind(user.id).all<{id:string;name:string;active:number;warehouse_id:string|null;warehouse_name:string;client_count:number}>()).results;
   const agentRows=visibleAgents.filter(agent=>!selected||selected.agentIds.includes(agent.id));
   const warehouseIds=new Set(agentRows.map(agent=>agent.warehouse_id).filter(Boolean));
   const partnerView=includeRequests?await listPartnerRequests(user,month):{month,requests:[] as PartnerRequestRecord[]};
