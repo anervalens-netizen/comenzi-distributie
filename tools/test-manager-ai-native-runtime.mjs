@@ -20,11 +20,13 @@ try {
   copyFileSync('tools/manager-ai-test-responses.mjs', join(root,'responses.mjs'));
   writeFileSync(join(root,'transport.mjs'), `
 import assert from 'node:assert/strict';
-import {writeFileSync} from 'node:fs';
+import {renameSync,writeFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {responseEvents} from './responses.mjs';
 const metrics={requests:0,active:0,maxConcurrent:0,maxRss:0,maxHeap:0,uploads:0};
-function save(){const mem=process.memoryUsage();metrics.maxRss=Math.max(metrics.maxRss,mem.rss);metrics.maxHeap=Math.max(metrics.maxHeap,mem.heapUsed);writeFileSync(process.env.SYNTHETIC_METRICS,JSON.stringify(metrics));}
+// The parent reads concurrently with periodic samples. Publish complete JSON
+// in one rename so it cannot observe the truncate/write interval.
+function save(){const mem=process.memoryUsage();metrics.maxRss=Math.max(metrics.maxRss,mem.rss);metrics.maxHeap=Math.max(metrics.maxHeap,mem.heapUsed);const target=process.env.SYNTHETIC_METRICS,pending=target+'.pending';writeFileSync(pending,JSON.stringify(metrics));renameSync(pending,target);}
 setInterval(save,25).unref();save();
 globalThis.fetch=async(input,init)=>{
   const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
