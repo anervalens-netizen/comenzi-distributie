@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';

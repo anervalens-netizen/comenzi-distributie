@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';import {build} from 'esbuild';
+import assert from 'node:assert/strict';import {build} from './test-node-bundle.mjs';
 const b=await build({entryPoints:['lib/distribution-sales.ts'],bundle:true,platform:'node',format:'esm',write:false});const m=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 const rules={revision:'synthetic',products:{ZERO:'vodafone_0',THREE:'vodafone_3',FIVE:'vodafone_5',BATTERY:'varta',CABLE:'accessories',SCENT:'scent',DIGI:'digi'}};
 const view=(month,products)=>({month,filename:'synthetic',products:products.map(([itemCode,quantity,value])=>({itemCode,quantity,value}))});
@@ -25,10 +25,10 @@ const stubs={
   './manager-scope':'export const managerFilter=async()=>null;',
   './distribution-config':"export const readDistributionRules=async()=>({assignments:[],products:{},revision:'fixture'});",
   './sales-view-runtime':'export const getSalesViewRuntime=(...args)=>globalThis.__monthlySalesRead(...args);',
-  './sales-store':'export const salesRevision=()=>1,currentSalesImport=()=>null,importSalesRows=()=>{},latestSalesImport=()=>null,latestSalesMonth=()=>null,salesCoverageChange=()=>{},saveSalesOriginal=()=>{};',
+  './sales-store':'export const salesRevision=()=>1,currentSalesImport=()=>null,importSalesRows=()=>{},latestSalesImport=()=>null,latestSalesMonth=()=>null,salesCoverageChange=()=>{},saveSalesOriginal=()=>{},salesOriginalPath=()=>"";',
   './historical-sales':'export const historicalSalesGeneration=()=>1;',
   './sales-parser-runtime':'export const parseSalesFileRuntime=()=>{};',
-  './import-write-authorization':'export const withImportAuthorization=()=>{},withCapturedImportAuthorization=()=>{};',
+  './import-write-authorization':'export const importAuthorization=()=>({}),withImportAuthorization=()=>{},withCapturedImportAuthorization=()=>{};',
 };
 const apiBuild=await build({stdin:{contents:"export {salesView} from './lib/sales-server';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false,plugins:[{
   name:'synthetic-monthly-sales',setup(plugin){

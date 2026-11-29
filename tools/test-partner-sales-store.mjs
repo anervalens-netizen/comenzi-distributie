@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 const root=mkdtempSync(join(tmpdir(),'partner-sales-'));
 try{
  const bundle=join(root,'store.mjs');

@@ -14,6 +14,14 @@ try {
   const offline=spawnSync('python3',['-I','-c',`import sys,pathlib;sys.path.insert(0,${JSON.stringify(artifact)});import activation_job,distribution_configure;result=activation_job.run_job(pathlib.Path(${JSON.stringify(root)})/'offline-ledger',[]);assert result['report']['counts']=={}`],{cwd:root,encoding:'utf8'});
   assert.equal(offline.status,0,'Relocated activation job dependency closure: '+offline.stderr);
   const manifest = JSON.parse(readFileSync(join(artifact, 'runtime-dependencies.json'), 'utf8'));
+  for(const name of ['pg','pg-pool','pg-protocol','pg-types'])assert(manifest.packages.some(pkg=>pkg.name===name),'Missing PostgreSQL dependency: '+name);
+  for(const name of ['pg-native','pg-cloudflare']){
+    assert(manifest.excludedPlatformPackages.includes(name),'Missing explicit optional transport exclusion: '+name);
+    assert(!existsSync(join(artifact,'node_modules',name)),'Foreign PostgreSQL transport leaked into Node runtime');
+  }
+  const postgres=spawnSync(process.execPath,['-e',"const a=require('node:assert/strict');const pg=require('pg');a.equal(pg.Client,require('pg/lib/client'));const p=new pg.Pool({max:2});a.equal(p.Client,pg.Client);p.end();"],
+    {cwd:artifact,env:{...process.env,NODE_PATH:'',NODE_PG_FORCE_NATIVE:''},encoding:'utf8'});
+  assert.equal(postgres.status,0,'Relocated JavaScript PostgreSQL driver closure: '+postgres.stderr);
   for (const name of ['braces', 'micromatch', 'fast-glob', 'shadcn', 'vite-plugin-commonjs', 'vite-plugin-dynamic-import', 'proxy-addr', 'undici', '@modelcontextprotocol/sdk']) {
     assert(!manifest.packages.some(pkg => pkg.name === name), name + ' leaked into runtime');
     assert(!existsSync(join(artifact, 'node_modules', name)), name + ' exists in runtime');

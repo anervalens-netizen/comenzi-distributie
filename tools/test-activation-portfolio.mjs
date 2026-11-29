@@ -3,7 +3,7 @@ import {mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,symlinkSync,writeFi
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 
 // Exercise activationReport's actual SQL with synthetic SQLite data. Only its
 // database adapter and the unrelated activation ledger reader are substituted.
@@ -12,7 +12,8 @@ const database=new DatabaseSync(join(temporary,'mobiup.sqlite')),queries=[];
 database.exec('PRAGMA journal_mode=WAL');
 const fixture={
   database,
-  prepare(sql){
+  prepare(query){
+    const sql=typeof query==='string'?query:query.sqlite;
     const prepare=(args=[])=>({
       bind(...values){return prepare(values);},
       async all(){queries.push({sql,args});return {results:database.prepare(sql).all(...args)};},
@@ -284,7 +285,7 @@ try{
     bundle:true,platform:'node',format:'esm',plugins:[{name:'synthetic-operators',setup(build){
       build.onResolve({filter:/^\.\/activation-store-node$/},()=>({path:'operators',namespace:'fixture'}));
       build.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:
-        'export function readActivations(month,sites,provider,query){return {available:true,revision:query.portfolioRevision,partners:{rows:[]}}}'}));
+        'export function readActivationsLocal(month,sites,provider,query){return {available:true,revision:query.portfolioRevision,partners:{rows:[]}}}'}));
     }}]});
   process.env.MOBIUP_DATA_DIR=temporary;process.env.MOBIUP_ACTIVATIONS_DIR=sourceRoot;
   process.chdir(temporary);fixture.worker=true;

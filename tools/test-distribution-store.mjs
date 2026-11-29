@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync,mkdirSync,renameSync,symlinkSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import {DatabaseSync} from 'node:sqlite';
 const root=mkdtempSync(join(tmpdir(),'distribution-'));
 const result=spawnSync('python3',['tools/distribution-fixture.py',root],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);

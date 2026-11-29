@@ -23,10 +23,21 @@ export async function packageRuntime(directory) {
   // branches declared optional by that exact locked dependency.
   const koffi = JSON.parse(readFileSync(join(source, 'node_modules/koffi/package.json'), 'utf8'));
   const foreignKoffi = new Set(Object.keys(koffi.optionalDependencies ?? {}).filter(name => name !== '@koromix/koffi-linux-x64'));
+  const postgres = JSON.parse(readFileSync(join(source, 'node_modules/pg/package.json'), 'utf8'));
+  if (postgres.name !== 'pg' || postgres.peerDependenciesMeta?.['pg-native']?.optional !== true
+    || !postgres.optionalDependencies?.['pg-cloudflare']) throw new Error('PostgreSQL optional transport contract changed');
   const excludedPlatformPackages = new Set();
   const resolveRuntime = async (id, parent, job, cjsResolve) => {
     const from = relative(source, parent);
     if (['node_modules/koffi/src/koffi/src/static.js', 'node_modules/koffi/src/koffi/src/static.cjs'].includes(from) && foreignKoffi.has(id)) {
+      excludedPlatformPackages.add(id);
+      return [];
+    }
+    // This artifact runs the qualified JavaScript driver on Node/Linux. Keep
+    // strict tracing for every reachable dependency; exclude only the exact
+    // upstream optional libpq and Worker transport branches, never warnings.
+    if (from === 'node_modules/pg/lib/native/client.js' && id === 'pg-native'
+      || from === 'node_modules/pg/lib/stream.js' && id === 'pg-cloudflare') {
       excludedPlatformPackages.add(id);
       return [];
     }

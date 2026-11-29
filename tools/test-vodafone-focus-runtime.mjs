@@ -4,7 +4,7 @@ import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, w
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 
 const {outputFiles} = await build({
   stdin: {resolveDir: process.cwd(), contents: "export * from './lib/vodafone-focus-runtime-node'; export {focusSlipRevision,readFocusSlips} from './lib/vodafone-focus-documents-node'; export {activationPublicationVersion} from './lib/activation-publication-node';"},

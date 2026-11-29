@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 
 const cwd=process.cwd(),dir=mkdtempSync(join(tmpdir(),'vodafone-scheduler-'));
 try {
