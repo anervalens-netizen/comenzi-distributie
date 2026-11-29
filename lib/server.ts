@@ -2,6 +2,15 @@ import {parseWeeklyLimit} from './weekly-order-limit';
 import {canViewActivations} from './activation-access';
 import { captureError } from "./error-reporting";
 import { env } from '@/lib/runtime';
+import type {ApplicationDatabase} from './application-database';
+import {getBusinessRuntime,postgresBusinessEnabled} from './business-runtime-node';
+import {businessApplication,businessIdentity,businessUser} from './business-application';
+import {requestIdentity} from './request-write-context';
+import {AccountWriteError} from './session-repository-async';
+import {CustomerWriteError} from './customer-write-repository-async';
+import {businessErrorMessages} from './business-http-errors';
+import {sqlIdentifier,sqlQuery} from './sql-database';
+import {readAppSettingsSnapshot,readAgentSettingsSnapshot,readRegionalSettingsSnapshot,readManagerMailSettingsSnapshot,readOrderSettingsSnapshot} from './settings-repository-async';
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import seed from '@/resources/seed.json';
 import initialUserData from '@/resources/initial-users.json';
@@ -12,7 +21,7 @@ type InitialUser={id:string;username:string;name:string;role:string;warehouseId:
 const initialUsers=initialUserData as InitialUser[];
 export const catalog = seed.products as Product[];
 export const warehouses = seed.warehouses;
-export const db = () => env.DB;
+export const db = () => env.DB as unknown as ApplicationDatabase;
 export const SESSION_TTL_SECONDS=365*24*60*60;
 export const SESSION_TTL_MS=SESSION_TTL_SECONDS*1000;
 export class AppError extends Error { constructor(public status: number, message: string, public currentRevision?:string) { super(message); } }
@@ -36,6 +45,13 @@ export async function verifyPassword(password: string, encoded: string) {
   return value.length===expected.length && timingSafeEqual(value,expected);
 }
 export async function seedDatabase() {
+  if(postgresBusinessEnabled()){
+    const runtime=getBusinessRuntime(),schema=sqlIdentifier(runtime.schemas.application);
+    return runtime.database.read(async tx=>{
+      const result=await tx.query(sqlQuery('read','SELECT 1',`SELECT value FROM ${schema}.settings WHERE key='seed-v1'`));
+      if(result.rows.length!==1)throw new Error('The admitted PostgreSQL application has no transferred seed marker');
+    });
+  }
   if (await db().prepare("SELECT value FROM settings WHERE key='seed-v1'").first()) return;
   for (let i=0;i<initialUsers.length;i+=50) await db().batch(initialUsers.slice(i,i+50).map(u=>db().prepare('INSERT OR IGNORE INTO users (id,username,name,role,manager_scope,warehouse_id,password_hash) VALUES (?,?,?,?,?,?,?)').bind(u.id,u.username,u.name,u.role,u.id==='manager'&&u.role==='manager'?'global':'assigned',u.warehouseId,u.passwordHash)));
   for (let i=0;i<seed.clients.length;i+=50) await db().batch(seed.clients.slice(i,i+50).map(c=>db().prepare('INSERT OR IGNORE INTO customers (id,warehouse_id,data) VALUES (?,?,?)').bind(c.id,c.warehouseId,JSON.stringify(c))));
@@ -50,12 +66,19 @@ export function sessionToken(req: Request) { return req.headers.get('Cookie')?.m
 export async function currentUser(req: Request) {
   const token=sessionToken(req);
   if (!token) return null;
+  if(postgresBusinessEnabled()){
+    const tokenHash=sha256(token),session=await businessApplication().accounts.readSession(tokenHash);
+    const context=requestIdentity.getStore();
+    if(context)context.identity=session?{userId:session.user.id,tokenHash}:undefined;
+    return session?businessUser(session.user):null;
+  }
   const row=await db().prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').bind(sha256(token),Date.now()).first<Record<string,unknown>>();
   return row?userView(row):null;
 }
 export async function refreshSession(req: Request) {
   const token=sessionToken(req);
   if(!token)return '';
+  if(postgresBusinessEnabled())return await businessApplication().accounts.refreshSession(sha256(token))?token:'';
   const now=Date.now();
   const result=await db().prepare('UPDATE sessions SET expires_at=? WHERE token_hash=? AND expires_at>? AND EXISTS (SELECT 1 FROM users WHERE users.id=sessions.user_id AND users.active=1)').bind(now+SESSION_TTL_MS,sha256(token),now).run();
   return result.meta.changes?token:'';
@@ -74,13 +97,13 @@ export function requireGlobalManager(user: User) { if(!isGlobalManager(user)) fa
 export async function canAccessAgent(user: User,agentId:string) {
   if(user.role==='agent')return user.id===agentId;
   if(isGlobalManager(user))return true;
-  return !!await db().prepare('SELECT 1 ok FROM manager_agents WHERE manager_id=? AND agent_id=?').bind(user.id,agentId).first();
+  return !!await db().prepare(sqlQuery('read','SELECT 1 ok FROM manager_agents WHERE manager_id=? AND agent_id=?','SELECT 1 ok FROM "application".manager_agents WHERE manager_id=$1 AND agent_id=$2')).bind(user.id,agentId).first();
 }
 export async function requireAgentAccess(user:User,agentId:string) { if(!await canAccessAgent(user,agentId))fail(404,'Agentul nu a fost găsit.'); }
 export async function canAccessWarehouse(user:User,warehouseId:string) {
   if(user.role==='agent')return user.warehouseId===warehouseId;
   if(isGlobalManager(user))return true;
-  return !!await db().prepare('SELECT 1 ok FROM manager_agents ma JOIN users a ON a.id=ma.agent_id WHERE ma.manager_id=? AND a.warehouse_id=? LIMIT 1').bind(user.id,warehouseId).first();
+  return !!await db().prepare(sqlQuery('read','SELECT 1 ok FROM manager_agents ma JOIN users a ON a.id=ma.agent_id WHERE ma.manager_id=? AND a.warehouse_id=? LIMIT 1','SELECT 1 ok FROM "application".manager_agents ma JOIN "application".users a ON a.id=ma.agent_id WHERE ma.manager_id=$1 AND a.warehouse_id=$2 LIMIT 1')).bind(user.id,warehouseId).first();
 }
 export async function requireWarehouseAccess(user:User,warehouseId:string) { if(!await canAccessWarehouse(user,warehouseId))fail(404,'Gestiunea nu a fost găsită.'); }
 export function assertOrigin(req: Request) {
@@ -116,11 +139,16 @@ export function orderView(row: Record<string, unknown>): Order {
   return {...p,items,standItems,serials:p.serials||[],itemCount,id:row.id,number:row.number,userId:row.user_id,warehouseId:row.warehouse_id,kind:row.kind,status:row.status,createdAt:row.created_at,finalizedAt:row.finalized_at,sourceOrderId:row.source_order_id,revision:row.revision};
 }
 export async function getOrder(id: string,user: User) {
+  if(postgresBusinessEnabled())return businessApplication().drafts.read(businessIdentity(),id);
   const row=await db().prepare('SELECT * FROM orders WHERE id=?').bind(id).first<Record<string,unknown>>();
   if(!row || row.status==='deleted' || !await canAccessAgent(user,String(row.user_id))) fail(404,'Comanda nu a fost găsită.');
   return orderView(row);
 }
 export async function readAppSettings(): Promise<{cfg:Settings;raw:string|null;stored:Record<string,unknown>}> {
+  if(postgresBusinessEnabled()){
+    const runtime=getBusinessRuntime();
+    return runtime.database.read(tx=>readAppSettingsSnapshot(tx,sqlIdentifier(runtime.schemas.application),mailDefaults));
+  }
   const row=await db().prepare("SELECT value FROM settings WHERE key='app'").first<{value:string}>();
   const stored:Record<string,unknown>=row?JSON.parse(row.value):{};
   const cfg:Settings={accessoriesEmail:'',standsEmail:'',simEmail:'',accessoriesCc:[],standsCc:[],simCc:[],partnerTo:[...mailDefaults.partnerTo],partnerCc:[...mailDefaults.partnerCc],...stored,weeklyLimit:parseWeeklyLimit('weeklyLimit' in stored?stored.weeklyLimit:0)};
@@ -145,11 +173,19 @@ function withOperationalMailOverride(base:Settings,raw:string|null):Settings {
   return next;
 }
 export async function settingsForAgent(agentId:string):Promise<Settings> {
+  if(postgresBusinessEnabled()){
+    const runtime=getBusinessRuntime();
+    return runtime.database.read(tx=>readAgentSettingsSnapshot(tx,sqlIdentifier(runtime.schemas.application),mailDefaults,agentId));
+  }
   const base=await settings();
   const row=await db().prepare('SELECT value FROM settings WHERE key=?').bind('agent-mail:'+agentId).first<{value:string}>();
   return withOperationalMailOverride(base,row?.value||null);
 }
 export async function regionalOperationalSettings(managerId:string) {
+  if(postgresBusinessEnabled()){
+    const runtime=getBusinessRuntime();
+    return runtime.database.read(tx=>readRegionalSettingsSnapshot(tx,sqlIdentifier(runtime.schemas.application),mailDefaults,managerId));
+  }
   const base=await settings();
   const rows=await db().prepare("SELECT a.id,s.value FROM manager_agents ma JOIN users a ON a.id=ma.agent_id AND a.role='agent' AND a.active=1 LEFT JOIN settings s ON s.key='agent-mail:'||a.id WHERE ma.manager_id=? ORDER BY a.id").bind(managerId).all<{id:string;value:string|null}>();
   const routes=rows.results.map(row=>operationalMailSettings(withOperationalMailOverride(base,row.value)));
@@ -159,6 +195,10 @@ export async function regionalOperationalSettings(managerId:string) {
   return {settings:first,mixed:routes.some(route=>JSON.stringify(route)!==signature),agentIds:rows.results.map(row=>row.id)};
 }
 export async function managerMailSettings(managerId:string):Promise<ManagerMailSettings> {
+  if(postgresBusinessEnabled()){
+    const runtime=getBusinessRuntime();
+    return runtime.database.read(tx=>readManagerMailSettingsSnapshot(tx,sqlIdentifier(runtime.schemas.application),managerId));
+  }
   const row=await db().prepare('SELECT value FROM settings WHERE key=?').bind('manager-mail:'+managerId).first<{value:string}>();
   const value=row?JSON.parse(row.value) as Partial<ManagerMailSettings>:{};
   const accessories=typeof value.accessories==='string'?value.accessories:'';
@@ -168,6 +208,10 @@ export async function managerMailSettings(managerId:string):Promise<ManagerMailS
   return {accessories,stands,sim,partner};
 }
 export async function settingsForOrder(order:Pick<Order,'userId'>):Promise<Settings> {
+  if(postgresBusinessEnabled()){
+    const runtime=getBusinessRuntime();
+    return runtime.database.read(tx=>readOrderSettingsSnapshot(tx,sqlIdentifier(runtime.schemas.application),mailDefaults,order));
+  }
   const cfg=await settingsForAgent(order.userId);
   const rows=await db().prepare("SELECT s.value FROM manager_agents ma JOIN users m ON m.id=ma.manager_id AND m.role='manager' AND m.active=1 LEFT JOIN settings s ON s.key='manager-mail:'||m.id WHERE ma.agent_id=? ORDER BY m.username").bind(order.userId).all<{value:string|null}>();
   for(const row of rows.results) {
@@ -182,6 +226,11 @@ export async function settingsForOrder(order:Pick<Order,'userId'>):Promise<Setti
 export function response(data: unknown,status=200,extra?: HeadersInit) { const headers=new Headers(extra);headers.set('Cache-Control','no-store');headers.set('X-Content-Type-Options','nosniff');return Response.json(data,{status,headers}); }
 export function handleError(err: unknown) {
   if(err instanceof AppError) return response({error:err.message,...(err.currentRevision!==undefined?{currentRevision:err.currentRevision}:{})},err.status);
+  if(err instanceof CustomerWriteError)return response({error:err.message},err.status);
+  if(err instanceof AccountWriteError){
+    const revision='currentRevision' in err?String(err.currentRevision):undefined;
+    return response({error:businessErrorMessages[err.code]||'Operațiunea nu este disponibilă în starea curentă. Reîncarcă datele și încearcă din nou.',...(revision===undefined?{}:{currentRevision:revision})},err.status);
+  }
   captureError(err);
   console.error('Request failed',err instanceof Error?err.message:'unknown');
   return response({error:'Operațiunea nu a reușit. Datele salvate rămân disponibile; încearcă din nou.'},500);

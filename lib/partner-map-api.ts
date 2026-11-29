@@ -99,7 +99,7 @@ async function browsePartnersRead(
   user: User,
   params: URLSearchParams,
 ): Promise<PartnerBrowse> {
-  if(!(db() as D1Database&{portfolioReadVersion?:unknown}).portfolioReadVersion)return legacyBrowse(user,params);
+  if(!db().portfolioReadVersion)return legacyBrowse(user,params);
   const limit = integer(params, 'limit', 100, 1, 200),
     offset = integer(params, 'offset', 0, 0, 10000000);
   const period=params.get('salesPeriod')||'';if(!validBillingPeriod(period))fail(400,'Perioada de facturare este invalidă.');
@@ -121,7 +121,7 @@ async function mapPartnersRead(
   params: URLSearchParams,
   attempt=0,
 ): Promise<PartnerMapData> {
-  if(!(db() as D1Database&{portfolioReadVersion?:unknown}).portfolioReadVersion)return legacyMap(user,params);
+  if(!db().portfolioReadVersion)return legacyMap(user,params);
   const bbox = parseBounds(params.get('bbox'));
   const scope = await managerFilter(user, params);
   const rawZoom=params.get('zoom');const zoom=rawZoom===null?undefined:integer(params,'zoom',0,0,22);

@@ -8,6 +8,10 @@ import {importsCatalog,importsJobs,importsJob} from '@/lib/import-engine-runtime
 import {simVerification,simVerificationAccess} from '@/lib/sim-verification-api';
 import {captureRequestAuthority,assertRequestAuthority} from '@/lib/request-authority';
 import {writeAuthority} from '@/lib/request-write-context';
+import {requestIdentity} from '@/lib/request-write-context';
+import {postgresBusinessEnabled} from '@/lib/business-runtime-node';
+import {businessApplication,businessIdentity} from '@/lib/business-application';
+import {businessCoreRoute,businessLogin,businessReportingProfile} from '@/lib/business-core-http';
 import {operationalWriteGuard} from '@/lib/operational-write-guard';
 import {activationReport} from '@/lib/activation-api';
 import {applyVodafoneActivationTargets} from '@/lib/vodafone-activation-targets';
@@ -57,6 +61,7 @@ function nationalReadScope(user:User):User {
   return user.role==='manager'?{...user,managerScope:'global'}:user;
 }
 async function getUsers(viewer:User) {
+  if(postgresBusinessEnabled())return businessApplication().users.getUsers(businessIdentity());
   const select=selectUsersWithClientCounts();
   const query=viewer.role==='manager'?db().prepare(select+" ORDER BY role DESC,name"):db().prepare(select+" WHERE u.id=? OR EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=u.id) ORDER BY role DESC,name").bind(viewer.id,viewer.id);
   const [result,assignments]=await Promise.all([query.all<Record<string,unknown>>(),db().prepare('SELECT manager_id,agent_id FROM manager_agents ORDER BY manager_id,agent_id').all<{manager_id:string;agent_id:string}>()]);
@@ -68,6 +73,7 @@ async function getUsers(viewer:User) {
   });
 }
 async function visibleWarehouses(user:User) {
+  if(postgresBusinessEnabled())return businessApplication().customers.visibleWarehouses(businessIdentity());
   if(user.role==='agent')return warehouses.filter(g=>g.id===user.warehouseId);
   if(user.role==='manager')return warehouses;
   const rows=await db().prepare('SELECT DISTINCT a.warehouse_id id FROM manager_agents ma JOIN users a ON a.id=ma.agent_id WHERE ma.manager_id=? AND a.warehouse_id IS NOT NULL').bind(user.id).all<{id:string}>();
@@ -75,6 +81,7 @@ async function visibleWarehouses(user:User) {
   return warehouses.filter(g=>ids.has(g.id));
 }
 async function listOrders(user: User) {
+  if(postgresBusinessEnabled())return businessApplication().orders.listOrders(businessIdentity());
   const select="SELECT id,number,user_id,warehouse_id,kind,status,created_at,finalized_at,source_order_id,revision,json_set(json_remove(payload,'$.items','$.standItems','$.serials','$.exportKey'),'$.itemCount',COALESCE(json_array_length(payload,'$.items'),0)+COALESCE(json_array_length(payload,'$.standItems'),0)) AS payload FROM orders";
   const q=user.role==='agent'?db().prepare(select+" WHERE status!='deleted' AND user_id=? ORDER BY created_at DESC").bind(user.id):user.role==='manager'?db().prepare(select+" WHERE status!='deleted' ORDER BY created_at DESC"):db().prepare(select+" WHERE status!='deleted' AND EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=orders.user_id) ORDER BY created_at DESC").bind(user.id);
   return (await q.all<Record<string,unknown>>()).results.map(orderView);
@@ -97,6 +104,7 @@ async function orderScope(user:User,params:URLSearchParams){
   return {clauses,values};
 }
 async function listOrdersPage(user:User,params:URLSearchParams,attempt=0):Promise<{orders:Order[];orderPage:{revision:string;total:number;limit:number;nextCursor:string|null;stats:{drafts:number;weekly:number}}}>{
+  if(postgresBusinessEnabled())return businessApplication().orders.listOrdersPage(businessIdentity(),params);
   const requestedLimit=Number(params.get('limit')||ORDER_PAGE_LIMIT),limit=Number.isSafeInteger(requestedLimit)?Math.max(1,Math.min(100,requestedLimit)):ORDER_PAGE_LIMIT;
   const kind=params.get('kind')||'orders',status=params.get('status')||'all',range=params.get('range')||'7d',query=textField(params.get('q'),200);
   if(!['orders','sim','all'].includes(kind)||!['all','draft','finalized'].includes(status)||!['day','7d','30d','all'].includes(range))fail(400,'Filtrele listei sunt invalide.');
@@ -305,6 +313,7 @@ async function finalize(id: string,user: User,req: Request) {
   return response({order:result,mail:mailFor(result,await settingsForOrder(result))});
 }
 async function reportingProfile(user: User): Promise<User> {
+  if(postgresBusinessEnabled())return businessReportingProfile(user);
   const configured = await db().prepare("SELECT 1 FROM settings WHERE key='distribution-rules-v1'").first();
   return {...user, distributionConfigured: Boolean(configured)};
 }
@@ -319,6 +328,7 @@ async function dispatch(req: Request) {
   }
   await seedDatabase();
   if(path.join('/')==='auth/login' && req.method==='POST') {
+    if(postgresBusinessEnabled())return businessLogin(req);
     const body=await jsonBody(req); const username=textField(body.username,80).toLowerCase();
     if(typeof body.password!=='string'||body.password.length>128||!username) fail(400,'Completează utilizatorul și parola.');
     const now=Date.now(); const keys=[`account:${username}`,`ip:${sha256(req.headers.get('CF-Connecting-IP')||'local')}`];
@@ -365,6 +375,10 @@ async function dispatch(req: Request) {
 }
 
 async function authenticatedRoute(req:Request,path:string[],user:User) {
+  if(postgresBusinessEnabled()){
+    const result=await businessCoreRoute(req,path,user);
+    if(result)return result;
+  }
   if(req.method==='GET'&&path.length===4&&path[0]==='catalog'&&path[1]==='photo')return readProductPhoto(path[2],path[3]);
   const readUser=nationalReadScope(user);
   if(path[0]==='leave'&&path.length<=3)return leaveApi(req,user,path);
@@ -596,7 +610,7 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
   }
   if(path[0]==='admin') {
     requireManager(user);
-    if(path.join('/')==='admin/imports/status' && req.method==='GET') return response({sales:salesImportStatus(),stock:await stockImportStatus()});
+    if(path.join('/')==='admin/imports/status' && req.method==='GET') return response({sales:await salesImportStatus(),stock:await stockImportStatus()});
     if(path[1]==='products') {
       if(req.method==='GET')return response({products:(await readCatalog()).products});
       if(['POST','PUT','DELETE'].includes(req.method))return response(await changeProduct(req.method,path[2],await jsonBody(req)));
@@ -877,7 +891,7 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
   }
   fail(404,'Pagina solicitată nu există.');
 }
-async function run(req: Request) { return timedResponse(async()=>{try { return await dispatch(req); } catch(err) { return handleError(err); }}); }
+async function run(req: Request) { return requestIdentity.run({},()=>timedResponse(async()=>{try { return await dispatch(req); } catch(err) { return handleError(err); }})); }
 export const GET=run;
 export const POST=run;
 export const PUT=run;

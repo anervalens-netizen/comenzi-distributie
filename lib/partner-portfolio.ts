@@ -343,7 +343,7 @@ export async function duePartnerFollowUps(user:User,params=new URLSearchParams()
 }
 
 export async function portfolioSummary(user:User,bbox?:import('./partner-map-types').MapBounds,warehouseIds?:string[]){
- if(!(db() as D1Database&{portfolioReadVersion?:unknown}).portfolioReadVersion)return legacyPortfolioSummary(user,bbox,warehouseIds);
+ if(!db().portfolioReadVersion)return legacyPortfolioSummary(user,bbox,warehouseIds);
  const {selectedSummaries}=await import('./portfolio-read-model');return selectedSummaries(user,new URLSearchParams(),warehouseIds,bbox);
 }
 
@@ -356,7 +356,7 @@ async function legacyPortfolioSummary(
   bbox?: import('./partner-map-types').MapBounds,
   warehouseIds?: string[],
 ) {
-  const database=db() as D1Database & {readVersion?:()=>Promise<string>};
+  const database=db();
   const cacheKey=JSON.stringify([user.id,user.role,user.managerScope,user.warehouseId,bbox||null,warehouseIds?[...warehouseIds].sort():null]);
   const version=await database.readVersion?.();
   if(version!==undefined){const cached=summaryCache.get<import('./partner-map-types').PartnerSummary[]>(cacheKey,version);if(cached)return cached;}

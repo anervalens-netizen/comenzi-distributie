@@ -722,6 +722,32 @@ export class OrderLimitRepository {
       };
     });
   }
+  list(identity:RequestActorSnapshot,input:URLSearchParams):Promise<{items:OrderLimitApproval[];hasMore:boolean}>{
+    const params=new URLSearchParams(input),offset=Number(params.get('offset')??0),limit=Number(params.get('limit')??30),status=params.get('status')??'all';
+    if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100
+      ||!['all','pending','approved','rejected','consumed','superseded'].includes(status))throw new AccountWriteError(400,'invalid_approval_filter');
+    return this.read(identity,async(tx,actor)=>{
+      if(actor.role!=='manager')throw new AccountWriteError(403,'manager_required');
+      if(!await this.verifiedPilot(tx))return {items:[],hasMore:false};
+      const versions=await this.sourceVersions(tx),items:OrderLimitApproval[]=[];
+      let examined=0,matched=0;
+      // Page through the same snapshot. Status includes source/owner drift, so
+      // use the same typed projection as individual approvals before pagination.
+      for(;;){
+        const rows=await tx.query(sqlQuery('read',this.projection()+' ORDER BY a.created_at COLLATE BINARY DESC,a.id COLLATE BINARY DESC LIMIT 128 OFFSET ?',
+          this.projection()+' ORDER BY a.created_at COLLATE "C" DESC,a.id COLLATE "C" DESC LIMIT 128 OFFSET $1'),[examined]);
+        for(const row of rows.rows){
+          if(!await this.rowAllowed(tx,actor,row))continue;
+          const value=await this.view(tx,actor,row,versions);
+          if(status!=='all'&&status!==value.status)continue;
+          if(matched++<offset)continue;
+          items.push(value);if(items.length>limit)return {items:items.slice(0,limit),hasMore:true};
+        }
+        if(rows.rows.length<128)return {items,hasMore:false};
+        examined+=rows.rows.length;
+      }
+    });
+  }
   approval(
     identity: RequestActorSnapshot,
     id: string,
