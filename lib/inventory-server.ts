@@ -1,3 +1,4 @@
+import {sqlQuery} from './sql-database';
 import {db,canAccessWarehouse,fail,jsonBody,requireWarehouseAccess,response,sha256,textField} from './server';
 import {stockForWarehouse} from './stock-server';
 import {validEan} from './barcodes';
@@ -21,7 +22,7 @@ async function warehouse(user:User,requested:unknown,nationalRead=false) {
   if(!id)fail(400,'Selectează gestiunea pentru inventar.');
   if(user.role==='agent'&&id!==user.warehouseId)fail(403,'Poți inventaria doar gestiunea ta.');
   if(!nationalRead||user.role!=='manager')await requireWarehouseAccess(user,id);
-  if(!await db().prepare("SELECT id FROM users WHERE warehouse_id=? AND role='agent' AND active=1 LIMIT 1").bind(id).first())fail(400,'Gestiunea nu are un agent activ.');
+  if(!await db().prepare(sqlQuery("read","SELECT id FROM users WHERE warehouse_id=? AND role='agent' AND active=1 LIMIT 1","SELECT id FROM \"application\".users WHERE warehouse_id=$1 AND role='agent' AND active=1 LIMIT 1")).bind(id).first())fail(400,'Gestiunea nu are un agent activ.');
   return id;
 }
 function visible(record:RecordData,user:User) {
@@ -34,7 +35,7 @@ async function view(record:RecordData,user:User):Promise<Inventory> {
 }
 async function get(id:string,user:User,nationalRead=false) {
   if(!uuid(id))fail(400,'Identificator de inventar invalid.');
-  const row=await db().prepare('SELECT value FROM settings WHERE key=?').bind(prefix+id).first<{value:string}>();
+  const row=await db().prepare(sqlQuery('read','SELECT value FROM settings WHERE key=?','SELECT value FROM "application".settings WHERE key=$1')).bind(prefix+id).first<{value:string}>();
   if(!row)fail(404,'Inventarul nu a fost găsit.');
   const record=JSON.parse(row.value) as RecordData;
   if(!nationalRead||user.role!=='manager')await requireWarehouseAccess(user,record.warehouseId);
@@ -48,7 +49,7 @@ export async function inventories(req:Request,user:User,id?:string) {
   if(req.method==='DELETE'&&id) {
     const body=await jsonBody(req),{record,raw}=await get(id,user);
     if(body.revision!==record.revision)fail(409,'Inventarul s-a modificat între timp. Actualizează lista înainte de ștergere.');
-    const result=await db().prepare('DELETE FROM settings WHERE key=? AND value=?').bind(prefix+id,raw).run();
+    const result=await db().prepare(sqlQuery("write",'DELETE FROM settings WHERE key=? AND value=?',"DELETE FROM \"application\".settings WHERE key=$1 AND value=$2")).bind(prefix+id,raw).run();
     if(!result.meta.changes)fail(409,'Inventarul s-a modificat între timp. Actualizează lista și încearcă din nou.');
     return response({ok:true,deletedId:record.id});
   }
@@ -59,7 +60,7 @@ export async function inventories(req:Request,user:User,id?:string) {
     const requestedLimit=Number(query.get('limit')||50),requestedOffset=Number(query.get('offset')||0);
     const limit=Number.isSafeInteger(requestedLimit)&&requestedLimit>0?Math.min(requestedLimit,100):50;
     const offset=Number.isSafeInteger(requestedOffset)&&requestedOffset>=0?requestedOffset:0;
-    const rows=await db().prepare("SELECT value FROM settings WHERE key LIKE 'inventory-v1:%' AND json_extract(value,'$.warehouseId')=? AND (?='manager' OR json_extract(value,'$.createdBy')=?) ORDER BY json_extract(value,'$.createdAt') DESC, json_extract(value,'$.id') DESC LIMIT ? OFFSET ?").bind(warehouseId,user.role,user.id,limit+1,offset).all<{value:string}>();
+    const rows=await db().prepare(sqlQuery("read","SELECT value FROM settings WHERE key LIKE 'inventory-v1:%' AND json_extract(value,'$.warehouseId')=? AND (?='manager' OR json_extract(value,'$.createdBy')=?) ORDER BY json_extract(value,'$.createdAt') DESC, json_extract(value,'$.id') DESC LIMIT ? OFFSET ?","SELECT value FROM \"application\".settings WHERE key LIKE 'inventory-v1:%' AND \"application\".business_json_text(value,ARRAY['warehouseId'])=$1 AND ($2::text='manager' OR \"application\".business_json_text(value,ARRAY['createdBy'])=$3) ORDER BY \"application\".business_json_text(value,ARRAY['createdAt']) COLLATE \"C\" DESC,\"application\".business_json_text(value,ARRAY['id']) COLLATE \"C\" DESC LIMIT $4 OFFSET $5")).bind(warehouseId,user.role,user.id,limit+1,offset).all<{value:string}>();
     const hasMore=rows.results.length>limit;
     const summaries:InventorySummary[]=await Promise.all(rows.results.slice(0,limit).map(async row=>{const record=JSON.parse(row.value) as RecordData;const {lines,...rest}=await view(record,user);return {...rest,totalCodes:lines.length,checkedCodes:lines.filter(l=>l.counted!==null).length,expectedTotal:lines.reduce((s,l)=>s+l.expected,0),countedTotal:lines.reduce((s,l)=>s+(l.counted??0),0)};}));
     return response({inventories:summaries,hasMore,nextOffset:offset+summaries.length});
@@ -69,7 +70,7 @@ export async function inventories(req:Request,user:User,id?:string) {
     const warehouseId=await warehouse(user,body.warehouseId);
     const scope=body.scope as InventoryScope;if(!['all','category','product'].includes(scope))fail(400,'Alege cod, categorie sau inventar total.');
     const selection=textField(body.value,500);
-    const existing=await db().prepare('SELECT value FROM settings WHERE key=?').bind(prefix+body.id).first<{value:string}>();
+    const existing=await db().prepare(sqlQuery('read','SELECT value FROM settings WHERE key=?','SELECT value FROM "application".settings WHERE key=$1')).bind(prefix+body.id).first<{value:string}>();
     if(existing){const record=JSON.parse(existing.value) as RecordData;visible(record,user);if(record.createdBy!==user.id||record.warehouseId!==warehouseId||record.scope!==scope||record.scopeLabel!==(scope==='all'?'Inventar total':scope==='product'?stockCode(selection):selection))fail(409,'Identificatorul a fost folosit pentru alt inventar.');return response({inventory:await view(record,user)});}
     const [stock,catalog]=await Promise.all([stockForWarehouse(warehouseId),readCatalog()]);
     if(!stock.importedAt)fail(409,'Importă stocul gestiunii înainte de a începe inventarul.');
@@ -78,7 +79,7 @@ export async function inventories(req:Request,user:User,id?:string) {
     if(!lines.length)fail(400,'Selecția nu conține produse din stocul importat.');
     const now=new Date().toISOString();
     const record:RecordData={id:body.id,warehouseId,createdBy:user.id,createdByName:user.name,scope,scopeLabel:scope==='all'?'Inventar total':scope==='product'?stockCode(selection):selection,status:'draft',createdAt:now,updatedAt:now,finalizedAt:null,stockImportedAt:stock.importedAt,stockFilename:stock.filename||'',revision:1,lines,operations:[],operationHistoryVersion:1};
-    const result=await db().prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').bind(prefix+record.id,JSON.stringify(record)).run();
+    const result=await db().prepare(sqlQuery("write",'INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)',"INSERT INTO \"application\".settings (key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING")).bind(prefix+record.id,JSON.stringify(record)).run();
     if(!result.meta.changes)fail(409,'Inventarul a fost creat între timp. Actualizează lista.');
     return response({inventory:await view(record,user)});
   }
@@ -119,7 +120,7 @@ export async function inventories(req:Request,user:User,id?:string) {
     record.updatedAt=new Date().toISOString();record.revision++;
     record.operations=[...record.operations!,{id:body.operationId,hash}];
     record.operationHistoryVersion=1;
-    const result=await db().prepare('UPDATE settings SET value=? WHERE key=? AND value=?').bind(JSON.stringify(record),prefix+id,raw).run();
+    const result=await db().prepare(sqlQuery("write",'UPDATE settings SET value=? WHERE key=? AND value=?',"UPDATE \"application\".settings SET value=$1 WHERE key=$2 AND value=$3")).bind(JSON.stringify(record),prefix+id,raw).run();
     if(!result.meta.changes)fail(409,'Numărătoarea s-a modificat între timp. Reîncarcă inventarul.');
     return response({inventory:await view(record,user)});
   }
@@ -127,6 +128,6 @@ export async function inventories(req:Request,user:User,id?:string) {
 }
 
 async function barcodeState() {
-  const row=await db().prepare("SELECT value FROM settings WHERE key='inventory-ean-v1'").first<{value:string}>();
+  const row=await db().prepare(sqlQuery("read","SELECT value FROM settings WHERE key='inventory-ean-v1'","SELECT value FROM \"application\".settings WHERE key='inventory-ean-v1'")).first<{value:string}>();
   return {mappings:row?JSON.parse(row.value) as Record<string,string>:{}};
 }

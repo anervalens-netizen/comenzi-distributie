@@ -1,3 +1,4 @@
+import {sqlQuery,safeSqlInteger} from './sql-database';
 import { db, fail } from './server';
 import { normalizeCui } from './partner-identity';
 import type { PartnerCompany } from './types';
@@ -6,11 +7,11 @@ import type { PartnerCompany } from './types';
 // remains authoritative; no schema changes or private data are published.
 type SearchRow = {id:string;name:string|null;cui:string|null};
 type IndexedCompany = PartnerCompany & {id:string;foldedNames:string;sortName:string};
-type Index = {revision:number;companies:IndexedCompany[]};
+type Index = {revision:string;companies:IndexedCompany[]};
 let cached:Index|null=null;
 
 const fold=(text:string)=>text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
-const revisionSql='SELECT revision FROM crm_directory_revision WHERE id=1';
+const revisionSql=sqlQuery('read','SELECT revision FROM crm_directory_revision WHERE id=1',"SELECT r.revision,c.data_generation::text AS generation FROM application.crm_directory_revision r CROSS JOIN application.business_runtime_contract c WHERE r.id=1 AND c.id=1 AND c.state='ready'");
 const windows=new Map<string,{start:number;count:number}>();
 function admit(userId:string){
   const now=Date.now();
@@ -21,15 +22,15 @@ function admit(userId:string){
 }
 
 async function activeCompanies():Promise<IndexedCompany[]>{
-  const version=await db().prepare(revisionSql).first<{revision:number}>();
+  const version=await db().prepare(revisionSql).first<{revision:number|string;generation?:string}>();
   if(!version)fail(503,'Indexul CRM este indisponibil. Reîncearcă.');
-  const revision=Number(version.revision);
+  const revision=JSON.stringify([version.generation??null,safeSqlInteger(version.revision)]);
   if(cached?.revision===revision)return cached.companies;
   // Project only three fields; no address, contact, phone, mail or portfolio scope
   // ever enters the search cache. Recheck the revision before exposing results.
-  const rows=(await db().prepare("SELECT id,coalesce(json_extract(data,'$.name'),'') name,coalesce(json_extract(data,'$.cui'),'') cui FROM customers WHERE active=1").all<SearchRow>()).results;
-  const after=await db().prepare(revisionSql).first<{revision:number}>();
-  if(Number(after?.revision)!==revision)fail(503,'CRM a fost actualizat în timpul căutării. Reîncearcă.');
+  const rows=(await db().prepare(sqlQuery('read',"SELECT id,coalesce(json_extract(data,'$.name'),'') name,coalesce(json_extract(data,'$.cui'),'') cui FROM customers WHERE active=1",`SELECT id,COALESCE(application.business_json_value(data,ARRAY['name']),'""'::json) name,COALESCE(application.business_json_value(data,ARRAY['cui']),'""'::json) cui FROM application.customers WHERE active=1`)).all<SearchRow>()).results;
+  const after=await db().prepare(revisionSql).first<{revision:number|string;generation?:string}>();
+  if(!after||JSON.stringify([after.generation??null,safeSqlInteger(after.revision)])!==revision)fail(503,'CRM a fost actualizat în timpul căutării. Reîncearcă.');
   const companies=new Map<string,IndexedCompany>();
   for(const row of rows){
     const cui=normalizeCui(String(row.cui??''));

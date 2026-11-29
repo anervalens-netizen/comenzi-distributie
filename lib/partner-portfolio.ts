@@ -1,3 +1,4 @@
+import {sqlQuery,safeSqlInteger} from './sql-database';
 import { createReadProjectionCache } from './read-projection-cache';
 import { db, fail, isGlobalManager, sha256, textField } from './server';
 import type { Client, User } from './types';
@@ -41,16 +42,23 @@ const commercialRecord=`c.id NOT IN (
   )
   SELECT id FROM fiscal WHERE rest='' AND code IN (${consumerCodesSql})
 )`;
-export function partnerScope(user: User): { sql: string; args: string[] } {
-  if (isGlobalManager(user)) return { sql: commercialRecord, args: [] };
+function postgresPartnerScope(user:User,offset=0):string {
+  const excluded=`COALESCE(regexp_replace(translate("application"._customer_consumer_key(c.data),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ'),'[^A-Z0-9]','','g'),'') NOT IN (${consumerCodesSql})`;
+  const member='"application".business_customer_members(c.data,c.warehouse_id) w';
+  if(isGlobalManager(user))return excluded;
+  if(user.role==='agent')return `${excluded} AND EXISTS (SELECT 1 FROM ${member} WHERE w.kind='text' AND w.value=$${offset+1})`;
+  return `${excluded} AND EXISTS (SELECT 1 FROM ${member} JOIN "application".users a ON a.warehouse_id=w.value JOIN "application".manager_agents ma ON ma.agent_id=a.id WHERE ma.manager_id=$${offset+1} AND a.active=1)`;
+}
+export function partnerScope(user: User): { sql: string; args: string[]; postgresql:(offset?:number)=>string } {
+  if (isGlobalManager(user)) return { sql: commercialRecord, args: [],postgresql:(offset=0)=>postgresPartnerScope(user,offset) };
   if (user.role === 'agent')
     return {
       sql: `${commercialRecord} AND EXISTS (${membership} WHERE w.value=?)`,
-      args: [user.warehouseId || ''],
+      args: [user.warehouseId || ''],postgresql:(offset=0)=>postgresPartnerScope(user,offset),
     };
   return {
     sql: `${commercialRecord} AND EXISTS (${membership} JOIN users a ON a.warehouse_id=w.value JOIN manager_agents ma ON ma.agent_id=a.id WHERE ma.manager_id=? AND a.active=1)`,
-    args: [user.id],
+    args: [user.id],postgresql:(offset=0)=>postgresPartnerScope(user,offset),
   };
 }
 /** Uses the same live customer membership for read models and direct extracts. */
@@ -60,6 +68,7 @@ export function partnerScopeForWarehouses(user:User,warehouseIds?:string[]) {
   return {
     sql:`${scope.sql} AND EXISTS (${membership} WHERE w.value IN (SELECT value FROM json_each(?)))`,
     args:[...scope.args,JSON.stringify(warehouseIds)],
+    postgresql:(offset=0)=>`${scope.postgresql(offset)} AND EXISTS (SELECT 1 FROM "application".business_customer_members(c.data,c.warehouse_id) w WHERE w.kind='text' AND w.value IN (SELECT value FROM json_array_elements_text($${offset+scope.args.length+1}::json) AS ids(value)))`,
   };
 }
 function fingerprint(c: Client) {
@@ -115,17 +124,25 @@ export function portfolioRowView(row: Row): PortfolioPartner {
         : null,
     positionProvider: valid ? row.position_provider : null,
     addressFingerprint: fp,
-    revision: row.revision || 0,
+    revision: row.revision===null?0:safeSqlInteger(row.revision),
     updatedAt: row.updated_at,
     lastVisitedAt: row.last_visited_at,
   };
 }
 const select = `SELECT c.id,c.warehouse_id,c.data,COALESCE(p.contact,json_extract(r.payload,'$.contact'),'') contact,COALESCE(p.phone,json_extract(r.payload,'$.phone'),'') phone,COALESCE(p.email,json_extract(r.payload,'$.email'),'') email,p.latitude,p.longitude,p.position_source,p.position_accuracy,p.position_provider,p.position_metadata,p.address_fingerprint,p.revision,p.updated_at,(SELECT MAX(v.visited_at) FROM partner_visits v WHERE v.customer_id=c.id) last_visited_at FROM customers c LEFT JOIN partner_profiles p ON p.customer_id=c.id LEFT JOIN partner_requests r ON r.id=(SELECT pr.id FROM partner_requests pr WHERE pr.customer_id=c.id AND pr.status='confirmed' ORDER BY pr.confirmed_at DESC,pr.id DESC LIMIT 1)`;
+const postgresSelect=`SELECT c.id,c.warehouse_id,c.data,CASE WHEN p.contact IS NOT NULL THEN to_json(p.contact) ELSE COALESCE(application.business_json_value(r.payload,ARRAY['contact']),'""'::json) END contact,CASE WHEN p.phone IS NOT NULL THEN to_json(p.phone) ELSE COALESCE(application.business_json_value(r.payload,ARRAY['phone']),'""'::json) END phone,CASE WHEN p.email IS NOT NULL THEN to_json(p.email) ELSE COALESCE(application.business_json_value(r.payload,ARRAY['email']),'""'::json) END email,p.latitude,p.longitude,p.position_source,p.position_accuracy,p.position_provider,p.position_metadata,p.address_fingerprint,p.revision,p.updated_at,(SELECT MAX(v.visited_at) FROM application.partner_visits v WHERE v.customer_id=c.id) last_visited_at FROM application.customers c LEFT JOIN application.partner_profiles p ON p.customer_id=c.id LEFT JOIN application.partner_requests r ON r.id=(SELECT pr.id FROM application.partner_requests pr WHERE pr.customer_id=c.id AND pr.status='confirmed' ORDER BY pr.confirmed_at DESC NULLS LAST,pr.id DESC LIMIT 1)`;
+const pgName=`application.business_json_value(c.data,ARRAY['name'])`;
+const postgresNameOrder=`CASE WHEN ${pgName} IS NULL THEN 0 WHEN json_typeof(${pgName})='number' THEN 1 ELSE 2 END,CASE WHEN json_typeof(${pgName})='number' THEN (${pgName} #>> ARRAY[]::text[])::double precision END,CASE WHEN json_typeof(${pgName})='string' THEN ${pgName} #>> ARRAY[]::text[] END COLLATE "C",c.id`;
+function postgresAddressMatch(field:string,index:number,value:unknown){
+ const json=`COALESCE(application.business_json_value(c.data,ARRAY['${field}']),'""'::json)`;
+ return typeof value==='number'?`CASE WHEN json_typeof(${json})='number' THEN (${json} #>> ARRAY[]::text[])::double precision=$${index}::double precision ELSE FALSE END`:`CASE WHEN json_typeof(${json})='string' THEN (${json} #>> ARRAY[]::text[])=$${index}::text ELSE FALSE END`;
+}
+
 export async function portfolio(user: User) {
   const s = partnerScope(user);
   const rows = await db()
     .prepare(
-      `${select} WHERE c.active=1 AND ${s.sql} ORDER BY json_extract(c.data,'$.name'),c.id`,
+      sqlQuery('read',`${select} WHERE c.active=1 AND ${s.sql} ORDER BY json_extract(c.data,'$.name'),c.id`,`${postgresSelect} WHERE c.active=1 AND ${s.postgresql()} ORDER BY ${postgresNameOrder}`),
     )
     .bind(...s.args)
     .all<Row>();
@@ -137,7 +154,7 @@ export async function portfolio(user: User) {
 async function get(user: User, id: string) {
   const s = partnerScope(user);
   const row = await db()
-    .prepare(`${select} WHERE c.id=? AND c.active=1 AND ${s.sql}`)
+    .prepare(sqlQuery('read',`${select} WHERE c.id=? AND c.active=1 AND ${s.sql}`,`${postgresSelect} WHERE c.id=$1 AND c.active=1 AND ${s.postgresql(1)}`))
     .bind(id, ...s.args)
     .first<Row>();
   if (!row) fail(404, 'Partenerul nu a fost găsit.');
@@ -151,7 +168,7 @@ export async function partnerDetail(
 ) {
   const partner = await get(user, id);
   const scope = partnerScope(writeUser);
-  partner.canEdit = !!await db().prepare(`SELECT 1 FROM customers c WHERE c.id=? AND c.active=1 AND ${scope.sql}`).bind(id, ...scope.args).first();
+  partner.canEdit = !!await db().prepare(sqlQuery('read',`SELECT 1 FROM customers c WHERE c.id=? AND c.active=1 AND ${scope.sql}`,`SELECT 1 FROM application.customers c WHERE c.id=$1 AND c.active=1 AND ${scope.postgresql(1)}`)).bind(id, ...scope.args).first();
   let before = '';
   let args: string[] = [id];
   if (cursor) {
@@ -173,7 +190,7 @@ export async function partnerDetail(
   const rows = (
     await db()
       .prepare(
-        `SELECT id,customer_id customerId,agent_id agentId,agent_name agentName,visited_at visitedAt,notes,next_step nextStep,follow_up_date followUpDate,created_at createdAt FROM partner_visits WHERE customer_id=?${before} ORDER BY visited_at DESC,id DESC LIMIT 51`,
+        sqlQuery('read',`SELECT id,customer_id customerId,agent_id agentId,agent_name agentName,visited_at visitedAt,notes,next_step nextStep,follow_up_date followUpDate,created_at createdAt FROM partner_visits WHERE customer_id=?${before} ORDER BY visited_at DESC,id DESC LIMIT 51`,`SELECT id,customer_id "customerId",agent_id "agentId",agent_name "agentName",visited_at "visitedAt",notes,next_step "nextStep",follow_up_date "followUpDate",created_at "createdAt" FROM application.partner_visits WHERE customer_id=$1${before?' AND (visited_at<$2 OR (visited_at=$3 AND id<$4))':''} ORDER BY visited_at DESC,id DESC LIMIT 51`),
       )
       .bind(...args)
       .all<PartnerVisit>()
@@ -181,13 +198,13 @@ export async function partnerDetail(
   const visits = rows.slice(0, 50),
     last = visits.at(-1);
   const count = await db()
-    .prepare('SELECT COUNT(*) n FROM partner_visits WHERE customer_id=?')
+    .prepare(sqlQuery('read','SELECT COUNT(*) n FROM partner_visits WHERE customer_id=?','SELECT COUNT(*) n FROM application.partner_visits WHERE customer_id=$1'))
     .bind(id)
     .first<{ n: number }>();
   return {
     partner,
     visits,
-    visitCount: count?.n || 0,
+    visitCount: count?safeSqlInteger(count.n):0,
     nextCursor:
       rows.length > 50 && last
         ? JSON.stringify([last.visitedAt, last.id])
@@ -246,7 +263,7 @@ export async function updatePartner(
     now = new Date().toISOString();
   const result = await db()
     .prepare(
-      `INSERT INTO partner_profiles(customer_id,contact,phone,email,latitude,longitude,position_source,position_accuracy,position_provider,position_metadata,address_fingerprint,revision,updated_at,updated_by) SELECT c.id,?,?,?,?,?,?,?,(SELECT position_provider FROM partner_profiles WHERE customer_id=c.id),(SELECT position_metadata FROM partner_profiles WHERE customer_id=c.id),?,1,?,? FROM customers c WHERE c.id=? AND c.active=1 AND ${s.sql} AND COALESCE(json_extract(c.data,'$.address'),'')=? AND COALESCE(json_extract(c.data,'$.city'),'')=? AND COALESCE(json_extract(c.data,'$.county'),'')=? AND (?=0 OR EXISTS(SELECT 1 FROM partner_profiles WHERE customer_id=c.id AND revision=?)) ON CONFLICT(customer_id) DO UPDATE SET contact=excluded.contact,phone=excluded.phone,email=excluded.email,latitude=excluded.latitude,longitude=excluded.longitude,position_source=excluded.position_source,position_accuracy=excluded.position_accuracy,position_provider=CASE WHEN excluded.position_source IN ('manual','geocoding') AND excluded.position_source IS partner_profiles.position_source AND excluded.latitude IS partner_profiles.latitude AND excluded.longitude IS partner_profiles.longitude AND excluded.address_fingerprint IS partner_profiles.address_fingerprint THEN partner_profiles.position_provider ELSE NULL END,position_metadata=CASE WHEN excluded.position_source IN ('manual','geocoding') AND excluded.position_source IS partner_profiles.position_source AND excluded.latitude IS partner_profiles.latitude AND excluded.longitude IS partner_profiles.longitude AND excluded.address_fingerprint IS partner_profiles.address_fingerprint THEN partner_profiles.position_metadata ELSE NULL END,address_fingerprint=excluded.address_fingerprint,revision=partner_profiles.revision+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE partner_profiles.revision=?`,
+      sqlQuery('write',`INSERT INTO partner_profiles(customer_id,contact,phone,email,latitude,longitude,position_source,position_accuracy,position_provider,position_metadata,address_fingerprint,revision,updated_at,updated_by) SELECT c.id,?,?,?,?,?,?,?,(SELECT position_provider FROM partner_profiles WHERE customer_id=c.id),(SELECT position_metadata FROM partner_profiles WHERE customer_id=c.id),?,1,?,? FROM customers c WHERE c.id=? AND c.active=1 AND ${s.sql} AND COALESCE(json_extract(c.data,'$.address'),'')=? AND COALESCE(json_extract(c.data,'$.city'),'')=? AND COALESCE(json_extract(c.data,'$.county'),'')=? AND (?=0 OR EXISTS(SELECT 1 FROM partner_profiles WHERE customer_id=c.id AND revision=?)) ON CONFLICT(customer_id) DO UPDATE SET contact=excluded.contact,phone=excluded.phone,email=excluded.email,latitude=excluded.latitude,longitude=excluded.longitude,position_source=excluded.position_source,position_accuracy=excluded.position_accuracy,position_provider=CASE WHEN excluded.position_source IN ('manual','geocoding') AND excluded.position_source IS partner_profiles.position_source AND excluded.latitude IS partner_profiles.latitude AND excluded.longitude IS partner_profiles.longitude AND excluded.address_fingerprint IS partner_profiles.address_fingerprint THEN partner_profiles.position_provider ELSE NULL END,position_metadata=CASE WHEN excluded.position_source IN ('manual','geocoding') AND excluded.position_source IS partner_profiles.position_source AND excluded.latitude IS partner_profiles.latitude AND excluded.longitude IS partner_profiles.longitude AND excluded.address_fingerprint IS partner_profiles.address_fingerprint THEN partner_profiles.position_metadata ELSE NULL END,address_fingerprint=excluded.address_fingerprint,revision=partner_profiles.revision+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE partner_profiles.revision=?`,`INSERT INTO application.partner_profiles(customer_id,contact,phone,email,latitude,longitude,position_source,position_accuracy,position_provider,position_metadata,address_fingerprint,revision,updated_at,updated_by) SELECT c.id,$1,$2,$3,$4,$5,$6,$7,(SELECT position_provider FROM application.partner_profiles WHERE customer_id=c.id),(SELECT position_metadata FROM application.partner_profiles WHERE customer_id=c.id),$8,1,$9,$10 FROM application.customers c WHERE c.id=$11 AND c.active=1 AND ${s.postgresql(11)} AND ${postgresAddressMatch('address',12+s.args.length,current.address||'')} AND ${postgresAddressMatch('city',13+s.args.length,current.city||'')} AND ${postgresAddressMatch('county',14+s.args.length,current.county||'')} AND ($${15+s.args.length}::bigint=0 OR EXISTS(SELECT 1 FROM application.partner_profiles WHERE customer_id=c.id AND revision=$${16+s.args.length})) ON CONFLICT(customer_id) DO UPDATE SET contact=excluded.contact,phone=excluded.phone,email=excluded.email,latitude=excluded.latitude,longitude=excluded.longitude,position_source=excluded.position_source,position_accuracy=excluded.position_accuracy,position_provider=CASE WHEN excluded.position_source IN ('manual','geocoding') AND excluded.position_source IS NOT DISTINCT FROM partner_profiles.position_source AND excluded.latitude IS NOT DISTINCT FROM partner_profiles.latitude AND excluded.longitude IS NOT DISTINCT FROM partner_profiles.longitude AND excluded.address_fingerprint IS NOT DISTINCT FROM partner_profiles.address_fingerprint THEN partner_profiles.position_provider ELSE NULL END,position_metadata=CASE WHEN excluded.position_source IN ('manual','geocoding') AND excluded.position_source IS NOT DISTINCT FROM partner_profiles.position_source AND excluded.latitude IS NOT DISTINCT FROM partner_profiles.latitude AND excluded.longitude IS NOT DISTINCT FROM partner_profiles.longitude AND excluded.address_fingerprint IS NOT DISTINCT FROM partner_profiles.address_fingerprint THEN partner_profiles.position_metadata ELSE NULL END,address_fingerprint=excluded.address_fingerprint,revision=partner_profiles.revision+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE partner_profiles.revision=$${17+s.args.length}`),
     )
     .bind(
       contact,
@@ -299,16 +316,16 @@ export async function recordVisit(
   const s = partnerScope(user),
     now = new Date().toISOString();
   const statements=[db().prepare(
-      `INSERT INTO partner_visits(id,customer_id,agent_id,agent_name,visited_at,notes,next_step,follow_up_date,created_at) SELECT ?,c.id,?,?,?,?,?,?,? FROM customers c WHERE c.id=? AND c.active=1 AND ${s.sql} ON CONFLICT(id) DO NOTHING`,
+      sqlQuery('write',`INSERT INTO partner_visits(id,customer_id,agent_id,agent_name,visited_at,notes,next_step,follow_up_date,created_at) SELECT ?,c.id,?,?,?,?,?,?,? FROM customers c WHERE c.id=? AND c.active=1 AND ${s.sql} ON CONFLICT(id) DO NOTHING`,`INSERT INTO application.partner_visits(id,customer_id,agent_id,agent_name,visited_at,notes,next_step,follow_up_date,created_at) SELECT $1,c.id,$2,$3,$4,$5,$6,$7,$8 FROM application.customers c WHERE c.id=$9 AND c.active=1 AND ${s.postgresql(9)} ON CONFLICT(id) DO NOTHING`),
     ).bind(visitId, user.id, user.name, now, notes, nextStep, followUpDate as string|null, now, id, ...s.args)];
   // batch is atomic; changes() refers to the immediately preceding visit insert.
   // A duplicate UUID must never recreate or modify a later-edited day plan.
   if(followUpDate)statements.push(db().prepare(
-    `INSERT INTO partner_day_plans(agent_id,plan_date,stops,revision,updated_at) SELECT ?,?,json_array(c.id),1,? FROM customers c WHERE c.id=? AND c.active=1 AND ${s.sql} AND changes()=1 ON CONFLICT(agent_id,plan_date) DO UPDATE SET stops=json_insert(partner_day_plans.stops,'$[#]',?),revision=partner_day_plans.revision+1,updated_at=excluded.updated_at WHERE NOT EXISTS(SELECT 1 FROM json_each(partner_day_plans.stops) WHERE value=?)`,
-  ).bind(user.id,followUpDate,now,id,...s.args,id,id));
+    sqlQuery('write',`INSERT INTO partner_day_plans(agent_id,plan_date,stops,revision,updated_at) SELECT ?,?,json_array(c.id),1,? FROM customers c WHERE c.id=? AND c.active=1 AND ${s.sql} AND changes()=1 ON CONFLICT(agent_id,plan_date) DO UPDATE SET stops=json_insert(partner_day_plans.stops,'$[#]',?),revision=partner_day_plans.revision+1,updated_at=excluded.updated_at WHERE NOT EXISTS(SELECT 1 FROM json_each(partner_day_plans.stops) WHERE value=?)`,`INSERT INTO application.partner_day_plans(agent_id,plan_date,stops,revision,updated_at) SELECT $1,$2,json_build_array(c.id)::text,1,$3 FROM application.customers c WHERE c.id=$4 AND c.active=1 AND ${s.postgresql(4)} ON CONFLICT(agent_id,plan_date) DO UPDATE SET stops=application.business_json_text(application.business_add_warehouse('{"warehouseIds":'||partner_day_plans.stops||'}','',$${5+s.args.length}),ARRAY['warehouseIds']),revision=partner_day_plans.revision+1,updated_at=excluded.updated_at WHERE NOT EXISTS(SELECT 1 FROM application.business_customer_members('{"warehouseIds":'||partner_day_plans.stops||'}','') w WHERE w.kind='text' AND w.value=$${6+s.args.length})`),
+  ).whenPreviousChanged().bind(user.id,followUpDate,now,id,...s.args,id,id));
   await db().batch(statements);
   const saved = await db()
-    .prepare('SELECT id,customer_id customerId,agent_id agentId,agent_name agentName,visited_at visitedAt,notes,next_step nextStep,follow_up_date followUpDate,created_at createdAt FROM partner_visits WHERE id=?')
+    .prepare(sqlQuery('read','SELECT id,customer_id customerId,agent_id agentId,agent_name agentName,visited_at visitedAt,notes,next_step nextStep,follow_up_date followUpDate,created_at createdAt FROM partner_visits WHERE id=?','SELECT id,customer_id "customerId",agent_id "agentId",agent_name "agentName",visited_at "visitedAt",notes,next_step "nextStep",follow_up_date "followUpDate",created_at "createdAt" FROM application.partner_visits WHERE id=$1'))
     .bind(visitId)
     .first<PartnerVisit>();
   if (
@@ -337,7 +354,10 @@ export async function duePartnerFollowUps(user:User,params=new URLSearchParams()
   // Seek after immutable ordering values, not a shifting row count. A newer
   // visit can retire an earlier item between requests without skipping a row.
   const after=cursor?' AND (v.follow_up_date,v.customer_id,v.agent_id)>(?,?,?)':'';
-  const rows=await db().prepare(`SELECT v.id visitId,v.customer_id customerId,json_extract(c.data,'$.name') customerName,v.agent_id agentId,v.agent_name agentName,v.follow_up_date followUpDate,v.next_step nextStep FROM partner_visits v JOIN customers c ON c.id=v.customer_id WHERE v.follow_up_date IS NOT NULL AND v.follow_up_date<=? AND c.active=1 AND ${s.sql} AND ${agentScope}${selectedAgents} AND NOT EXISTS(SELECT 1 FROM partner_visits newer WHERE newer.customer_id=v.customer_id AND newer.agent_id=v.agent_id AND (newer.visited_at>v.visited_at OR (newer.visited_at=v.visited_at AND newer.id>v.id))) ${after} ORDER BY v.follow_up_date,v.customer_id,v.agent_id LIMIT 21`).bind(today,...s.args,...agentArgs,...(selection?[JSON.stringify(selection.agentIds)]:[]),...(cursor??[])).all<PartnerFollowUp>();
+  const offset=1+s.args.length,pgAgentScope=user.role==='agent'?`v.agent_id=$${offset+1}`:isGlobalManager(user)?'TRUE':`EXISTS(SELECT 1 FROM application.manager_agents ma JOIN application.users a ON a.id=ma.agent_id AND a.active=1 WHERE ma.manager_id=$${offset+1} AND ma.agent_id=v.agent_id)`;
+  const selectionOffset=offset+agentArgs.length,pgSelection=selection?` AND v.agent_id IN (SELECT value FROM json_array_elements_text($${selectionOffset+1}::json) ids(value))`:'';
+  const cursorOffset=selectionOffset+(selection?1:0),pgAfter=cursor?` AND (v.follow_up_date,v.customer_id,v.agent_id)>($${cursorOffset+1},$${cursorOffset+2},$${cursorOffset+3})`:'';
+  const rows=await db().prepare(sqlQuery('read',`SELECT v.id visitId,v.customer_id customerId,json_extract(c.data,'$.name') customerName,v.agent_id agentId,v.agent_name agentName,v.follow_up_date followUpDate,v.next_step nextStep FROM partner_visits v JOIN customers c ON c.id=v.customer_id WHERE v.follow_up_date IS NOT NULL AND v.follow_up_date<=? AND c.active=1 AND ${s.sql} AND ${agentScope}${selectedAgents} AND NOT EXISTS(SELECT 1 FROM partner_visits newer WHERE newer.customer_id=v.customer_id AND newer.agent_id=v.agent_id AND (newer.visited_at>v.visited_at OR (newer.visited_at=v.visited_at AND newer.id>v.id))) ${after} ORDER BY v.follow_up_date,v.customer_id,v.agent_id LIMIT 21`,`SELECT v.id "visitId",v.customer_id "customerId",application.business_json_value(c.data,ARRAY['name']) "customerName",v.agent_id "agentId",v.agent_name "agentName",v.follow_up_date "followUpDate",v.next_step "nextStep" FROM application.partner_visits v JOIN application.customers c ON c.id=v.customer_id WHERE v.follow_up_date IS NOT NULL AND v.follow_up_date<=$1 AND c.active=1 AND ${s.postgresql(1)} AND ${pgAgentScope}${pgSelection} AND NOT EXISTS(SELECT 1 FROM application.partner_visits newer WHERE newer.customer_id=v.customer_id AND newer.agent_id=v.agent_id AND (newer.visited_at>v.visited_at OR (newer.visited_at=v.visited_at AND newer.id>v.id))) ${pgAfter} ORDER BY v.follow_up_date,v.customer_id,v.agent_id LIMIT 21`)).bind(today,...s.args,...agentArgs,...(selection?[JSON.stringify(selection.agentIds)]:[]),...(cursor??[])).all<PartnerFollowUp>();
   const followUps=rows.results.slice(0,20),last=followUps.at(-1);
   return {today,followUps,nextCursor:rows.results.length>20&&last?JSON.stringify([last.followUpDate,last.customerId,last.agentId]):null};
 }

@@ -1,4 +1,5 @@
-import {fileGeneration} from './history-source-generation';
+import {sqlQuery} from './sql-database';
+import {businessReportSourceVersion} from './business-report-source';
 import {paginationRevision,paginationClock} from './pagination-revision';
 import {countyLabel, countyMatches, countySearch, routeMatches, routeTokens} from './portfolio-facets';
 import {portfolioSummary} from './partner-portfolio';
@@ -89,7 +90,7 @@ async function selectedBillingCandidates(user:User,params:URLSearchParams,wareho
   const q=selectedSql(user,params,warehouseIds,bbox,cutoff),result:{id:string;cui:string}[]=[];
   let cursor='';
   for(;;){
-    const rows=(await db().prepare(`SELECT m.id,COALESCE(json_extract(m.summary,'$.cui'),'') cui FROM ${q.from} WHERE ${q.where} AND m.id>? ORDER BY m.id LIMIT 256`).bind(...q.args,cursor).all<{id:string;cui:string}>()).results;
+    const rows=(await db().prepare(sqlQuery('read',`SELECT m.id,COALESCE(json_extract(m.summary,'$.cui'),'') cui FROM ${q.from} WHERE ${q.where} AND m.id>? ORDER BY m.id LIMIT 256`,`SELECT m.id,COALESCE(application.business_json_text(m.summary,ARRAY['cui']),'') cui FROM ${q.postgresql.from} WHERE ${q.postgresql.where} AND m.id>$${q.args.length+1} ORDER BY m.id LIMIT 256`)).bind(...q.args,cursor).all<{id:string;cui:string}>()).results;
     for(const row of rows)result.push(row);
     if(rows.length<256)return result;
     cursor=rows.at(-1)!.id;await salesYield();
@@ -110,7 +111,7 @@ async function browsePartnersRead(
     await readyReadModel();const version=await portfolioVersion();
     // Share only the verified source fingerprint, then select current scoped IDs.
     const ids=(await billingSelection(await selectedBillingCandidates(user,params,scope?.warehouseIds,undefined,clock),params)).map(p=>p.id);
-    const result=await pagedBrowse(user,params,scope?.warehouseIds,offset,limit,ids,0,fileGeneration(process.env.MOBIUP_DATA_DIR||'./work/server-data')+'|'+new Date().toISOString().slice(0,10),clock);
+    const result=await pagedBrowse(user,params,scope?.warehouseIds,offset,limit,ids,0,await businessReportSourceVersion(process.env.MOBIUP_DATA_DIR||'./work/server-data')+'|'+new Date().toISOString().slice(0,10),clock);
     if(version===await portfolioVersion())return result;
   }
   return fail(503,'Portofoliul se modifică. Reîncearcă.');
@@ -126,9 +127,9 @@ async function mapPartnersRead(
   const scope = await managerFilter(user, params);
   const rawZoom=params.get('zoom');const zoom=rawZoom===null?undefined:integer(params,'zoom',0,0,22);
   const period=params.get('salesPeriod')||'';if(!validBillingPeriod(period))fail(400,'Perioada de facturare este invalidă.');
-  await readyReadModel();const version=await portfolioVersion();const query=selectedSql(user,params,scope?.warehouseIds,bbox);query.where+=' AND m.latitude IS NOT NULL AND m.longitude IS NOT NULL';
-  if(period){const ids=(await billingSelection(await selectedBillingCandidates(user,params,scope?.warehouseIds,bbox),params)).map(p=>p.id);query.where+=' AND m.id IN (SELECT value FROM json_each(?))';query.args.push(JSON.stringify(ids));}
-  const points=(await db().prepare(`SELECT m.id,m.name,m.latitude,m.longitude,json_extract(m.summary,'$.positionQuality') quality FROM ${query.from} WHERE ${query.where} ORDER BY m.id`).bind(...query.args).all<{id:string;name:string;latitude:number;longitude:number;quality:string|null}>()).results;
+  await readyReadModel();const version=await portfolioVersion();const query=selectedSql(user,params,scope?.warehouseIds,bbox);query.where+=' AND m.latitude IS NOT NULL AND m.longitude IS NOT NULL';query.postgresql.where+=' AND m.latitude IS NOT NULL AND m.longitude IS NOT NULL';
+  if(period){const ids=(await billingSelection(await selectedBillingCandidates(user,params,scope?.warehouseIds,bbox),params)).map(p=>p.id);query.where+=' AND m.id IN (SELECT value FROM json_each(?))';query.args.push(JSON.stringify(ids));query.postgresql.where+=` AND m.id IN (SELECT value FROM json_array_elements_text($${query.args.length}::json) AS ids(value))`;}
+  const points=(await db().prepare(sqlQuery('read',`SELECT m.id,m.name,m.latitude,m.longitude,json_extract(m.summary,'$.positionQuality') quality FROM ${query.from} WHERE ${query.where} ORDER BY m.id`,`SELECT m.id,m.name,m.latitude,m.longitude,application.business_json_value(m.summary,ARRAY['positionQuality']) quality FROM ${query.postgresql.from} WHERE ${query.postgresql.where} ORDER BY m.id`)).bind(...query.args).all<{id:string;name:string;latitude:number;longitude:number;quality:string|null}>()).results;
   if(zoom===undefined&&points.length>50000)fail(413,'Prea multe puncte în această zonă. Mărește harta sau restrânge filtrele.');
   const data:PartnerMapData={type:'FeatureCollection',features:points.map(p=>({type:'Feature',id:p.id,geometry:{type:'Point',coordinates:[p.longitude,p.latitude]},properties:{id:p.id,name:p.name,approximate:!!p.quality?.endsWith('_approximate')}}))};
   if(version!==await portfolioVersion()){if(attempt>=2)fail(503,'Portofoliul se modifică. Reîncearcă.');return mapPartnersRead(user,params,attempt+1);}
@@ -186,14 +187,14 @@ async function legacyBrowse(
     (p) => !params.get('county') || countyMatches(p.county, params.get('county')!),
   );
   const configured = await db()
-    .prepare("SELECT value FROM settings WHERE key='partner-map-style-url'")
+    .prepare(sqlQuery('read',"SELECT value FROM settings WHERE key='partner-map-style-url'","SELECT value FROM application.settings WHERE key='partner-map-style-url'"))
     .first<{ value: string }>();
   const styleUrl = configured?.value?.trim() || DEFAULT_MAP_STYLE;
   // Provider changes require only this server setting, never a browser rebuild/API key.
   if (!styleUrl.startsWith('https://') && !/^\/(?!\/)/.test(styleUrl))
     fail(500, 'Configurația hărții este invalidă.');
   return {
-    revision:paginationRevision(params,[user.id,user.role,user.managerScope,user.warehouseId,scope,all,selected.map(p=>p.id),styleUrl,params.get('salesPeriod')?fileGeneration(process.env.MOBIUP_DATA_DIR||'./work/server-data'):null],clock),
+    revision:paginationRevision(params,[user.id,user.role,user.managerScope,user.warehouseId,scope,all,selected.map(p=>p.id),styleUrl,params.get('salesPeriod')?await businessReportSourceVersion(process.env.MOBIUP_DATA_DIR||'./work/server-data'):null],clock),
     partners: selected.slice(offset, offset + limit),
     total: selected.length,
     located: selected.filter((p) => p.latitude !== null).length,

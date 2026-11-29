@@ -1,3 +1,4 @@
+import {sqlQuery} from './sql-database';
 import {decode} from 'jpeg-js';
 import seed from '@/resources/seed.json';
 import { db, fail, sha256, textField } from './server';
@@ -11,7 +12,7 @@ const photoKey=(encodedId:string)=>'catalog-photo:'+encodedId;
 
 export async function readProductPhoto(encodedId:string,filename:string) {
   if(!/^[a-f0-9]{64}\.jpg$/.test(filename))fail(404,'Poza produsului nu a fost găsită.');
-  const photo=await db().prepare('SELECT substr(value,66) AS base64 FROM settings WHERE key=? AND substr(value,1,65)=?')
+  const photo=await db().prepare(sqlQuery("read",'SELECT substr(value,66) AS base64 FROM settings WHERE key=? AND substr(value,1,65)=?',"SELECT substr(value,66) AS base64 FROM \"application\".settings WHERE key=$1 AND substr(value,1,65)=$2"))
     .bind(photoKey(encodedId),filename.slice(0,-4)+':').first<{base64:string}>();
   if(!photo)fail(404,'Poza produsului nu a fost găsită.');
   return new Response(new Uint8Array(Buffer.from(photo.base64,'base64')), {headers:{
@@ -22,11 +23,11 @@ export async function readProductPhoto(encodedId:string,filename:string) {
 }
 
 export async function readCatalog() {
-  const row=await db().prepare("SELECT value FROM settings WHERE key='catalog'").first<{value:string}>();
+  const row=await db().prepare(sqlQuery("read","SELECT value FROM settings WHERE key='catalog'","SELECT value FROM \"application\".settings WHERE key='catalog'")).first<{value:string}>();
   const state:CatalogState=row?JSON.parse(row.value):{overrides:{}};
   const map=new Map((seed.products as Product[]).map(p=>[p.id,p]));
   for(const [id,p] of Object.entries(state.overrides)){if(p)map.set(id,p);else map.delete(id);}
-  const imported=await db().prepare("SELECT value FROM settings WHERE key='inventory-ean-v1'").first<{value:string}>();
+  const imported=await db().prepare(sqlQuery("read","SELECT value FROM settings WHERE key='inventory-ean-v1'","SELECT value FROM \"application\".settings WHERE key='inventory-ean-v1'")).first<{value:string}>();
   const mappings:Record<string,string>=imported?JSON.parse(imported.value):{};
   const products=[...map.values()].map(p=>{
     const eans=p.ean!==undefined?(p.ean?[p.ean]:[]):Object.entries(mappings).filter(([,code])=>code===stockCode(p.code)).map(([ean])=>ean);
@@ -73,7 +74,7 @@ export async function changeProduct(method:string,id:string|undefined,body:Recor
       }
       const digest=sha256(photo);
       image=`/api/catalog/photo/${encodedId}/${digest}.jpg`;
-      photoWrite=db().prepare('INSERT INTO settings (key,value) SELECT ?,? WHERE changes()=1 ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      photoWrite=db().prepare(sqlQuery("write",'INSERT INTO settings (key,value) SELECT ?,? WHERE changes()=1 ON CONFLICT(key) DO UPDATE SET value=excluded.value',"INSERT INTO \"application\".settings (key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value")).whenPreviousChanged()
         .bind(photoKey(encodedId),digest+':'+photo);
     }
     current.state.overrides[productId]={id:productId,code,name,brand,category,kind:String(kind),price:body.price as number|null,netPrice:body.netPrice as number|null,sourceRow:existing?.sourceRow||0,image,...(existing?.description?{description:existing.description}:{}),...(ean===existing?.ean&&storedProduct?.ean===undefined?{}:{ean})};
@@ -82,9 +83,9 @@ export async function changeProduct(method:string,id:string|undefined,body:Recor
   // Compare the mapping snapshot in the same statement: an import racing a
   // previously unassociated code change must not leave a newly orphaned EAN.
   const catalogWrite=current.raw===null
-    ?db().prepare("INSERT OR IGNORE INTO settings (key,value) SELECT 'catalog',? WHERE (SELECT value FROM settings WHERE key='inventory-ean-v1') IS ?").bind(value,current.mappingsRaw)
-    :db().prepare("UPDATE settings SET value=? WHERE key='catalog' AND value=? AND (SELECT value FROM settings WHERE key='inventory-ean-v1') IS ?").bind(value,current.raw,current.mappingsRaw);
-  if(method==='DELETE')photoWrite=db().prepare('DELETE FROM settings WHERE key=? AND changes()=1').bind(photoKey(encodedId));
+    ?db().prepare(sqlQuery("write","INSERT OR IGNORE INTO settings (key,value) SELECT 'catalog',? WHERE (SELECT value FROM settings WHERE key='inventory-ean-v1') IS ?","INSERT INTO \"application\".settings (key,value) SELECT 'catalog',$1 WHERE (SELECT value FROM \"application\".settings WHERE key='inventory-ean-v1') IS NOT DISTINCT FROM $2 ON CONFLICT(key) DO NOTHING")).bind(value,current.mappingsRaw)
+    :db().prepare(sqlQuery("write","UPDATE settings SET value=? WHERE key='catalog' AND value=? AND (SELECT value FROM settings WHERE key='inventory-ean-v1') IS ?","UPDATE \"application\".settings SET value=$1 WHERE key='catalog' AND value=$2 AND (SELECT value FROM \"application\".settings WHERE key='inventory-ean-v1') IS NOT DISTINCT FROM $3")).bind(value,current.raw,current.mappingsRaw);
+  if(method==='DELETE')photoWrite=db().prepare(sqlQuery("write",'DELETE FROM settings WHERE key=? AND changes()=1',"DELETE FROM \"application\".settings WHERE key=$1")).whenPreviousChanged().bind(photoKey(encodedId));
   // The batch is transactional. A failed catalog compare must also skip the photo write.
   const result=photoWrite?(await db().batch([catalogWrite,photoWrite]))[0]:await catalogWrite.run();
   if(!result.meta.changes)fail(409,'Catalogul a fost modificat între timp. Actualizează lista și încearcă din nou.');

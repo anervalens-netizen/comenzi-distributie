@@ -1,3 +1,4 @@
+import {sqlQuery,safeSqlInteger} from './sql-database';
 import { db, fail } from './server';
 import type { User } from './types';
 import { partnerScope } from './partner-portfolio';
@@ -39,10 +40,11 @@ export async function saveDayPlan(user: User, body: Record<string, unknown>) {
     payload = JSON.stringify(stops);
   // Scope is checked in the same statement as the write, including common portfolios.
   const valid = `NOT EXISTS (SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS (SELECT 1 FROM customers c WHERE c.id=requested.value AND c.active=1 AND ${s.sql}))`;
+  const validPg=`NOT EXISTS (SELECT 1 FROM json_array_elements_text($5::json) requested(value) WHERE NOT EXISTS (SELECT 1 FROM application.customers c WHERE c.id=requested.value AND c.active=1 AND ${s.postgresql(5)}))`;
   const now = new Date().toISOString();
   const result = await db()
     .prepare(
-      `INSERT INTO partner_day_plans(agent_id,plan_date,stops,revision,updated_at) SELECT ?,?,?,1,? WHERE ${valid} AND (?=0 OR EXISTS(SELECT 1 FROM partner_day_plans WHERE agent_id=? AND plan_date=?)) ON CONFLICT(agent_id,plan_date) DO UPDATE SET stops=excluded.stops,revision=partner_day_plans.revision+1,updated_at=excluded.updated_at WHERE partner_day_plans.revision=?`,
+      sqlQuery('write',`INSERT INTO partner_day_plans(agent_id,plan_date,stops,revision,updated_at) SELECT ?,?,?,1,? WHERE ${valid} AND (?=0 OR EXISTS(SELECT 1 FROM partner_day_plans WHERE agent_id=? AND plan_date=?)) ON CONFLICT(agent_id,plan_date) DO UPDATE SET stops=excluded.stops,revision=partner_day_plans.revision+1,updated_at=excluded.updated_at WHERE partner_day_plans.revision=?`,`INSERT INTO application.partner_day_plans(agent_id,plan_date,stops,revision,updated_at) SELECT $1,$2,$3,1,$4 WHERE ${validPg} AND ($${6+s.args.length}::bigint=0 OR EXISTS(SELECT 1 FROM application.partner_day_plans WHERE agent_id=$${7+s.args.length} AND plan_date=$${8+s.args.length})) ON CONFLICT(agent_id,plan_date) DO UPDATE SET stops=excluded.stops,revision=partner_day_plans.revision+1,updated_at=excluded.updated_at WHERE partner_day_plans.revision=$${9+s.args.length}`),
     )
     .bind(
       user.id,
@@ -77,19 +79,19 @@ export async function visitWeek(user: User, value: string) {
     s = partnerScope(user);
   const plans = await db()
     .prepare(
-      'SELECT plan_date date,stops,revision FROM partner_day_plans WHERE agent_id=? AND plan_date>=? AND plan_date<? ORDER BY plan_date',
+      sqlQuery('read','SELECT plan_date date,stops,revision FROM partner_day_plans WHERE agent_id=? AND plan_date>=? AND plan_date<? ORDER BY plan_date','SELECT plan_date date,stops,revision FROM application.partner_day_plans WHERE agent_id=$1 AND plan_date>=$2 AND plan_date<$3 ORDER BY plan_date'),
     )
     .bind(user.id, week, end)
     .all<{ date: string; stops: string; revision: number }>();
   const visible = await db()
-    .prepare(`SELECT c.id FROM customers c WHERE c.active=1 AND ${s.sql}`)
+    .prepare(sqlQuery('read',`SELECT c.id FROM customers c WHERE c.active=1 AND ${s.sql}`,`SELECT c.id FROM application.customers c WHERE c.active=1 AND ${s.postgresql()}`))
     .bind(...s.args)
     .all<{ id: string }>();
   const ids = new Set(visible.results.map((x) => x.id));
   // Fetch a bounded UTC envelope; classify exact dates in Europe/Bucharest (DST safe).
   const rows = await db()
     .prepare(
-      `SELECT v.id,v.customer_id customerId,v.visited_at visitedAt,v.notes,v.agent_name agentName,json_extract(c.data,'$.name') customerName FROM partner_visits v JOIN customers c ON c.id=v.customer_id WHERE v.agent_id=? AND v.visited_at>=? AND v.visited_at<? AND c.active=1 AND ${s.sql} ORDER BY v.visited_at DESC,v.id DESC`,
+      sqlQuery('read',`SELECT v.id,v.customer_id customerId,v.visited_at visitedAt,v.notes,v.agent_name agentName,json_extract(c.data,'$.name') customerName FROM partner_visits v JOIN customers c ON c.id=v.customer_id WHERE v.agent_id=? AND v.visited_at>=? AND v.visited_at<? AND c.active=1 AND ${s.sql} ORDER BY v.visited_at DESC,v.id DESC`,`SELECT v.id,v.customer_id "customerId",v.visited_at "visitedAt",v.notes,v.agent_name "agentName",application.business_json_value(c.data,ARRAY['name']) "customerName" FROM application.partner_visits v JOIN application.customers c ON c.id=v.customer_id WHERE v.agent_id=$1 AND v.visited_at>=$2 AND v.visited_at<$3 AND c.active=1 AND ${s.postgresql(3)} ORDER BY v.visited_at DESC,v.id DESC`),
     )
     .bind(
       user.id,
@@ -117,7 +119,7 @@ export async function visitWeek(user: User, value: string) {
   return {
     week,
     plans: plans.results.map((p) => ({
-      ...p,
+      ...p,revision:safeSqlInteger(p.revision),
       stops: (JSON.parse(p.stops) as string[]).filter((id) => ids.has(id)),
     })),
     visits,
