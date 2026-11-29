@@ -24,7 +24,7 @@ import time
 import business_manifest as manifest
 native = manifest.native
 require = native.require
-MAX_LINE = 48 * 1024 ** 2
+MAX_LINE = 96 * 1024 ** 2
 MAX_ROW = 32 * 1024 ** 2
 
 
@@ -72,6 +72,7 @@ def profile(path, expected_sha256):
             value.get("encoding") == "typed-length-sha256-sorted-v1" and
             value.get("type_eligible") is True and value.get("blockers") == [],
             "Source type eligibility is not established")
+    require(value.get("row_budgets") in (None, manifest.ROW_BUDGET), "Unreviewed row budget")
     if value.get("column_contract"):
         explicit = value["column_contract"]
         require(native.digest(explicit["ref"]["path"]) == explicit["ref"]["sha256"] and
@@ -110,10 +111,11 @@ def read_event(stream):
     return value
 
 
-def row_from_wire(cells, columns):
+def row_from_wire(cells, columns, *, schema=None, table=None):
     require(type(cells) is list and len(cells) == len(columns), "Typed row width differs")
     row = [cell_from_wire(cell) for cell in cells]
-    require(sum(8 + len(native.encode_cell(v)) for v in row) <= MAX_ROW, "Typed row exceeds its bound")
+    require(sum(8 + len(native.encode_cell(v)) for v in row) <= manifest.logical_row_limit(schema, table),
+            "Typed row exceeds its bound")
     for value, column in zip(row, columns):
         kind = manifest.storage_type(value)
         require(kind == column["affinity"] or (kind == "null" and column["nullable"]),
@@ -169,10 +171,14 @@ def export_snapshot(snapshot_root, profile_path, expected_profile_sha256, output
             emit(output, {"kind": "table", "schema": key, "table": table["name"], "columns": columns})
             query = "SELECT " + ",".join(manifest.identifier(c["name"]) for c in columns) + " FROM " + manifest.identifier(table["name"])
             count = 0
-            for row in connections[key].execute(query):
+            connection = connections[key]
+            limit = manifest.logical_row_limit(key, table["name"]) if proof.get("row_budgets") else MAX_ROW
+            connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
+            for row in connection.execute(query):
                 require(time.monotonic() < deadline, "Source pipe deadline expired")
                 cells = [cell_to_wire(value) for value in row]
-                row_from_wire(cells, columns)  # Enforce the same eligibility at the pipe boundary.
+                row_from_wire(cells, columns, schema=key if proof.get("row_budgets") else None,
+                              table=table["name"])  # Enforce the explicit table budget at the pipe boundary.
                 emit(output, {"kind": "row", "cells": cells})
                 count += 1
             require(count == proof["tables"][key][table["name"]]["rows"], "Source row count differs")
@@ -202,12 +208,14 @@ def fingerprint_stream(stream, profile_path, expected_profile_sha256, output_roo
             require(read_event(stream) == {"kind": "table", "schema": key, "table": table["name"],
                                           "columns": table["columns"]}, "Target table order/schema differs")
             reducer = manifest.TypedFingerprint(table["columns"], tmp, deadline=deadline,
-                                                min_free_bytes=min_free_bytes)
+                                                min_free_bytes=min_free_bytes,
+                                                schema=key if proof.get("row_budgets") else None, table=table["name"])
             while True:
                 event = read_event(stream)
                 if event.get("kind") == "row":
                     require(set(event) == {"kind", "cells"}, "Unknown target row fields")
-                    reducer.add(row_from_wire(event["cells"], table["columns"]))
+                    reducer.add(row_from_wire(event["cells"], table["columns"],
+                        schema=key if proof.get("row_budgets") else None, table=table["name"]))
                 else:
                     require(event == {"kind": "end_table", "schema": key, "table": table["name"], "rows": reducer.rows},
                             "Target table completion differs")

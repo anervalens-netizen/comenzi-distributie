@@ -1,7 +1,12 @@
 /** Exact per-column conversion for migration pipes. No global pg type parser. */
 import { Buffer } from 'node:buffer';
 
-export const MAX_WIRE_LINE = 48 * 1024 ** 2;
+export const MAX_WIRE_LINE = 96 * 1024 ** 2;
+export const ROW_BUDGET = Object.freeze({format: 'comenzi-business-row-budget-v1', default_bytes: 32 * 1024 ** 2,
+  exceptions: [{schema: 'history', table: 'history_references', max_bytes: 64 * 1024 ** 2}],
+  wire_line_bytes: MAX_WIRE_LINE, accounting: 'sum(8+len(native.encode_cell(value)))'});
+export const logicalRowLimit = (schema, table) =>
+  (schema === 'history' && table === 'history_references' ? 64 : 32) * 1024 ** 2;
 export const MIN_I64 = -(1n << 63n);
 export const MAX_I64 = (1n << 63n) - 1n;
 export function requireValue(ok, message) { if (!ok) throw new Error(message); }
@@ -90,11 +95,14 @@ export async function* events(readable) {
       const piece = chunk.subarray(offset, stop); pieces.push(piece); bytes += piece.length;
       requireValue(bytes <= MAX_WIRE_LINE, 'Typed pipe line exceeded bound');
       if (newline === -1) break;
-      const line = Buffer.concat(pieces, bytes);
-      requireValue(Buffer.from(line.toString('utf8'), 'utf8').equals(line), 'Invalid UTF8 in pipe');
-      const value = JSON.parse(line.toString('utf8'));
+      let line = Buffer.concat(pieces, bytes);
+      pieces = []; bytes = 0; offset = stop;
+      let text = line.toString('utf8');
+      requireValue(Buffer.from(text, 'utf8').equals(line), 'Invalid UTF8 in pipe');
+      const value = JSON.parse(text);
+      line = null; text = null;
       requireValue(value && typeof value === 'object' && !Array.isArray(value), 'Invalid typed event');
-      yield value; pieces = []; bytes = 0; offset = stop;
+      yield value;
       if (offset === chunk.length) break;
     }
   }

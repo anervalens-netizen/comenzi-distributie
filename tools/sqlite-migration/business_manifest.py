@@ -21,6 +21,16 @@ import time
 
 import sqlite_migration as native
 
+ROW_BUDGET = {"format": "comenzi-business-row-budget-v1", "default_bytes": 32 * 1024 ** 2,
+              "exceptions": [{"schema": "history", "table": "history_references", "max_bytes": 64 * 1024 ** 2}],
+              "wire_line_bytes": 96 * 1024 ** 2,
+              "accounting": "sum(8+len(native.encode_cell(value)))"}
+
+
+def logical_row_limit(schema, table):
+    return (64 if (schema, table) == ("history", "history_references") else 32) * 1024 ** 2
+
+
 VERSION = "comenzi-business-storage-v1"
 KEYS = ("application", "sales", "usage", "history", "vodafone_ledger",
         "vodafone_report", "digi_ledger", "digi_report", "partner_activity",
@@ -176,10 +186,12 @@ class TypedFingerprint:
     Only fixed-size row digests reach scratch. No business values are retained.
     Duplicate digests and exact floating bits are preserved.
     """
-    def __init__(self, columns, scratch, *, deadline, chunk_rows=50000, min_free_bytes=native.RESERVE):
+    def __init__(self, columns, scratch, *, deadline, chunk_rows=50000, min_free_bytes=native.RESERVE,
+                 schema=None, table=None):
         require(0 < chunk_rows <= 100000 and min_free_bytes >= 0, "Invalid fingerprint budget")
         self.columns, self.scratch, self.deadline = columns, Path(scratch), deadline
         self.chunk_rows, self.reserve = chunk_rows, min_free_bytes
+        self.row_limit = logical_row_limit(schema, table)
         self.hashes, self.chunks, self.rows, self.max_row_bytes = [], [], 0, 0
         self.profile = [{"null": 0, "integer": 0, "real": 0, "text": 0, "blob": 0} for _ in columns]
 
@@ -191,7 +203,7 @@ class TypedFingerprint:
             kind = storage_type(value)
             self.profile[index][kind] += 1
             row_bytes += 8 + len(native.encode_cell(value))
-        require(row_bytes <= 32 * 1024 ** 2, "Typed row exceeds the bounded row budget")
+        require(row_bytes <= self.row_limit, "Typed row exceeds the bounded row budget")
         self.hashes.append(native.row_digest(row))
         self.rows += 1
         self.max_row_bytes = max(self.max_row_bytes, row_bytes)
@@ -247,7 +259,7 @@ class TypedFingerprint:
 
 def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_count,
                      deadline_seconds=1800, chunk_rows=50000, min_free_bytes=native.RESERVE,
-                     column_contract_path=None, column_contract_sha256=None):
+                     column_contract_path=None, column_contract_sha256=None, on_progress=None):
     require(deadline_seconds > 0 and expected_table_count > 0, "Invalid snapshot profile bound")
     root = Path(snapshot_dir).resolve(strict=True)
     native.local_filesystem(root)
@@ -286,14 +298,24 @@ def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_c
                 require(native.json_bytes(native.catalog(connection)) == native.json_bytes(record["catalog"]),
                         "Snapshot schema or sequence metadata differs")
                 for table in schema["tables"]:
+                    if on_progress:
+                        on_progress({"phase": "table_started", "schema": key, "table": table["name"],
+                                     "logical_row_limit": logical_row_limit(key, table["name"])})
+                    # This connection reads a checksum-pinned sealed copy only. The
+                    # historical native reader and production SQLite limits remain unchanged.
+                    connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, logical_row_limit(key, table["name"]))
                     names = [column["name"] for column in table["columns"]]
                     query = "SELECT " + ",".join(map(identifier, names)) + " FROM " + identifier(table["name"])
                     reducer = TypedFingerprint(table["columns"], scratch, deadline=deadline,
-                                               chunk_rows=chunk_rows, min_free_bytes=min_free_bytes)
+                                               chunk_rows=chunk_rows, min_free_bytes=min_free_bytes,
+                                               schema=key, table=table["name"])
                     for row in connection.execute(query):
                         reducer.add(row)
                     evidence = reducer.finish()
                     results[key][table["name"]] = evidence
+                    if on_progress:
+                        on_progress({"phase": "table_profiled", "schema": key, "table": table["name"],
+                                     "evidence": evidence})
                     for column in table["columns"]:
                         counts = evidence["storage_classes"][column["name"]]
                         wrong = {kind: count for kind, count in counts.items()
@@ -310,6 +332,7 @@ def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_c
             require(native.digest(path) == record["sha256"], "Snapshot changed during typed profile")
     require(native.digest(original) == expected_manifest_sha256, "Snapshot manifest changed during profile")
     return {"format": "comenzi-business-typed-source-v1", "source_manifest_sha256": expected_manifest_sha256,
+            "row_budgets": ROW_BUDGET,
             "source_revision": document["source_revision"], "manifest": manifest,
             "column_contract": ({"ref": {"path": str(column_contract_path), "sha256": column_contract_sha256},
                                  "value": explicit_columns} if explicit_columns else None),
@@ -354,3 +377,4 @@ if __name__ == "__main__":
         print(json.dumps({"status": "failed", "error_class": type(error).__name__,
                           "reason": str(error) if isinstance(error, native.MigrationError) else "Input or storage failure"}))
         raise SystemExit(1)
+
