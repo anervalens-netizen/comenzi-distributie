@@ -39,6 +39,7 @@ try {
     const insert=source.prepare('INSERT INTO history.facts VALUES(?,?,?,?)');
     for(let id=1;id<=1100;id++)insert.run(id,'000'+id,id%2?BigInt(id):null,new Uint8Array([id%256,0,255]));
     insert.run(9007199254740993n,'text-9007199254740993',9223372036854775807n,new Uint8Array());
+    insert.run(9007199254740994n,'null-blob',null,null);
     const table={name:'facts',primaryKey:['id'],columns:[{name:'id',affinity:'integer',nullable:false},{name:'code',affinity:'text',nullable:false},{name:'amount',affinity:'integer',nullable:true},{name:'raw',affinity:'blob',nullable:true}]};
     let calls=0;
     const transaction={dialect:'postgresql',async query(query,values=[]){
@@ -47,18 +48,21 @@ try {
       const select=source.prepare(query.sqlite);select.setReadBigInts(true);
       return {changes:0,rows:select.all(...values).map(row=>Object.fromEntries(Object.entries(row).map(([key,value])=>[key,typeof value==='bigint'?String(value):value])))};
     }};
-    assert.equal(await api.exportProjectionTable(transaction,{key:'history'},table,target),1101);
+    assert.equal(await api.exportProjectionTable(transaction,{key:'history'},table,target),1102);
     assert.equal(calls,4);
     for(const db of [source,target]){const select=db.prepare(db===source?'SELECT * FROM history.facts ORDER BY id':'SELECT * FROM facts ORDER BY id');select.setReadBigInts(true);db.rows=select.all();}
-    assert.deepEqual(target.rows,source.rows);checks++;
+    assert.deepEqual(target.rows,source.rows);
+    assert.equal(target.prepare("SELECT COUNT(*) n FROM facts WHERE typeof(raw)='blob' AND length(raw)=0").get().n,1);
+    assert.equal(target.prepare('SELECT COUNT(*) n FROM facts WHERE raw IS NULL').get().n,1);checks++;
   }finally{source.close();target.close();}
 
   // No declared identity: retain duplicate and NULL rows through a bounded
   // physical cursor, without putting that cursor into the resulting table.
   const heap=new DatabaseSync(':memory:');
   try{
-    heap.exec('CREATE TABLE facts(code TEXT,amount INTEGER)');
-    const values=Array.from({length:1200},(_,n)=>({code:n%3===0?null:'0007',amount:n%2===0?'9223372036854775807':null,
+    heap.exec('CREATE TABLE facts(code TEXT,amount INTEGER,raw BLOB)');
+    const empty=heap.prepare("SELECT x'' AS raw").get().raw;
+    const values=Array.from({length:1200},(_,n)=>({code:n%3===0?null:'0007',amount:n%2===0?'9223372036854775807':null,raw:n%3===0?null:n%3===1?empty:new Uint8Array([0,255]),
       __comenzi_projection_ctid:'('+Math.floor(n/10)+','+(n%10+1)+')'}));
     const tuple=value=>value.slice(1,-1).split(',').map(Number);
     const tx={dialect:'postgresql',async query(q,args=[]){
@@ -69,10 +73,13 @@ try {
       const a=tuple(args[0]),b=tuple(args[1]);
       return {changes:0,rows:values.filter(row=>{const t=tuple(row.__comenzi_projection_ctid);return (t[0]>a[0]||t[0]===a[0]&&t[1]>a[1])&&(t[0]<b[0]||t[0]===b[0]&&t[1]<b[1]);}).slice(0,512)};
     }};
-    const table={name:'facts',primaryKey:[],columns:[{name:'code',affinity:'text',nullable:true},{name:'amount',affinity:'integer',nullable:true}]};
+    const table={name:'facts',primaryKey:[],columns:[{name:'code',affinity:'text',nullable:true},{name:'amount',affinity:'integer',nullable:true},{name:'raw',affinity:'blob',nullable:true}]};
     assert.equal(await api.exportProjectionTable(tx,{key:'history'},table,heap),1200);
     assert.equal(heap.prepare('SELECT COUNT(*) n FROM facts WHERE code IS NULL').get().n,400);
     assert.equal(heap.prepare('SELECT COUNT(*) n FROM facts WHERE amount IS NULL').get().n,600);
+    assert.equal(heap.prepare("SELECT COUNT(*) n FROM facts WHERE typeof(raw)='blob' AND length(raw)=0").get().n,400);
+    assert.equal(heap.prepare('SELECT COUNT(*) n FROM facts WHERE raw IS NULL').get().n,400);
+    assert.equal(heap.prepare("SELECT COUNT(*) n FROM facts WHERE raw=x'00FF'").get().n,400);
     const q=heap.prepare('SELECT amount FROM facts WHERE amount IS NOT NULL LIMIT 1');q.setReadBigInts(true);assert.equal(q.get().amount,9223372036854775807n);checks++;
   }finally{heap.close();}
 

@@ -28,7 +28,11 @@ export type BusinessProjection = Readonly<{directory: string; version: string; s
 export function projectionValue(column: StorageColumn, value: unknown): SqlValue {
   if (value === null) { if (!column.nullable) throw new Error('Unexpected projection NULL'); return null; }
   if (column.affinity === 'text' && typeof value === 'string') return value;
-  if (column.affinity === 'blob' && value instanceof Uint8Array) return value;
+  if (column.affinity === 'blob' && value instanceof Uint8Array) {
+    // Node 22 can return a zero-length SQLite BLOB with a null backing pointer.
+    // Rebinding that view stores SQL NULL. A fresh empty buffer preserves BLOB.
+    return value.byteLength === 0 ? new Uint8Array(0) : value;
+  }
   if (column.affinity === 'real' && typeof value === 'number' && Number.isFinite(value)) return value;
   if (column.affinity === 'integer') {
     if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
