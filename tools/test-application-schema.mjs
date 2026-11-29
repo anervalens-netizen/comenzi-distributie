@@ -7,20 +7,25 @@ mkdirSync('work',{recursive:true});
 const temp=mkdtempSync(resolve('work/application-schema-'));
 try {
  const target=join(temp,'schema.mjs');
- await build({entryPoints:['lib/postgres-application-schema.ts'],outfile:target,bundle:true,platform:'node',format:'esm',logLevel:'silent',plugins:[{name:'no-transport',setup(b){
+ await build({stdin:{contents:"export * from './lib/postgres-application-schema'; export {postgresNotificationSchema} from './lib/postgres-finalization-dependencies';",loader:'ts',resolveDir:resolve('.')},outfile:target,bundle:true,platform:'node',format:'esm',logLevel:'silent',plugins:[{name:'no-transport',setup(b){
   b.onResolve({filter:/^pg$/},()=>({path:'pg',namespace:'forbidden'}));b.onLoad({filter:/.*/,namespace:'forbidden'},()=>({contents:'export class Pool {constructor(){throw new Error("No database transport in schema test");}}',loader:'js'}));
  }}]});
- const {postgresApplicationSchema}=await import(pathToFileURL(target));
+ const {postgresApplicationSchema,postgresNotificationSchema}=await import(pathToFileURL(target));
  const options={schema:'application',ownerRole:'fixture_owner',readerRole:'fixture_reader',writerRole:'fixture_writer'};
  const plan=postgresApplicationSchema(options);
- assert.equal(new Set(plan.tables).size,11);assert(!plan.tables.includes('warehouses'));assert.deepEqual(plan.controlTables,['business_runtime_contract']);
- assert.equal(plan.createStatements.filter(s=>/^CREATE TABLE /.test(s)).length,12);
+ assert.equal(new Set(plan.tables).size,10);assert(!plan.tables.includes('warehouses'));assert.deepEqual(plan.controlTables,['business_runtime_contract']);
+ assert.equal(plan.createStatements.filter(s=>/^CREATE TABLE /.test(s)).length,11);
+ const notifications=postgresNotificationSchema(options);
+ assert.deepEqual(notifications.tables,['notifications']);assert(!plan.tables.includes('notifications'));
+ assert(![...plan.createStatements,...plan.activateStatements,...plan.triggerStatements,...plan.grantStatements].some(s=>s.includes('notifications')));
+ assert.equal([...plan.createStatements,...notifications.createStatements].filter(s=>s.startsWith('CREATE TABLE \"application\".\"notifications\"')).length,1);
+ assert.equal(new Set([...plan.tables,...notifications.tables]).size,11);
  const visits=plan.createStatements.find(s=>s.startsWith('CREATE TABLE "application"."partner_visits"'));
  assert.match(visits,/created_at text COLLATE "C" NOT NULL,next_step text COLLATE "C" NOT NULL DEFAULT '',follow_up_date text COLLATE "C"/);
  assert(plan.createStatements.some(s=>s.includes('idx_partner_visits_follow_up')&&s.includes('(follow_up_date,agent_id,customer_id)')));
  assert(!plan.createStatements.some(s=>/\bREFERENCES\b|^CREATE TRIGGER|^INSERT INTO/.test(s)));
- assert.equal(plan.activateStatements.filter(s=>s.includes(' ADD CONSTRAINT ')).length,14);
- assert.equal(plan.activateStatements.filter(s=>s.includes(' VALIDATE CONSTRAINT ')).length,14);
+ assert.equal(plan.activateStatements.filter(s=>s.includes(' ADD CONSTRAINT ')).length,13);
+ assert.equal(plan.activateStatements.filter(s=>s.includes(' VALIDATE CONSTRAINT ')).length,13);
  assert(plan.activateStatements.filter(s=>s.includes(' ADD CONSTRAINT ')).every(s=>s.endsWith('DEFERRABLE INITIALLY IMMEDIATE NOT VALID')));
  assert.equal(plan.triggerStatements.filter(s=>s.startsWith('CREATE TRIGGER')).length,4);
  assert(!plan.triggerStatements.some(s=>/^CREATE TRIGGER.* ON "application"\."(?:customers|partner_profiles)"/.test(s)));

@@ -4,9 +4,10 @@ import {BUSINESS_DATABASE_KEYS} from './business-runtime';
 import {applicationJsonStatements,APPLICATION_JSON_FUNCTIONS} from './postgres-application-json';
 
 const TABLES=Object.freeze(['partner_requests','push_subscriptions','partner_visits','partner_day_plans',
- 'portfolio_read_rows','portfolio_model_state','employee_profiles','leave_requests','leave_documents','leave_events','notifications']);
+ 'portfolio_read_rows','portfolio_model_state','employee_profiles','leave_requests','leave_documents','leave_events']);
 const MAX='9007199254740990';
-/** Pure additive plan. Copy all rows before FK activation; install triggers last. */
+/** Pure additive plan. Copy before FK activation; install triggers last.
+ * Notifications remain owned by the existing postgresNotificationSchema plan. */
 export function postgresApplicationSchema(options:PostgresAuthoritySchemaOptions){
  const authority=postgresAuthoritySchema(options),{schema,ownerRole,readerRole,writerRole}=options;
  const s=sqlIdentifier(schema),owner=sqlIdentifier(ownerRole),reader=sqlIdentifier(readerRole),writer=sqlIdentifier(writerRole);
@@ -46,9 +47,6 @@ export function postgresApplicationSchema(options:PostgresAuthoritySchemaOptions
  created_at text COLLATE "C" NOT NULL,PRIMARY KEY(request_id,version,kind))`,
   `CREATE TABLE ${t('leave_events')} (id text COLLATE "C" PRIMARY KEY,request_id text COLLATE "C" NOT NULL,actor_id text COLLATE "C" NOT NULL,
  action text COLLATE "C" NOT NULL,note text COLLATE "C" NOT NULL DEFAULT '',created_at text COLLATE "C" NOT NULL)`,
-  `CREATE TABLE ${t('notifications')} (id text COLLATE "C" PRIMARY KEY,recipient_id text COLLATE "C" NOT NULL,event_key text COLLATE "C" NOT NULL,
- category text COLLATE "C" NOT NULL,title text COLLATE "C" NOT NULL,body text COLLATE "C" NOT NULL,target_type text COLLATE "C" NOT NULL,
- target_id text COLLATE "C" NOT NULL,created_at text COLLATE "C" NOT NULL,read_at text COLLATE "C")`,
   `CREATE TABLE ${t('business_runtime_contract')} (id smallint PRIMARY KEY CHECK(id=1),contract_version text COLLATE "C" NOT NULL CHECK(contract_version='comenzi-business-pg-v1'),
  state text COLLATE "C" NOT NULL CHECK(state IN ('loading','ready','retired')),
  schema_names text COLLATE "C" NOT NULL CHECK(schema_names='${BUSINESS_DATABASE_KEYS.join(',')}'),
@@ -62,8 +60,6 @@ export function postgresApplicationSchema(options:PostgresAuthoritySchemaOptions
  ['idx_portfolio_read_county','portfolio_read_rows','county,city,route'],['idx_portfolio_read_coordinates','portfolio_read_rows','latitude,longitude'],
  ['idx_portfolio_read_visits','portfolio_read_rows','last_visited_at'],['leave_agent_dates','leave_requests','agent_id,start_date,end_date,status'],
  ['leave_approver_status','leave_requests','approver_id,status,created_at'],['leave_events_request','leave_events','request_id,created_at'],
- ['notifications_recipient_event','notifications','recipient_id,event_key',true],['notifications_recipient_date','notifications','recipient_id,created_at DESC,id DESC'],
- ['notifications_unread','notifications','recipient_id,read_at'],
  ];
  for(const [name,table,columns,unique] of indexes)create.push(`CREATE ${unique?'UNIQUE ':''}INDEX ${sqlIdentifier(name)} ON ${t(table)}(${columns})`);
  for(const name of [...TABLES,'business_runtime_contract'])create.push(`ALTER TABLE ${t(name)} OWNER TO ${owner}`,`REVOKE ALL ON TABLE ${t(name)} FROM PUBLIC,${reader},${writer}`);
@@ -74,7 +70,7 @@ export function postgresApplicationSchema(options:PostgresAuthoritySchemaOptions
  ['partner_visits','customer_id','customers','id'],['partner_visits','agent_id','users','id'],['partner_day_plans','agent_id','users','id'],
  ['employee_profiles','user_id','users','id'],['employee_profiles','approver_id','users','id'],['leave_requests','agent_id','users','id'],
  ['leave_requests','approver_id','users','id'],['leave_documents','request_id','leave_requests','id'],['leave_events','request_id','leave_requests','id'],
- ['leave_events','actor_id','users','id'],['notifications','recipient_id','users','id'],
+ ['leave_events','actor_id','users','id'],
  ];
  const activate:string[]=[];
  for(const [table,column,target,key] of foreignKeys){const name=sqlIdentifier(`${table}_${column}_fk`);
