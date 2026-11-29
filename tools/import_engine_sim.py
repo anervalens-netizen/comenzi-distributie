@@ -94,9 +94,12 @@ def environment(job, reconcile):
   reference_digest=hashlib.sha256(json.dumps(sorted(aliases.items())).encode()).hexdigest()
  return provider,internal,root,current,settings,row[0],rules,aliases,reference_digest
 
-def run(request):
+def run(request,stage_only=False):
  global publication_possible
  publication_possible=False
+ if stage_only:
+  from business_import_stage import validate_private_stage
+  validate_private_stage()
  job=request['job'];source=job['source'];action=request['action'];action_id=request['action_id']
  if str(uuid.UUID(job['id']))!=job['id'] or str(uuid.UUID(action_id))!=action_id:raise ValueError('Invalid operation ID')
  provider,internal,root,current,settings,raw_rules,rules,aliases,reference_digest=environment(job,request['mode']=='reconcile')
@@ -213,6 +216,18 @@ def run(request):
  @contextlib.contextmanager
  def guard(stage):
   global publication_possible
+  if stage_only:
+   # This pointer is confined to the validated disposable stage. No account
+   # database or session copy is present here; PostgreSQL authorizes the real
+   # publication before and after the same locked database transaction.
+   from business_import_stage import validate_private_stage
+   validate_private_stage()
+   if published(root)!=current or digest(path)!=source['sha256']:raise ValueError('Private source or generation changed')
+   with ro(settings) as db:
+    fresh=db.execute("SELECT value FROM settings WHERE key='distribution-rules-v1'").fetchone()
+    if not fresh or fresh[0]!=raw_rules:raise ValueError('Private rules changed')
+   yield
+   return
   with activation_job.authorized_publication(settings,auth) as db:
    if published(root)!=current or digest(path)!=source['sha256']:raise ValueError('Source or generation changed')
    fresh=db.execute("SELECT value FROM settings WHERE key='distribution-rules-v1'").fetchone()

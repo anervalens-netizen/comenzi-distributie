@@ -1,7 +1,10 @@
 import {spawn} from 'node:child_process';
 import {readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {postgresBusinessEnabled,closeBusinessRuntime} from './business-runtime-node';
+import {closeBusinessImportRuntime} from './business-import-runtime';
+import {executePostgresImport} from './business-import-publish';
 import {createInterface} from 'node:readline';
 import {buildActivitySnapshot} from './partner-activity-snapshot';
 import {refreshActivitySnapshotMonth} from './partner-activity-incremental';
@@ -39,6 +42,21 @@ try{
  const commit=job.operation==='import'?JSON.parse(readFileSync(join(dir,'commit.json'),'utf8')):{};
  const request=join(dir,'request.json');
  writeFileSync(request,JSON.stringify({operation:job.operation,directory:job.directory,source:job.source,filename:job.filename,jobId:job.id,requireAuthorization:job.operation==='import',...commit}),{mode:0o600});save();
+ if(postgresBusinessEnabled()){
+  const source=readFileSync(job.source),hash=createHash('sha256').update(source).digest('hex');
+  if(hash!==job.businessSourceHash)throw Error('Fișierul importului s-a schimbat.');
+  const auth=job.operation==='import'?commit.authorization:JSON.parse(readFileSync(join(dir,'preview-authorization.json'),'utf8'));
+  const out=await executePostgresImport({mode:'execute',action:job.operation==='import'?'commit':'preview',action_id:job.id,directHistory:true,
+   job:{id:job.id,kind:'sales_location',actor:{id:job.userId},source:{filename:job.filename,sha256:hash,size:source.length},
+    preview:job.preview,options:{allowRegression:commit.allowRegression===true},payload:{authorization:auth,commit_authorization:auth}}});
+  if(job.operation==='preview'){
+   if(out.state!=='ready'||!out.preview)throw Error('Previzualizarea PostgreSQL nu este pregătită.');
+   job.preview=out.preview as HistoryPreview;job.state='ready';job.phase='preview';job.message='Previzualizarea este pregătită.';save();
+  }else{
+   if(out.state!=='completed'||out.receipt?.verified!==true||!out.result)throw Error('Rezultatul necesită verificarea dovezii PostgreSQL.');
+   job.result=out.result as HistoryPreview;job.state='completed';job.phase='done';job.message='Vânzările pe clienți și centralizările au fost actualizate.';save();
+  }
+ }else{
  const result=await parse(request);
  if(job.operation==='preview'){job.preview=result;job.state='ready';job.phase='preview';job.message='Previzualizarea este pregătită.';save();}
  else{
@@ -53,7 +71,10 @@ try{
   if(!incremental)buildActivitySnapshot(job.directory);
   job.state='completed';job.phase='done';job.message=result.status==='already_imported'?'Fișierul era deja importat. Centralizările sunt actualizate.':incremental?'Vânzările pe clienți și centralizările lunii au fost actualizate.':'Vânzările pe clienți au fost actualizate; centralizarea completă a fost reconstruită.';save();
  }
+ }
 }catch(error){job.state='failed';job.error=error instanceof Error?error.message:'Importul nu a putut fi finalizat.';save();process.exitCode=1;}
 
 // Staging is dispensable only after the terminal status and durable archive.
 try{cleanupStaging(root,job);}catch{/* Retention retries safe cleanup later. */}
+
+if(postgresBusinessEnabled()){await closeBusinessImportRuntime();await closeBusinessRuntime();}

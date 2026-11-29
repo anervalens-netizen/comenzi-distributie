@@ -1,9 +1,13 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {vodafoneFocusWorkbook} from './vodafone-focus-export';
 import {readFocusEvidence} from './vodafone-focus-evidence-node';
 import {readFocusSlips} from './vodafone-focus-documents-node';
 import {selectFocusSource, vodafoneFocusReport} from './vodafone-focus-node';
 import {applyVodafoneFocusOverview,readFocusSummaries} from './vodafone-focus-overview';
-import {activationPublicationVersion} from './activation-publication-node';
+import {activationPublicationVersion as localActivationPublicationVersion} from './activation-publication-node';
+import {businessReportingVersion} from './business-projection-node';
+import {verifySim as localVerifySim} from './sim-verification-node';
 import {distributionReport} from './activation-distribution-node';
 import {digiOperatorReported} from './digi-operator-source';
 import {activationFactsVersion} from './activation-semantics';
@@ -23,7 +27,7 @@ function add(totals:ActivationCounts,row:Pick<Row,'count'|'item_type'|'site'>){
   else totals.other+=row.count;
   if(!row.site)totals.unassigned+=row.count;
 }
-export function readActivations(month:string,sites:string[]|null,provider:ActivationProvider='vodafone',query?:ActivationQuery,onOverviewBase?:(report:ActivationReport)=>void,onSlipRevision?:(revision:string|null)=>void):ActivationReport{
+export function readActivationsLocal(month:string,sites:string[]|null,provider:ActivationProvider='vodafone',query?:ActivationQuery,onOverviewBase?:(report:ActivationReport)=>void,onSlipRevision?:(revision:string|null)=>void):ActivationReport{
   const result:ActivationReport={month,provider,available:false,scoped:sites!==null,importedAt:'',latestDate:null,months:[],totals:emptyActivationCounts(),sites:[],history:[]};
   const base=resolve(process.env.MOBIUP_ACTIVATIONS_DIR||process.env.MOBIUP_DATA_DIR||'./work/server-data');
   const network=provider==='digi'?resolve(base,'digi'):base;
@@ -31,7 +35,7 @@ export function readActivations(month:string,sites:string[]|null,provider:Activa
   const pointer=resolve(network,'current');
   const pointerInfo=lstatSync(pointer,{throwIfNoEntry:false});
   if(pointerInfo){if(!pointerInfo.isSymbolicLink())throw new Error('Invalid generation pointer');directory=realpathSync(pointer);if(dirname(directory)!==resolve(network,'generations'))throw new Error('Invalid generation location');}
-  if(onOverviewBase||query?.focus||query?.focusSummaries)result.publication=activationPublicationVersion(provider,directory);
+  if(onOverviewBase||query?.focus||query?.focusSummaries)result.publication=localActivationPublicationVersion(provider,directory);
   const path=resolve(directory,'activation-report.sqlite');
   if(!existsSync(path))return result;
   const report=new DatabaseSync(path,readerOptions);
@@ -163,8 +167,15 @@ export function readActivations(month:string,sites:string[]|null,provider:Activa
   }finally{source?.close();report.close();}
 }
 
-export {activationPublicationVersion};
-export {verifySim} from './sim-verification-node';
+export function readActivations(...args:Parameters<typeof readActivationsLocal>):ActivationReport|Promise<ActivationReport>{
+  return postgresBusinessEnabled()?requestBusinessReport<ActivationReport>('activations',args.slice(0,4)):readActivationsLocal(...args);
+}
+export function activationPublicationVersion(provider:ActivationProvider,directory?:string):string|Promise<string>{
+  return postgresBusinessEnabled()?businessReportingVersion():localActivationPublicationVersion(provider,directory);
+}
+export function verifySim(...args:Parameters<typeof localVerifySim>){
+  return postgresBusinessEnabled()?requestBusinessReport<ReturnType<typeof localVerifySim>>('verify-sim',args):localVerifySim(...args);
+}
 
 export {readDigiOverview,readVodafoneFocus} from './vodafone-focus-runtime-node';
 

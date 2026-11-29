@@ -18,6 +18,8 @@ const GIB = 1024 ** 3;
 const reserveBytes = 40 * GIB;
 const byteLimit = 64 * GIB;
 const batchRows = 512;
+const batchBytes = 2 * 1024 ** 2;
+const maximumRowBytes = 32 * 1024 ** 2;
 type Component = {key: BusinessDatabaseKey; version: string; path: string; bytes: number; sha256:string};
 export type BusinessProjection = Readonly<{directory: string; version: string; state: BusinessSourceState;
   components: readonly Component[]; historyGeneration: string}>;
@@ -108,6 +110,17 @@ export async function exportProjectionTable(transaction: SqlReader, schema: Stor
   const names = columns.join(',');
   const filter=schema.key==='application'&&table.name==='settings'?
     '(key IN ('+REPORT_SETTING_KEYS.map(key=>"'"+key+"'").join(',')+') OR '+REPORT_SETTING_PREFIXES.map(prefix=>"key LIKE '"+prefix+"%'").join(' OR ')+')':'';
+  // Measure logical field lengths on the server BEFORE fetching values. TOAST
+  // pointers and row-count-only limits cannot bound the driver's decoded batch.
+  // The measurement and every fetch share the caller's immutable RR snapshot.
+  const rowSize=table.columns.map(column=>column.affinity==='text'||column.affinity==='blob'
+    ?`COALESCE(pg_catalog.octet_length(${storageIdentifier(column.name)})::bigint,0)+32`
+    :'64').join('+');
+  const bound=await transaction.query(sqlQuery('read','SELECT 0 WHERE 0',
+    `SELECT COALESCE(MAX(${rowSize}),0)::text AS maximum_row_bytes FROM ${schemaTable(schema,table)}${filter?' WHERE '+filter:''}`));
+  const maximum=safeSqlInteger(bound.rows[0]?.maximum_row_bytes);
+  if(maximum<0||maximum>maximumRowBytes)throw Error('Reporting row exceeded its byte bound');
+  const perFetch=Math.max(1,Math.min(batchRows,Math.floor(batchBytes/Math.max(1,maximum))));
   const insert = target.prepare(`INSERT INTO ${storageIdentifier(table.name)}(${names}) VALUES(${columns.map(() => '?').join(',')})`);
   const hasKey = table.primaryKey.length > 0 && table.primaryKey.every(key => !table.columns.find(column => column.name === key)!.nullable);
   if(!hasKey){
@@ -124,10 +137,10 @@ export async function exportProjectionTable(transaction: SqlReader, schema: Stor
       let after='('+block+',0)';const upper=''+(block+128);
       for(;;){
         const result=await transaction.query(sqlQuery('read','SELECT 0 WHERE 0',
-          `SELECT ${names},ctid::text AS ${storageIdentifier(alias)} FROM ${schemaTable(schema,table)} WHERE ctid>$1::tid AND ctid<$2::tid${filter?' AND '+filter:''} ORDER BY ctid LIMIT ${batchRows}`),[after,'('+upper+',0)']);
+          `SELECT ${names},ctid::text AS ${storageIdentifier(alias)} FROM ${schemaTable(schema,table)} WHERE ctid>$1::tid AND ctid<$2::tid${filter?' AND '+filter:''} ORDER BY ctid LIMIT ${perFetch}`),[after,'('+upper+',0)']);
         for(const row of result.rows)insert.run(...table.columns.map(column=>projectionValue(column,row[column.name])));
         count+=result.rows.length;checkCapacity();
-        if(result.rows.length<batchRows)break;
+        if(result.rows.length<perFetch)break;
         const next=result.rows.at(-1)![alias];if(typeof next!=='string'||!/^\([0-9]+,[0-9]+\)$/.test(next)||next===after)throw Error('Invalid transient reporting cursor');
         after=next;await yieldTurn();
       }
@@ -143,7 +156,7 @@ export async function exportProjectionTable(transaction: SqlReader, schema: Stor
       const after=predicates.length?' WHERE '+predicates.join(' AND '):'';
       const order = (hasKey ? keys.map(storageIdentifier) : columns).join(',');
       // The bounded OFFSET path is only for small projection tables without an identity.
-      return `SELECT ${names} FROM ${schemaTable(schema, table)}${after} ORDER BY ${order} LIMIT ${batchRows}`
+      return `SELECT ${names} FROM ${schemaTable(schema, table)}${after} ORDER BY ${order} LIMIT ${perFetch}`
         + (!hasKey ? ' OFFSET ' + count : '');
     });
     const result = await transaction.query(statement.query, statement.values);
@@ -151,7 +164,7 @@ export async function exportProjectionTable(transaction: SqlReader, schema: Stor
     count += result.rows.length;
     if (!hasKey && count > 100_000) throw new Error('Large projection table requires an approved streaming identity');
     checkCapacity();
-    if (result.rows.length < batchRows) break;
+    if (result.rows.length < perFetch) break;
     if (hasKey) last = keys.map(key => projectionValue(table.columns.find(column => column.name === key)!, result.rows.at(-1)![key]));
     await yieldTurn();
   }

@@ -1,3 +1,7 @@
+import {sqlQuery,safeSqlInteger,sqlIdentifier} from './sql-database';
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {businessActor,businessApplication} from './business-application';
+import {requireOrderWriteActor} from './order-write-authority-async';
 import {emptyActivationCounts,type ActivationReport,type CombinedActivationPartners} from './activation-types';
 import {activationPartnerSortKeys,activationTodayWindow,type ActivationPartnerSort,type ActivationSortDirection} from './activation-partner-sort';
 import {ActivationPartnerProjectionChanged,portfolioSelection,portfolioPoint,type PortfolioFields,type CombinedPartnerRead} from './activation-portfolio';
@@ -12,6 +16,21 @@ import type {ActivationPolicy,ActivationQuery} from './activation-distribution';
 import {isVodafoneFocusView,isVodafoneOverview,vodafoneFocusQuery,vodafoneFocusTerritory} from './vodafone-focus-api';
 import {focusProjects,focusSiteScope,focusTerritories} from './vodafone-focus';
 import type {User} from './types';
+
+async function activationRequestFence(user:User){
+ const actor=await businessActor(),{runtime}=businessApplication();
+ const check=async()=>{
+   const current=await runtime.database.read(tx=>requireOrderWriteActor(tx,sqlIdentifier(runtime.schemas.application),actor,Date.now));
+   // HTTP readUser may deliberately carry nationalReadScope. The authentic
+   // manager scope stays in actor and is checked by requireOrderWriteActor.
+   if(current.id!==user.id||current.profileVersion!==Number(user.profileVersion)||current.role!==user.role||
+      current.warehouseId!==user.warehouseId||current.siteCode!==(user.siteCode||'')||current.mustChangePassword!==user.mustChangePassword){
+     fail(409,'Accesul la raport s-a modificat. Reîncarcă activările.');
+   }
+ };
+ await check();return check;
+}
+
 async function activationScope(user:User,params:URLSearchParams,rules:DistributionRules|null){
  let sites:string[]|null;let policy:ActivationPolicy='manager';
  if(user.role==='manager'){
@@ -21,7 +40,7 @@ async function activationScope(user:User,params:URLSearchParams,rules:Distributi
  }else{
    if(['agentId','managerId','siteCode'].some(k=>params.has(k)))fail(403,'Filtrul nu este disponibil pentru acest cont.');
    const code=user.siteCode?.trim();
-   const owners=code?(await db().prepare("SELECT id FROM users WHERE role='agent' AND UPPER(TRIM(site_code))=UPPER(?)").bind(code).all<{id:string}>()).results:[];
+   const owners=code?(await db().prepare(sqlQuery('read',"SELECT id FROM users WHERE role='agent' AND UPPER(TRIM(site_code))=UPPER(?)","SELECT id FROM application.users WHERE role='agent' AND translate(btrim(site_code,' '),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')=translate($1,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')")).bind(code).all<{id:string}>()).results:[];
    sites=code&&owners.length===1&&owners[0].id===user.id?[code]:[];
    if(rules){const a=assignmentFor(rules,user.id,code||'');if(!a)sites=[];policy=a?.projectId==='vodafone_nord'?'north':a?.projectId==='vodafone_sud'?'south':'nonexclusive';}
  }
@@ -34,6 +53,9 @@ async function activationScope(user:User,params:URLSearchParams,rules:Distributi
 
 export async function activationReport(user:User,params:URLSearchParams,internal?:{overviewPhase?:'totals'|'panels'|'cards';returnFocusCards?:boolean;allPartners?:boolean;analysisLimit?:number;omitFocus?:boolean;todayWindow?:{from:string;to:string};revalidateFocus?:()=>Promise<User>}):Promise<ActivationReport|CombinedActivationPartners>{
  if(!canViewActivations(user))fail(403,'Secțiunea Activări nu este disponibilă pentru acest cont.');
+ // Internal AI reads retain their explicit authorization boundary; ordinary
+ // HTTP detail/export/partners reads must fence their own authenticated actor.
+ const verifyRequest=postgresBusinessEnabled()&&internal===undefined?await activationRequestFence(user):undefined;
  for(const key of params.keys())if(!['provider','month','months','projects','managerId','agentId','siteCode','view','point','company','q','page','revision','sort','direction','focusKind','focusSite','focusTerritory'].includes(key))fail(400,'Filtru necunoscut.');
  const sort=params.get('sort')||'total',direction=params.get('direction')||'desc';
  if(!(activationPartnerSortKeys as readonly string[]).includes(sort)||!['asc','desc'].includes(direction))fail(400,'Sortare invalidă.');
@@ -81,7 +103,7 @@ export async function activationReport(user:User,params:URLSearchParams,internal
      if(provider!=='both'){
        const scope=await partnerWarehouseScope(user,sites,query);
        const selection=portfolioSelection(scope);
-       const rows=await db().prepare(selection.sql).bind(...selection.args).all<PortfolioFields>();
+       const rows=await db().prepare(selection.query).bind(...selection.args).all<PortfolioFields>();
        query.portfolio=rows.results.map(portfolioPoint);
        query.portfolioRevision=sha256(JSON.stringify(query.portfolio));
      }
@@ -112,6 +134,7 @@ export async function activationReport(user:User,params:URLSearchParams,internal
      fail(409,'Proiecția s-a modificat. Reîncarcă lista.');
    }
    if(params.has('revision') && result.revision!==params.get('revision'))fail(409,'Proiecția s-a modificat. Reîncarcă lista.');
+   await verifyRequest?.();
    return result;
  }
  // Only the HTTP overview supplies a session recheck. Internal analysis reads
@@ -122,7 +145,7 @@ export async function activationReport(user:User,params:URLSearchParams,internal
  try{
    if(digiOverview)result=await readDigiOverview(month,sites,query);
    else if(query&&(query.focus||query.focusSummaries))result=await readVodafoneFocus(month,sites,query,internal?.overviewPhase==='totals');
-   else result=readActivations(month,sites,provider,query);
+   else result=await readActivations(month,sites,provider,query);
  }catch{
    fail(503,'Activările nu sunt disponibile momentan. Încearcă din nou mai târziu.');
  }
@@ -142,10 +165,24 @@ export async function activationReport(user:User,params:URLSearchParams,internal
    if(currentQueries.some((focus,index)=>JSON.stringify(focus.historicalSites)!==JSON.stringify(focusQueries[index].historicalSites))){
      fail(409,'Configurarea gestiunilor istorice s-a modificat. Reîncarcă activările.');
    }
-   const publication=activationPublicationVersion(provider);
+   const publication=await activationPublicationVersion(provider);
    if(result.publication!==publication)throw new AppError(409,'Sursa activărilor s-a actualizat. Reîncarcă activările.',publication);
  }
  if(focusView&&query?.revision&&result.focus?.revision!==query.revision)fail(409,'Sursele Focus s-au modificat. Reîncarcă raportul.');
+ if(verifyRequest){
+   const latestRules=await readDistributionRules(),latest=await activationScope(user,params,latestRules);
+   if(JSON.stringify(latestRules)!==JSON.stringify(rules)||JSON.stringify(latest.sites)!==JSON.stringify(sites)||latest.policy!==policy){
+     fail(409,'Accesul la raport s-a modificat. Reîncarcă activările.');
+   }
+   if(query?.portfolio){
+     const selection=portfolioSelection(await partnerWarehouseScope(user,latest.sites,query));
+     const rows=await db().prepare(selection.query).bind(...selection.args).all<PortfolioFields>();
+     if(sha256(JSON.stringify(rows.results.map(portfolioPoint)))!==query.portfolioRevision){
+       fail(409,'Portofoliul s-a modificat. Reîncarcă activările.');
+     }
+   }
+   await verifyRequest();
+ }
  return result;
 }
 
@@ -153,24 +190,29 @@ export async function activationReport(user:User,params:URLSearchParams,internal
 async function partnerWarehouseScope(user:User, sites:string[]|null, query:ActivationQuery) {
   const siteCodes=new Set(sites?.map(site=>site.toUpperCase()));
   const projectSites=query.rules.assignments.filter(a=>query.projects.includes(a.projectId) && (sites===null || siteCodes.has(a.siteCode.toUpperCase()))).map(a=>a.siteCode.toUpperCase());
-  const warehouses=async (sql:string,args:string[])=>{
+  const warehouses=async (sql:ReturnType<typeof sqlQuery>,args:string[])=>{
     const {results}=await db().prepare(sql).bind(...args).all<{id:string}>();
     return results.map(row=>row.id);
   };
-  const selected=await warehouses(`SELECT DISTINCT warehouse_id id FROM users WHERE role='agent' AND active=1
-    AND warehouse_id IS NOT NULL AND UPPER(TRIM(site_code)) IN (SELECT value FROM json_each(?)) ORDER BY warehouse_id`,[JSON.stringify(projectSites)]);
-  const owned=isGlobalManager(user)?null:user.role==='agent'?[user.warehouseId||'']:await warehouses(`SELECT DISTINCT a.warehouse_id id
-    FROM users a JOIN manager_agents ma ON ma.agent_id=a.id WHERE ma.manager_id=? AND a.active=1 AND a.warehouse_id IS NOT NULL ORDER BY a.warehouse_id`,[user.id]);
+  const selected=await warehouses(sqlQuery('read',`SELECT DISTINCT warehouse_id id FROM users WHERE role='agent' AND active=1
+    AND warehouse_id IS NOT NULL AND UPPER(TRIM(site_code)) IN (SELECT value FROM json_each(?)) ORDER BY warehouse_id`,
+    `SELECT DISTINCT warehouse_id AS id FROM application.users WHERE role='agent' AND active=1
+    AND warehouse_id IS NOT NULL AND translate(btrim(site_code,' '),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+    IN (SELECT value FROM json_array_elements_text($1::json) AS members(value)) ORDER BY warehouse_id COLLATE "C"`),[JSON.stringify(projectSites)]);
+  const owned=isGlobalManager(user)?null:user.role==='agent'?[user.warehouseId||'']:await warehouses(sqlQuery('read',`SELECT DISTINCT a.warehouse_id id
+    FROM users a JOIN manager_agents ma ON ma.agent_id=a.id WHERE ma.manager_id=? AND a.active=1 AND a.warehouse_id IS NOT NULL ORDER BY a.warehouse_id`,
+    `SELECT DISTINCT a.warehouse_id AS id FROM application.users a JOIN application.manager_agents ma ON ma.agent_id=a.id
+    WHERE ma.manager_id=$1 AND a.active=1 AND a.warehouse_id IS NOT NULL ORDER BY a.warehouse_id COLLATE "C"`),[user.id]);
   return {selected,owned};
 }
 
 async function partnerReadInput(user:User,params:URLSearchParams,month:string,sites:string[]|null,query:ActivationQuery,sort:ActivationPartnerSort,direction:ActivationSortDirection):Promise<CombinedPartnerRead>{
   const scope=await partnerWarehouseScope(user,sites,query);
-  const revision=await db().prepare('SELECT revision FROM crm_directory_revision WHERE id=1').first<{revision:number}>();
+  const revision=await db().prepare(sqlQuery('read','SELECT revision FROM crm_directory_revision WHERE id=1','SELECT revision FROM application.crm_directory_revision WHERE id=1')).first<{revision:number}>();
   if(!revision)fail(503,'Indexul portofoliului nu este disponibil.');
   const managerIds=(process.env.MOBIUP_ACTIVATIONS_VODAFONE_ONLY_MANAGER_IDS||'').split(',').map(id=>id.trim()).filter(Boolean);
   const showDigi=user.role==='manager'?!managerIds.includes(user.id):!managerIds.length||
-    !await db().prepare('SELECT 1 ok FROM manager_agents WHERE agent_id=? AND manager_id IN (SELECT value FROM json_each(?)) LIMIT 1').bind(user.id,JSON.stringify(managerIds)).first();
+    !await db().prepare(sqlQuery('read','SELECT 1 ok FROM manager_agents WHERE agent_id=? AND manager_id IN (SELECT value FROM json_each(?)) LIMIT 1','SELECT 1 AS ok FROM application.manager_agents WHERE agent_id=$1 AND manager_id IN (SELECT value FROM json_array_elements_text($2::json) AS members(value)) LIMIT 1')).bind(user.id,JSON.stringify(managerIds)).first();
   return {userId:user.id,profileVersion:user.profileVersion,role:user.role,managerScope:user.managerScope,month,sites,
-    query:{...query,revision:undefined,page:undefined},sort,direction,scope,showDigi,selectionParams:[params.get('months'),params.get('projects'),params.get('q')],crmRevision:revision.revision};
+    query:{...query,revision:undefined,page:undefined},sort,direction,scope,showDigi,selectionParams:[params.get('months'),params.get('projects'),params.get('q')],crmRevision:safeSqlInteger(revision.revision)};
 }

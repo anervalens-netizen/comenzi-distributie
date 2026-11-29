@@ -5,6 +5,9 @@ import {parseDistributionRules,rulesSetting} from './distribution-rules';
 import {parseVodafoneBonusEvidence,vodafoneBonusEvidenceSetting} from './vodafone-bonus-evidence';
 import {warmVodafoneBonusLedger} from './vodafone-bonus-node';
 import {readVodafoneTopLocationsFile} from './vodafone-top-locations-file';
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {getBusinessProjection,businessReportingVersion} from './business-projection-node';
+import {requestBusinessReport} from './business-report-runtime';
 
 const calendar=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Bucharest',year:'numeric',month:'2-digit',day:'2-digit'});
 
@@ -20,6 +23,12 @@ async function configuration(path:string) {
 }
 
 export async function warmConfiguredVodafoneLedger() {
+  if(postgresBusinessEnabled()){
+    const projection=await getBusinessProjection(),config=await configuration(join(projection.directory,'mobiup.sqlite'));
+    const status=await requestBusinessReport<ReturnType<typeof warmVodafoneBonusLedger>>('warm-vodafone-bonus',[{...config,scope:null,month:null}]);
+    if(projection.version!==await businessReportingVersion()||JSON.stringify(config)!==JSON.stringify(await configuration(join(projection.directory,'mobiup.sqlite'))))throw new Error('Vodafone configuration changed during warmup');
+    return status;
+  }
   const directory=process.env.MOBIUP_DATA_DIR,activationDirectory=process.env.MOBIUP_ACTIVATIONS_DIR;
   if (!directory || !isAbsolute(directory) || !activationDirectory || !isAbsolute(activationDirectory)) {
     throw new Error('Configure absolute application and activation data directories');

@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {buildRevenueReconciliation} from './revenue-reconciliation-snapshot';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
@@ -217,6 +219,7 @@ const activityUnavailable=()=>({state:'unavailable' as const,message:'Istoricul 
  * Capture the pathname generation before opening, pin derived7, and discard every
  * partial result if either source changes at any cooperative boundary. */
 export async function readActivitySnapshotAsync(partners:{id:string;cui:string}[],directory=process.env.MOBIUP_DATA_DIR||'./work/server-data',today=bucharestToday(),options?:{period:string;scope?:'company'|'point'}):Promise<ActivitySnapshot>{
+  if(postgresBusinessEnabled())return requestBusinessReport<ActivitySnapshot>('partner-activity',[partners,today,options]);
   const base=resolve(directory,'client-history'),history=resolve(base,'client-sales-history.sqlite'),snapshot=resolve(base,'partner-activity.sqlite');
   if(!existsSync(history)||!existsSync(snapshot))return {state:'unavailable',message:'Centralizarea activității nu este încă pregătită.'};
   const generation=fileGeneration(directory);

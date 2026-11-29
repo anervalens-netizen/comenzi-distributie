@@ -13,9 +13,12 @@ import client_history_upload as history
 mutation_possible=False
 
 
-def run(request):
+def run(request,stage_only=False):
  global mutation_possible
  mutation_possible=False
+ if stage_only:
+  from business_import_stage import validate_private_stage
+  validate_private_stage()
  job=request['job'];kind=job['kind'];action=request['action'];action_id=request['action_id']
  if kind!='sales_location':return {'state':'failed','error':{'code':'unsupported_kind','message':'Tipul de import nu este încă disponibil.'}}
  if str(uuid.UUID(job['id']))!=job['id'] or str(uuid.UUID(action_id))!=action_id:raise ValueError('Invalid operation ID')
@@ -40,6 +43,8 @@ def run(request):
  with contextlib.redirect_stdout(sys.stderr):
   rows,summary,month_end=history.parse_upload(path)
   source=job['source']
+  if request.get('directHistory') is True and stage_only:
+   source={**source,'date_start':summary['from'],'date_end':summary['through']}
   if summary['firstDate']<source['date_start'] or summary['lastDate']>source['date_end'] or (not summary['inferredPeriod'] and (summary['from'],summary['through'])!=(source['date_start'],source['date_end'])):
    raise ValueError('Perioada declarată nu corespunde datelor din fișier.')
   lock_path=root/'client-history'/'.upload.lock'
@@ -53,9 +58,9 @@ def run(request):
     auth=(job.get('payload') or {}).get('commit_authorization')
     if not isinstance(auth,dict):raise ValueError('Missing commit authorization')
     req={'source':str(path),'filename':source['filename'],'revision':preview.get('revision'),'fileHash':preview.get('fileHash'),
-         'allowRegression':options.get('allowRegression') is True,'actionId':action_id,'requireAuthorization':True,'directory':str(root),'authorization':auth,
+         'allowRegression':options.get('allowRegression') is True,'actionId':action_id,'requireAuthorization':not stage_only,'directory':str(root),'authorization':auth,
          'actor':job.get('actor'),'declaredPeriod':{'start':source['date_start'],'end':source['date_end']}}
-    history.authorized_finish(req,lambda:None)
+    if not stage_only:history.authorized_finish(req,lambda:None)
     mutation_possible=True
     result=history.apply(c,rows,summary,month_end,req,root/'client-history')
     receipt=json.loads(c.execute('SELECT value FROM history_meta WHERE key=?',('import_action_receipt:'+action_id,)).fetchone()[0])

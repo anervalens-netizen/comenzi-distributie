@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {countyLabel} from './portfolio-facets';
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync} from 'node:fs';
@@ -139,6 +141,7 @@ async function copyReport(report:Report,selection?:ReadonlySet<string>):Promise<
   return {...report,rows,comparisonMetrics,window:{...report.window},comparisons:report.comparisons.map(w=>({...w})),source:{...report.source,coverage:report.source.coverage.map(c=>({...c}))}};
 }
 export async function readClientSalesAsync(partners:PartnerSummary[],month:string,directory=process.env.MOBIUP_DATA_DIR||'./work/server-data',today=bucharestToday(),selection?:ReadonlySet<string>):Promise<Report>{
+  if(postgresBusinessEnabled())return requestBusinessReport<Report>('client-sales',[partners,month,today,selection]);
   directory=resolve(directory);
   const generation=fileGeneration(directory),hash=createHash('sha256');
   // Include every displayed identity field, so live CUI edits/merges/splits cannot reuse

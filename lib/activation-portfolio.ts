@@ -3,6 +3,8 @@ import {isVodafoneGenericPartner} from './vodafone-bonus-rules';
 import type {ActivationPartner} from './activation-types';
 import type {ActivationPortfolioPoint,ActivationQuery} from './activation-distribution';
 import type {ActivationPartnerSort,ActivationSortDirection} from './activation-partner-sort';
+import {sqlQuery} from './sql-database';
+import {applicationJsonValue} from './application-sql';
 
 export class ActivationPartnerProjectionChanged extends Error {}
 
@@ -21,6 +23,16 @@ export function portfolioSelection(scope: ActivationPortfolioScope) {
     json_extract(c.data,'$.crm.franchiseCode') crmCode FROM customers c WHERE c.active=1 AND c.id IN (${ids})`;
   return {
     sql: select + (scope.owned === null ? '' : ` AND c.id IN (${ids})`) + ' ORDER BY c.id',
+    query: sqlQuery('read',select + (scope.owned === null ? '' : ` AND c.id IN (${ids})`) + ' ORDER BY c.id',
+      `SELECT c.id,${applicationJsonValue('c.data',['name'],'postgresql')} AS name,${applicationJsonValue('c.data',['cui'],'postgresql')} AS cui,
+       ${applicationJsonValue('c.data',['historyFranchises'],'postgresql')} AS franchises,
+       ${applicationJsonValue('c.data',['historyCatalog','franchiseCode'],'postgresql')} AS "historyCode",
+       ${applicationJsonValue('c.data',['crm','franchiseCode'],'postgresql')} AS "crmCode"
+       FROM application.customers c WHERE c.active=1 AND c.id IN
+       (SELECT customer_id FROM application.activation_portfolio_memberships WHERE warehouse_id IN
+        (SELECT value FROM json_array_elements_text($1::json) AS members(value)))`
+       +(scope.owned===null?'':` AND c.id IN (SELECT customer_id FROM application.activation_portfolio_memberships WHERE warehouse_id IN
+        (SELECT value FROM json_array_elements_text($2::json) AS members(value)))`)+' ORDER BY c.id COLLATE "C"'),
     args: scope.owned === null ? [JSON.stringify(scope.selected)] : [JSON.stringify(scope.selected), JSON.stringify(scope.owned)],
   };
 }

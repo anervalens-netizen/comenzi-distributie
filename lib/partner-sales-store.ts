@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -94,6 +96,7 @@ function readDetail(c:DatabaseSync,partnerId:string,cui:string,params:URLSearchP
  * Hashing is shared/single-flight with monthly reporting; only bounded, preparsed
  * selected-company/point identity rows are loaded after it completes. */
 export async function readPartnerSalesAsync(partnerId:string,cui:string,params:URLSearchParams,directory=process.env.MOBIUP_DATA_DIR||'./work/server-data'):Promise<PartnerSalesResult>{
+  if(postgresBusinessEnabled())return requestBusinessReport<PartnerSalesResult>('partner-sales',[partnerId,cui,params.toString()]);
   directory=resolve(directory);
   const history=resolve(directory,'client-history','client-sales-history.sqlite'),snapshot=resolve(directory,'client-history','partner-activity.sqlite');
   if(!existsSync(history)||!existsSync(snapshot))return unavailable();

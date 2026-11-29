@@ -16,8 +16,10 @@ let connection: DatabaseSync | undefined;
 function database() {
   if (connection) return connection;
   mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
-  connection = new DatabaseSync(salesDatabasePath);
+  if(process.env.MOBIUP_DATABASE_ENGINE==='postgresql')throw new Error('Authoritative sales storage is PostgreSQL');
+  connection = new DatabaseSync(salesDatabasePath,{readOnly:process.env.MOBIUP_REPORT_PROJECTION==='1'});
   connection.function('sales_location_key', { deterministic: true }, value => salesLocationKey(String(value || '')));
+  if(process.env.MOBIUP_REPORT_PROJECTION==='1'){connection.exec('PRAGMA query_only=ON');return connection;}
   connection.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
   connection.exec(`
     CREATE TABLE IF NOT EXISTS sales_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

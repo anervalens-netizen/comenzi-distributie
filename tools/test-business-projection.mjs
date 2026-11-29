@@ -16,6 +16,7 @@ try {
     "export * from './lib/business-history.ts';",
     "export * from './lib/postgres-business-projection-schema.ts';",
     "export * from './lib/business-sql.ts';",
+    "export * from './tools/sqlite-migration/rebind-business-history.ts';",
   ].join('\n'),resolveDir:process.cwd(),loader:'ts'},outfile:output,bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent'});
   const api=await import(pathToFileURL(output));
   const integer={name:'number',affinity:'integer',nullable:false};
@@ -42,11 +43,12 @@ try {
     let calls=0;
     const transaction={dialect:'postgresql',async query(query,values=[]){
       assert.equal(query.kind,'read');assert.equal(query.postgresql.includes('OFFSET'),false);calls++;
+      if(query.postgresql.includes('maximum_row_bytes'))return {rows:[{maximum_row_bytes:'256'}],changes:0};
       const select=source.prepare(query.sqlite);select.setReadBigInts(true);
       return {changes:0,rows:select.all(...values).map(row=>Object.fromEntries(Object.entries(row).map(([key,value])=>[key,typeof value==='bigint'?String(value):value])))};
     }};
     assert.equal(await api.exportProjectionTable(transaction,{key:'history'},table,target),1101);
-    assert.equal(calls,3);
+    assert.equal(calls,4);
     for(const db of [source,target]){const select=db.prepare(db===source?'SELECT * FROM history.facts ORDER BY id':'SELECT * FROM facts ORDER BY id');select.setReadBigInts(true);db.rows=select.all();}
     assert.deepEqual(target.rows,source.rows);checks++;
   }finally{source.close();target.close();}
@@ -61,6 +63,7 @@ try {
     const tuple=value=>value.slice(1,-1).split(',').map(Number);
     const tx={dialect:'postgresql',async query(q,args=[]){
       assert(!q.postgresql.includes('OFFSET'));
+      if(q.postgresql.includes('maximum_row_bytes'))return {rows:[{maximum_row_bytes:'128'}],changes:0};
       if(q.postgresql.includes('WHERE FALSE'))return {rows:[],changes:0};
       if(q.postgresql.includes('pg_relation_size'))return {rows:[{pages:'120'}],changes:0};
       const a=tuple(args[0]),b=tuple(args[1]);
@@ -72,6 +75,25 @@ try {
     assert.equal(heap.prepare('SELECT COUNT(*) n FROM facts WHERE amount IS NULL').get().n,600);
     const q=heap.prepare('SELECT amount FROM facts WHERE amount IS NOT NULL LIMIT 1');q.setReadBigInts(true);assert.equal(q.get().amount,9223372036854775807n);checks++;
   }finally{heap.close();}
+
+  // A large but valid row reduces fetch size before the driver reads the body;
+  // an oversized row fails before any body is fetched or target row is inserted.
+  const bounded=new DatabaseSync(':memory:');
+  try{
+    bounded.exec('CREATE TABLE facts(id INTEGER PRIMARY KEY,body TEXT NOT NULL)');
+    const body='x'.repeat(3*1024**2),table={name:'facts',primaryKey:['id'],columns:[
+      {name:'id',affinity:'integer',nullable:false},{name:'body',affinity:'text',nullable:false}]};
+    let maximum=body.length+96,reads=0;
+    const tx={dialect:'postgresql',async query(q,values=[]){
+      if(q.postgresql.includes('maximum_row_bytes'))return {rows:[{maximum_row_bytes:String(maximum)}],changes:0};
+      assert.match(q.postgresql,/LIMIT 1$/);reads++;
+      return {rows:values.length?[]:[{id:'1',body}],changes:0};
+    }};
+    assert.equal(await api.exportProjectionTable(tx,{key:'history'},table,bounded),1);assert.equal(reads,2);
+    maximum=33*1024**2;reads=0;
+    await assert.rejects(api.exportProjectionTable(tx,{key:'history'},table,bounded),/byte bound/);
+    assert.equal(reads,0);assert.equal(bounded.prepare('SELECT COUNT(*) n FROM facts').get().n,1);checks++;
+  }finally{bounded.close();}
 
   const keys=['application','sales','usage','history','vodafone_ledger','vodafone_report','digi_ledger','digi_report','partner_activity','vodafone_focus'];
   const manifest={version:'comenzi-business-storage-v1',schemas:keys.map(key=>({key,tables:[{name:'fixture',columns:[{name:'id',affinity:'integer',nullable:false}],primaryKey:['id']}],objects:[{type:'table',name:'fixture',table:'fixture',sql:'CREATE TABLE fixture(id INTEGER PRIMARY KEY)'}]}))};
@@ -88,6 +110,13 @@ try {
   historyRow.data_generation='00000000-0000-4000-8000-000000000002';
   assert.notEqual(await api.readHistoryGeneration(historyTx,{application:'application',history:'history'}),first);
   historyRow.state='loading';await assert.rejects(api.readHistoryGeneration(historyTx,{application:'application',history:'history'}));checks++;
+
+  const sourceMarker='1:2:'+'b'.repeat(32)+':4:5';
+  const original='{"rows":9007199254740993,"nested":{"x":1,"x":2}, "sourceGeneration":"old|physical", "sourceLogicalRevision":'+JSON.stringify(sourceMarker)+'}';
+  const adopted=api.rebindHistorySnapshot(original,sourceMarker,'logical-new');
+  assert.equal(adopted,'{"rows":9007199254740993,"nested":{"x":1,"x":2}, "sourceGeneration":"logical-new", "sourceLogicalRevision":"logical-new"}');
+  assert.throws(()=>api.rebindHistorySnapshot(original,'wrong','new'),/not fresh/);
+  assert.throws(()=>api.rebindHistorySnapshot(original.replace('"rows":','"rows":0,"rows":'),sourceMarker,'new'),/Ambiguous/);checks++;
 
   const ddl=api.postgresBusinessProjectionSchema({ownerRole:'fixture_owner',readerRole:'fixture_reader',writerRole:'fixture_writer',importerRole:'fixture_importer',manifest});
   assert(ddl.createStatements.some(sql=>sql.includes('SECURITY DEFINER SET search_path=pg_catalog')));

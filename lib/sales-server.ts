@@ -1,7 +1,11 @@
+import {sqlQuery} from './sql-database';
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {businessReportSourceVersion} from './business-report-source';
+import {importPostgresSales} from './business-sales';
 import {historicalSalesGeneration} from './historical-sales';
 import {withSalesVat} from './sales-vat';
 import {readDistributionRules} from './distribution-config';
-import {withImportAuthorization,withCapturedImportAuthorization,type ImportAuthorization} from './import-write-authorization';
+import {importAuthorization,withImportAuthorization,withCapturedImportAuthorization,type ImportAuthorization} from './import-write-authorization';
 import {projectIds,productGroup} from './distribution-rules';
 import {distributionSales,combineSalesViews} from './distribution-sales';
 import { AppError, catalog, db, fail, isGlobalManager, readLimited, requireManager, response } from './server';
@@ -9,7 +13,8 @@ import type { User } from './types';
 import { readCatalog } from './catalog';
 import { salesHash, SALES_FILE_LIMIT } from './sales-file';
 import { parseSalesFileRuntime } from './sales-parser-runtime';
-import { currentSalesImport, importSalesRows, latestSalesImport, latestSalesMonth, salesCoverageChange, salesRevision } from './sales-store';
+import {importSalesRows} from './sales-store';
+import {currentSalesImport,latestSalesImport,latestSalesMonth,salesCoverageChange,salesRevision} from './business-sales';
 import { getSalesViewRuntime } from './sales-view-runtime';
 import { managerFilter } from './manager-scope';
 import type { SalesView } from './sales-types';
@@ -22,11 +27,11 @@ const salesActorsQuery = "SELECT id,name,role,site_code,warehouse_name FROM user
 const salesAliasesKey = 'sales-agent-aliases-v1';
 
 async function mappingSnapshot() {
-  const result = await db().prepare(salesActorsQuery).all<{ id: string; name: string; role: string; site_code: string | null; warehouse_name: string | null }>();
+  const result = await db().prepare(sqlQuery('read',salesActorsQuery,"SELECT id,name,role,site_code,warehouse_name FROM application.users WHERE active=1 AND (role='agent' OR (role='manager' AND btrim(site_code,' ')<>'')) ORDER BY name COLLATE \"C\",id COLLATE \"C\"")).all<{ id: string; name: string; role: string; site_code: string | null; warehouse_name: string | null }>();
   const actors: SalesActor[] = result.results.map(row => ({ id: String(row.id), name: String(row.name), siteCode: row.site_code?.trim() || '', warehouseName: row.role === 'agent' ? row.warehouse_name?.trim() || '' : '' }));
   // Owner-maintained aliases preserve explicit historical identity across renames.
   // Raw imports remain unchanged; aliases never resurrect inactive accounts.
-  const aliasRow = await db().prepare("SELECT value FROM settings WHERE key=?").bind(salesAliasesKey).first<{value:string}>();
+  const aliasRow = await db().prepare(sqlQuery('read',"SELECT value FROM settings WHERE key=?","SELECT value FROM application.settings WHERE key=$1")).bind(salesAliasesKey).first<{value:string}>();
   if (aliasRow) {
     let aliases: unknown;
     try { aliases = JSON.parse(aliasRow.value); } catch { fail(503, 'Asocierile istorice de vânzări sunt invalide.'); }
@@ -99,7 +104,7 @@ function decoratedView(view: SalesView, snapshot: Awaited<ReturnType<typeof mapp
 }
 
 async function regionManagerIds(managerId: string) {
-  const rows = await db().prepare("SELECT m.id,a.id AS agent_id FROM users m LEFT JOIN manager_agents ma ON ma.manager_id=m.id LEFT JOIN users a ON a.id=ma.agent_id AND a.role='agent' WHERE m.role='manager' AND m.manager_scope='assigned' AND m.active=1").all<{ id: string; agent_id: string | null }>();
+  const rows = await db().prepare(sqlQuery('read',"SELECT m.id,a.id AS agent_id FROM users m LEFT JOIN manager_agents ma ON ma.manager_id=m.id LEFT JOIN users a ON a.id=ma.agent_id AND a.role='agent' WHERE m.role='manager' AND m.manager_scope='assigned' AND m.active=1","SELECT m.id,a.id AS agent_id FROM application.users m LEFT JOIN application.manager_agents ma ON ma.manager_id=m.id LEFT JOIN application.users a ON a.id=ma.agent_id AND a.role='agent' WHERE m.role='manager' AND m.manager_scope='assigned' AND m.active=1")).all<{ id: string; agent_id: string | null }>();
   const assignments = new Map<string, Set<string>>();
   for (const row of rows.results) {
     const ids = assignments.get(row.id) || new Set<string>();
@@ -164,7 +169,7 @@ async function salesCatalog() {
 }
 
 async function duplicateImportMessage(kind:'Vânzările'|'Stocurile',userId:string) {
-  const row=await db().prepare('SELECT name FROM users WHERE id=?').bind(userId).first<{name:string}>();
+  const row=await db().prepare(sqlQuery('read','SELECT name FROM users WHERE id=?','SELECT name FROM application.users WHERE id=$1')).bind(userId).first<{name:string}>();
   return `${kind} din acest fișier au fost deja importate de ${row?.name||'un alt manager'}. Nu este nevoie să le imporți din nou.`;
 }
 
@@ -177,7 +182,7 @@ async function scopedSalesSelection(query: URLSearchParams, user: User, snapshot
     if (!own || (!own.warehouseName && !own.siteCode)) fail(409, 'Contul tău nu are o gestiune sau un SiteCode configurat.');
     actorIds = [user.id];
   } else if (!isGlobalManager(user)) {
-    const assigned = await db().prepare("SELECT a.id FROM manager_agents ma JOIN users a ON a.id=ma.agent_id WHERE ma.manager_id=? AND a.role='agent' AND a.active=1 ORDER BY a.id").bind(user.id).all<{ id: string }>();
+    const assigned = await db().prepare(sqlQuery('read',"SELECT a.id FROM manager_agents ma JOIN users a ON a.id=ma.agent_id WHERE ma.manager_id=? AND a.role='agent' AND a.active=1 ORDER BY a.id","SELECT a.id FROM application.manager_agents ma JOIN application.users a ON a.id=ma.agent_id WHERE ma.manager_id=$1 AND a.role='agent' AND a.active=1 ORDER BY a.id")).bind(user.id).all<{ id: string }>();
     actorIds = [...assigned.results.map(actor => actor.id), user.id];
   }
   const selected = await managerFilter(user, query);
@@ -223,7 +228,7 @@ export async function salesView(req: Request, user: User, check?:()=>Promise<voi
     months.forEach(validateMonth);
     const rules=await readDistributionRules();
     if(!rules)fail(503,'Configurația proiectelor trebuie pregătită.');
-    const historyGeneration=historicalSalesGeneration(), generation=salesRevision();
+    const historyGeneration=postgresBusinessEnabled()?await businessReportSourceVersion():historicalSalesGeneration(), generation=await salesRevision();
     const snapshot=await mappingSnapshot();
     const selection=new URLSearchParams(query);
     if(!months.length)selection.set('projects','');
@@ -256,7 +261,7 @@ export async function salesView(req: Request, user: User, check?:()=>Promise<voi
     }
     checkActive();
     const current=await mappingSnapshot();
-    if(historyGeneration!==historicalSalesGeneration()||generation!==salesRevision()||snapshot.hash!==current.hash||
+    if(historyGeneration!==(postgresBusinessEnabled()?await businessReportSourceVersion():historicalSalesGeneration())||generation!==await salesRevision()||snapshot.hash!==current.hash||
         JSON.stringify(scope)!==JSON.stringify(await scopedSalesSelection(selection,user,current))||
         JSON.stringify(rules)!==JSON.stringify(await readDistributionRules()))fail(409,'Datele s-au modificat. Reîncarcă selecția.');
     const combined=combineSalesViews(views,fallback);
@@ -272,8 +277,8 @@ export async function salesView(req: Request, user: User, check?:()=>Promise<voi
   return response(decoratedView(await getSalesViewRuntime(month, await scopedSalesSelection(query, user, snapshot), fromMonth, toMonth, await salesCatalog()), snapshot));
 }
 
-export function salesImportStatus() {
-  const latest=latestSalesImport();
+export async function salesImportStatus() {
+  const latest=await latestSalesImport();
   return latest?{month:String(latest.month),filename:String(latest.filename),importedAt:String(latest.importedAt),rows:Number(latest.rows||0)}:null;
 }
 
@@ -288,17 +293,18 @@ export async function salesUpload(req: Request, user: User, apply: boolean, inte
   const requestedMonth = req.headers.get('X-Sales-Month');
   if (requestedMonth && requestedMonth !== month) fail(400, 'Luna selectată nu corespunde datelor din fișier.');
   const fileHash = salesHash(bytes);
-  const existing=currentSalesImport(month);
+  const existing=await currentSalesImport(month);
   if(existing?.file_hash===fileHash&&existing.imported_by!==user.id)fail(409,await duplicateImportMessage('Vânzările',String(existing.imported_by)));
   let snapshot = await mappingSnapshot();
   const mappings = mappingsFor(rows, snapshot);
-  const historical = !!latestSalesMonth() && month < String(latestSalesMonth());
+  const latestMonth=await latestSalesMonth();
+  const historical = !!latestMonth && month < latestMonth;
   const firstDate = rows.reduce((earliest, row) => row.date < earliest ? row.date : earliest, rows[0].date);
   const lastDate = rows.reduce((latest, row) => row.date > latest ? row.date : latest, rows[0].date);
   if(internal&&(firstDate<internal.action.period.start||lastDate>internal.action.period.end))fail(400,'Perioada declarată nu cuprinde datele din fișier.');
-  const coverageChange = salesCoverageChange(month, rows);
+  const coverageChange = await salesCoverageChange(month, rows);
   const { requiresRegressionAcknowledgement } = coverageChange;
-  const currentRevision = salesRevision();
+  const currentRevision = await salesRevision();
   if (!apply) {
     const agents = new Map(mappings.map(mapping => [salesPairKey({ siteCode: mapping.siteCode, location: mapping.location || '' }), mapping.name || '']));
     const totals = new Map<string, {siteCode: string; location: string; agent: string; rows: number; quantity: number; valueCents: number}>();
@@ -335,7 +341,8 @@ export async function salesUpload(req: Request, user: User, apply: boolean, inte
       internal?.onMutationStart?.();
       return importSalesRows({ rows, month, fileHash, filename, importedBy: user.id, sourceBytes: bytes, expectedRevision, expectedMappingHash: snapshot.hash, currentMappingHash: finalSnapshot.hash, historicalAcknowledged: req.headers.get('X-Sales-Allow-Historical') === '1', regressionAcknowledged: req.headers.get('X-Sales-Allow-Regression') === '1', authorizeCommit:check,action:internal?.action });
     };
-    const result=internal?withCapturedImportAuthorization(internal.authorization,write):withImportAuthorization(req,user,write);
+    const result=postgresBusinessEnabled()?await importPostgresSales({rows,month,fileHash,filename,importedBy:user.id,sourceBytes:bytes,expectedRevision,expectedMappingHash:snapshot.hash,currentMappingHash:finalSnapshot.hash,historicalAcknowledged:req.headers.get('X-Sales-Allow-Historical')==='1',regressionAcknowledged:req.headers.get('X-Sales-Allow-Regression')==='1',action:internal?.action,authorization:internal?.authorization??importAuthorization(req,user),expectedMappingSource:finalSnapshot.sourceStamp,onMutationStart:internal?.onMutationStart})
+      :internal?withCapturedImportAuthorization(internal.authorization,write):withImportAuthorization(req,user,write);
     if('idempotent' in result&&result.idempotent&&'importedBy' in result&&typeof result.importedBy==='string'&&result.importedBy!==user.id)fail(409,await duplicateImportMessage('Vânzările',result.importedBy));
     return response(result);
   } catch (error) {

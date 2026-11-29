@@ -1,3 +1,6 @@
+import {sqlQuery,safeSqlInteger} from './sql-database';
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {businessReportingVersion} from './business-projection-node';
 import {statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {db,fail} from './server';
@@ -8,7 +11,8 @@ import {salesYield} from './client-sales-cooperative';
 import type {PartnerSummary} from './partner-map-types';
 import type {User} from './types';
 export async function clientPortfolioVersion(){
-  if(!(db() as D1Database&{portfolioReadVersion?:unknown}).portfolioReadVersion)return null;
+  if(!db().portfolioReadVersion)return null;
+  if(postgresBusinessEnabled())return await businessReportingVersion()+'|'+await portfolioVersion();
   const path=resolve(process.env.MOBIUP_DATA_DIR||'./work/server-data','mobiup.sqlite');
   let file='';try{const s=statSync(path);file=JSON.stringify([path,s.dev,s.ino]);}catch{/* Non-filesystem test/runtime adapter. */}
   return file+await portfolioVersion();
@@ -30,11 +34,11 @@ export async function clientSalesPortfolio(user:User,warehouseIds?:string[]){
   const q=selectedSql(user,new URLSearchParams(),warehouseIds),partners:PartnerSummary[]=[];
   let cursor='';
   for(;;){
-    const rows=(await db().prepare(`SELECT m.id FROM ${q.from} WHERE ${q.where} AND m.id>? ORDER BY m.id LIMIT 512`).bind(...q.args,cursor).all<{id:string}>()).results;
+    const rows=(await db().prepare(sqlQuery('read',`SELECT m.id FROM ${q.from} WHERE ${q.where} AND m.id>? ORDER BY m.id LIMIT 512`,`SELECT m.id FROM ${q.postgresql.from} WHERE ${q.postgresql.where} AND m.id>$${q.args.length+1} ORDER BY m.id LIMIT 512`)).bind(...q.args,cursor).all<{id:string}>()).results;
     const missing=rows.filter(r=>!cards.has(r.id)).map(r=>r.id);
     const fresh=new Map<string,PartnerSummary>();
     if(missing.length){
-      const values=(await db().prepare('SELECT id,summary FROM portfolio_read_rows WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(missing)).all<{id:string;summary:string}>()).results;
+      const values=(await db().prepare(sqlQuery('read','SELECT id,summary FROM portfolio_read_rows WHERE id IN (SELECT value FROM json_each(?))','SELECT id,summary FROM application.portfolio_read_rows WHERE id IN (SELECT value FROM json_array_elements_text($1::json) AS members(value))')).bind(JSON.stringify(missing)).all<{id:string;summary:string}>()).results;
       for(const row of values){
         const p=JSON.parse(row.summary) as PartnerSummary;fresh.set(row.id,p);
         const bytes=row.summary.length*2+256;

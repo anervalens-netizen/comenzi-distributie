@@ -1,5 +1,5 @@
 import {parentPort, workerData} from 'node:worker_threads';
-import {readActivations} from './activation-store-node';
+import {readActivationsLocal as readActivations} from './activation-store-node';
 import type {ActivationQuery} from './activation-distribution';
 
 const {month, sites, query, provider = 'vodafone', captureSlipRevision} = workerData as {
