@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {build} from 'esbuild';
+import {pathToFileURL} from 'node:url';
+
+const directory=mkdtempSync(resolve('work/business-projection-test-'));
+let checks=0;
+try {
+  const output=join(directory,'contract.mjs');
+  await build({stdin:{contents:[
+    "export * from './lib/business-projection-node.ts';",
+    "export * from './lib/business-projection-contract.ts';",
+    "export * from './lib/business-source-state.ts';",
+    "export * from './lib/business-history.ts';",
+    "export * from './lib/postgres-business-projection-schema.ts';",
+    "export * from './lib/business-sql.ts';",
+  ].join('\n'),resolveDir:process.cwd(),loader:'ts'},outfile:output,bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent'});
+  const api=await import(pathToFileURL(output));
+  const integer={name:'number',affinity:'integer',nullable:false};
+  assert.equal(api.projectionValue(integer,'9223372036854775807'),9223372036854775807n);
+  assert.equal(api.projectionValue(integer,'-9223372036854775808'),-9223372036854775808n);
+  for(const value of ['9223372036854775808','01',1.2,Number.MAX_SAFE_INTEGER+1,{},null])assert.throws(()=>api.projectionValue(integer,value));
+  assert.equal(api.projectionValue({name:'code',affinity:'text',nullable:false},'000123'),'000123');
+  assert.equal(api.projectionValue({...integer,nullable:true},null),null);
+  assert.deepEqual(api.projectionValue({name:'bytes',affinity:'blob',nullable:false},new Uint8Array([0,255])),new Uint8Array([0,255]));
+  checks++;
+  const statement=api.businessStatement('read',(dialect,bind)=>'SELECT '+bind('same')+','+bind(4n));
+  assert.equal(statement.query.sqlite,'SELECT ?,?');assert.equal(statement.query.postgresql,'SELECT $1,$2');
+  assert.throws(()=>api.businessStatement('read',(dialect,bind)=>'SELECT '+bind(dialect)));
+  checks++;
+
+  const source=new DatabaseSync(':memory:'),target=new DatabaseSync(':memory:');
+  try {
+    source.exec("ATTACH DATABASE ':memory:' AS history; CREATE TABLE history.facts(id INTEGER PRIMARY KEY,code TEXT NOT NULL,amount INTEGER,raw BLOB);");
+    target.exec('CREATE TABLE facts(id INTEGER PRIMARY KEY,code TEXT NOT NULL,amount INTEGER,raw BLOB)');
+    const insert=source.prepare('INSERT INTO history.facts VALUES(?,?,?,?)');
+    for(let id=1;id<=1100;id++)insert.run(id,'000'+id,id%2?BigInt(id):null,new Uint8Array([id%256,0,255]));
+    insert.run(9007199254740993n,'text-9007199254740993',9223372036854775807n,new Uint8Array());
+    const table={name:'facts',primaryKey:['id'],columns:[{name:'id',affinity:'integer',nullable:false},{name:'code',affinity:'text',nullable:false},{name:'amount',affinity:'integer',nullable:true},{name:'raw',affinity:'blob',nullable:true}]};
+    let calls=0;
+    const transaction={dialect:'postgresql',async query(query,values=[]){
+      assert.equal(query.kind,'read');assert.equal(query.postgresql.includes('OFFSET'),false);calls++;
+      const select=source.prepare(query.sqlite);select.setReadBigInts(true);
+      return {changes:0,rows:select.all(...values).map(row=>Object.fromEntries(Object.entries(row).map(([key,value])=>[key,typeof value==='bigint'?String(value):value])))};
+    }};
+    assert.equal(await api.exportProjectionTable(transaction,{key:'history'},table,target),1101);
+    assert.equal(calls,3);
+    for(const db of [source,target]){const select=db.prepare(db===source?'SELECT * FROM history.facts ORDER BY id':'SELECT * FROM facts ORDER BY id');select.setReadBigInts(true);db.rows=select.all();}
+    assert.deepEqual(target.rows,source.rows);checks++;
+  }finally{source.close();target.close();}
+
+  // No declared identity: retain duplicate and NULL rows through a bounded
+  // physical cursor, without putting that cursor into the resulting table.
+  const heap=new DatabaseSync(':memory:');
+  try{
+    heap.exec('CREATE TABLE facts(code TEXT,amount INTEGER)');
+    const values=Array.from({length:1200},(_,n)=>({code:n%3===0?null:'0007',amount:n%2===0?'9223372036854775807':null,
+      __comenzi_projection_ctid:'('+Math.floor(n/10)+','+(n%10+1)+')'}));
+    const tuple=value=>value.slice(1,-1).split(',').map(Number);
+    const tx={dialect:'postgresql',async query(q,args=[]){
+      assert(!q.postgresql.includes('OFFSET'));
+      if(q.postgresql.includes('WHERE FALSE'))return {rows:[],changes:0};
+      if(q.postgresql.includes('pg_relation_size'))return {rows:[{pages:'120'}],changes:0};
+      const a=tuple(args[0]),b=tuple(args[1]);
+      return {changes:0,rows:values.filter(row=>{const t=tuple(row.__comenzi_projection_ctid);return (t[0]>a[0]||t[0]===a[0]&&t[1]>a[1])&&(t[0]<b[0]||t[0]===b[0]&&t[1]<b[1]);}).slice(0,512)};
+    }};
+    const table={name:'facts',primaryKey:[],columns:[{name:'code',affinity:'text',nullable:true},{name:'amount',affinity:'integer',nullable:true}]};
+    assert.equal(await api.exportProjectionTable(tx,{key:'history'},table,heap),1200);
+    assert.equal(heap.prepare('SELECT COUNT(*) n FROM facts WHERE code IS NULL').get().n,400);
+    assert.equal(heap.prepare('SELECT COUNT(*) n FROM facts WHERE amount IS NULL').get().n,600);
+    const q=heap.prepare('SELECT amount FROM facts WHERE amount IS NOT NULL LIMIT 1');q.setReadBigInts(true);assert.equal(q.get().amount,9223372036854775807n);checks++;
+  }finally{heap.close();}
+
+  const keys=['application','sales','usage','history','vodafone_ledger','vodafone_report','digi_ledger','digi_report','partner_activity','vodafone_focus'];
+  const manifest={version:'comenzi-business-storage-v1',schemas:keys.map(key=>({key,tables:[{name:'fixture',columns:[{name:'id',affinity:'integer',nullable:false}],primaryKey:['id']}],objects:[{type:'table',name:'fixture',table:'fixture',sql:'CREATE TABLE fixture(id INTEGER PRIMARY KEY)'}]}))};
+  assert.equal(api.validateStorageManifest(manifest),manifest);
+  assert.throws(()=>api.validateStorageManifest({...manifest,schemas:manifest.schemas.slice(1)}));
+  assert.throws(()=>api.storageIdentifier('x; DROP TABLE y'));
+  assert.equal(api.projectedTable({key:'application'},{name:'sessions'}),undefined);
+  const userProjection=api.projectedTable({key:'application'},{name:'users',primaryKey:['id'],columns:[{name:'id'},{name:'password_hash'},{name:'token_hash'},{name:'role'}]});
+  assert.deepEqual(userProjection.columns.map(column=>column.name),['id','role']);checks++;
+
+  const historyRow={state:'ready',contract_version:'comenzi-business-pg-v1',schema_names:keys.join(','),data_generation:'00000000-0000-4000-8000-000000000001',epoch:'a'.repeat(32),revision:'1000000000000000000'};
+  const historyTx={dialect:'postgresql',async query(){return {rows:[historyRow],changes:0};}};
+  const first=await api.readHistoryGeneration(historyTx,{application:'application',history:'history'});
+  historyRow.data_generation='00000000-0000-4000-8000-000000000002';
+  assert.notEqual(await api.readHistoryGeneration(historyTx,{application:'application',history:'history'}),first);
+  historyRow.state='loading';await assert.rejects(api.readHistoryGeneration(historyTx,{application:'application',history:'history'}));checks++;
+
+  const ddl=api.postgresBusinessProjectionSchema({ownerRole:'fixture_owner',readerRole:'fixture_reader',writerRole:'fixture_writer',importerRole:'fixture_importer',manifest});
+  assert(ddl.createStatements.some(sql=>sql.includes('SECURITY DEFINER SET search_path=pg_catalog')));
+  assert(ddl.createStatements.some(sql=>sql.includes('REVOKE ALL ON FUNCTION')));
+  assert(!ddl.createStatements.some(sql=>/GRANT .*UPDATE.*business_source_revisions/.test(sql)));
+  assert.equal(ddl.triggerStatements.length,9);checks++;
+  console.log(JSON.stringify({businessProjectionContracts:'passed',checks,liveDatabase:false,productionEffects:false}));
+}finally{rmSync(directory,{recursive:true,force:true});}

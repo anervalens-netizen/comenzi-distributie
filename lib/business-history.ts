@@ -13,7 +13,8 @@ export async function readHistoryGeneration(transaction: SqlReader, schemas: Bus
   const row = result.rows[0];
   if (result.rows.length !== 1 || row.state !== 'ready' || row.contract_version !== 'comenzi-business-pg-v1'
     || row.schema_names !== BUSINESS_DATABASE_KEYS.join(',')
-    || typeof row.data_generation !== 'string' || !/^[0-9a-f-]{36}$/.test(row.data_generation)
+    || typeof row.data_generation !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(row.data_generation)
+    || row.data_generation==='00000000-0000-0000-0000-000000000000'
     || typeof row.epoch !== 'string' || !/^[a-f0-9]{32}$/.test(row.epoch)
     || typeof row.revision !== 'string' || !/^(0|[1-9][0-9]*)$/.test(row.revision)) {
     throw new Error('History generation is missing or invalid');
