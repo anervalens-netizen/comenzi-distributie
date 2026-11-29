@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {authorityFixtureStatements} from './authority-session-contract.mjs';
-import {orderDraftFixtureStatements,runOrderDraftContract} from './order-draft-contract.mjs';
+import {duplicateCustomerMemberships,orderDraftFixtureStatements,runOrderDraftContract} from './order-draft-contract.mjs';
 
 mkdirSync('work',{recursive:true});
 const folder=mkdtempSync(resolve('work/order-draft-'));
@@ -30,6 +30,11 @@ try{
     const row=setup.prepare("SELECT EXISTS(SELECT 1 FROM json_each(COALESCE(json_extract(?,'$.warehouseIds'),json_array(?))) WHERE value=?) AS allowed")
       .get(data,'fixture-warehouse-a','fixture-warehouse-a');
     assert.equal(row.allowed,allowed?1:0);
+  }
+  for(const {raw,allowed} of duplicateCustomerMemberships){
+    const result=setup.prepare("SELECT EXISTS(SELECT 1 FROM json_each(COALESCE(json_extract(?,'$.warehouseIds'),json_array(?))) WHERE value=?) AS allowed")
+      .get(raw,'fixture-warehouse-a','fixture-warehouse-a');
+    assert.equal(result.allowed,allowed?1:0);
   }
   assert.throws(()=>setup.prepare("SELECT value FROM json_each(json_extract(?,'$.warehouseIds'))")
     .all(JSON.stringify({warehouseIds:'fixture-warehouse-a'})),/malformed JSON/);

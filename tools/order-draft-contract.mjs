@@ -2,6 +2,10 @@
 // SAME isolated database, fixture DDL, account authority schema and cleanup.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+export const duplicateCustomerMemberships=[
+  {name:'first_key_allows',raw:'{"id":"fixture-client","warehouseIds":["fixture-warehouse-a"],"warehouseIds":["fixture-warehouse-b"]}',allowed:true},
+  {name:'last_key_cannot_grant',raw:'{"id":"fixture-client","warehouseIds":["fixture-warehouse-b"],"warehouseIds":["fixture-warehouse-a"]}',allowed:false},
+];
 
 const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return{promise,resolve};};
 const pause=()=>new Promise(resolve=>setTimeout(resolve,20));
@@ -272,9 +276,25 @@ export async function runOrderDraftContract(api,fixture){
       else{const before=await snapshot();await assert.rejects(repo().save(await actor(),ids.a,{revision:1,clientId:'fixture-client'}),status(400));assert.deepEqual(await snapshot(),before);}
     });
   }
+  for(const {name,raw,allowed} of duplicateCustomerMemberships){
+    await check('customer_duplicate_membership_'+name,async()=>{
+      await seedOrder(ids.a,{kind:'sim'});
+      await write(`INSERT INTO ${a}.customers VALUES(?,?,?,?)`,['fixture-client','fixture-warehouse-a',raw,1],
+        `INSERT INTO ${a}.customers VALUES($1,$2,$3,$4)`);
+      if(allowed){
+        const saved=await repo().save(await actor(),ids.a,{revision:1,clientId:'fixture-client'});
+        assert.equal(saved.client.id,'fixture-client');assert.equal(saved.client.warehouseId,'fixture-warehouse-a');
+      }else{
+        const before=await snapshot();
+        await assert.rejects(repo().save(await actor(),ids.a,{revision:1,clientId:'fixture-client'}),status(400));
+        assert.deepEqual(await snapshot(),before);
+      }
+    });
+  }
   await check('customer_plain_string_is_malformed_json_not_a_membership_grant',async()=>{
     await seedOrder(ids.a,{kind:'sim'});await putCustomer('fixture-client','fixture-warehouse-a','fixture-warehouse-a');
-    const before=await snapshot();await assert.rejects(repo().save(await actor(),ids.a,{revision:1,clientId:'fixture-client'}),SyntaxError);
+    const before=await snapshot();await assert.rejects(repo().save(await actor(),ids.a,{revision:1,clientId:'fixture-client'}),
+      error=>error.name==='CustomerMembershipEligibilityError'&&error.reason==='embedded_membership_not_strict');
     assert.deepEqual(await snapshot(),before);
   });
   await check('customer_multiple_memberships_override_primary_warehouse',async()=>{

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { RequestActorSnapshot } from './authority-repository-async';
 import { validEan } from './barcodes';
+import { customerWarehouseValues } from './customer-membership-json';
 import { stockCode } from './stock-types';
 import { AccountWriteError, accountClock, accountRecord, accountRevision, captureSessionIdentity,
   requireSessionInTransaction, type AccountRecord, type SessionIdentity } from './session-repository-async';
@@ -27,18 +28,6 @@ function bodyCopy(body: Body): Record<string, unknown> {
   // The HTTP boundary still owns JSON/content-type/size checks. Retain a private
   // copy so a caller cannot change input while this transaction waits for a lock.
   return structuredClone(body);
-}
-function customerWarehouseValues(value: unknown, fallback: unknown): unknown[] {
-  // Match json_each(COALESCE(json_extract(...),json_array(warehouse_id))).
-  // SQLite json_extract returns a bare SQL string for a JSON string, so
-  // json_each parses that string AGAIN. A plain warehouse name is malformed
-  // JSON, not an authorization grant. JSON null/missing use the fallback;
-  // an empty array does not. Native SQLite cases pin these legacy forms.
-  let root = value ?? [fallback];
-  if (typeof root === 'string') root = JSON.parse(root);
-  const values = Array.isArray(root) ? root : root && typeof root === 'object' ? Object.values(root) : [root];
-  return values.map(item => typeof item === 'boolean' ? Number(item)
-    : item !== null && typeof item === 'object' ? JSON.stringify(item) : item);
 }
 function orderView(row: SqlRow): Order {
   const p = JSON.parse(text(row.payload));
@@ -207,10 +196,10 @@ export class OrderDraftRepository {
         'SELECT data,warehouse_id FROM ' + this.schema + '.customers WHERE id=? AND active=1',
         'SELECT data,warehouse_id FROM ' + this.schema + '.customers WHERE id=$1 AND active=1'), [textField(body.clientId)]);
       if (result.rows.length !== 1) throw new AccountWriteError(400, 'client_outside_warehouse');
-      const value = JSON.parse(text(result.rows[0].data));
-      const candidates = customerWarehouseValues(value.warehouseIds, result.rows[0].warehouse_id);
+      const rawData = text(result.rows[0].data);
+      const candidates = customerWarehouseValues(rawData, nullableText(result.rows[0].warehouse_id));
       if (!candidates.some(id => id === order.warehouseId)) throw new AccountWriteError(400, 'client_outside_warehouse');
-      client = { ...value, warehouseId: order.warehouseId };
+      client = { ...JSON.parse(rawData), warehouseId: order.warehouseId };
     }
     if (order.kind === 'stand_client' && serials.length) throw new AccountWriteError(400, 'stand_order_has_serials');
     if (order.kind !== 'sim' && order.kind !== 'stand_client' && (serials.length || client)) {
