@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
-import {mkdtempSync,readFileSync,rmSync,copyFileSync,renameSync,mkdirSync,writeFileSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync,copyFileSync,renameSync,mkdirSync,writeFileSync,symlinkSync,cpSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,resolve,dirname} from 'node:path';
+import {join,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {createServer} from 'node:http';
 import {performance} from 'node:perf_hooks';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import {createClientSalesFixture} from './client-sales-fixture.mjs';
 const root=mkdtempSync(join(tmpdir(),'activity-cooperative-')),previous=process.env.MOBIUP_DATA_DIR;
 process.env.MOBIUP_DATA_DIR=root;
@@ -26,18 +26,25 @@ try{
  const {partners}=createClientSalesFixture(root,true);
  for(const p of partners)sql.prepare("INSERT INTO partner_profiles(customer_id,latitude,longitude,position_source,address_fingerprint,revision,updated_at) VALUES(?,44.4,26.1,'manual',?,1,'2026-09-30')").run(p.id,createHash('sha256').update(JSON.stringify([p.address,p.city,p.county])).digest('hex'));
  function prepare(query){return {values:[],bind(...values){this.values=values;return this;},async all(){const results=sql.prepare(query).all(...this.values);await prepareHook?.(query);return {results};},async first(){const result=sql.prepare(query).get(...this.values)||null;await prepareHook?.(query);return result;},async run(){return {meta:{changes:sql.prepare(query).run(...this.values).changes}};}};}
- const adapter={prepare,async batch(items){sql.exec('BEGIN IMMEDIATE');try{const result=[];for(const item of items)result.push(await item.run());sql.exec('COMMIT');return result;}catch(e){sql.exec('ROLLBACK');throw e;}},portfolioReadVersion:true};
+ const adapter={prepare,async batch(items){sql.exec('BEGIN IMMEDIATE');try{const result=[];for(const item of items)result.push(await item.run());sql.exec('COMMIT');return result;}catch(e){sql.exec('ROLLBACK');throw e;}}};
  globalThis.__activityTestDb=adapter;
  const plugin={name:'synthetic-server',setup(b){b.onResolve({filter:/^\.\/server$/},()=>({path:'server',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:`import {createHash} from 'node:crypto';export const db=()=>globalThis.__activityTestDb;export const isGlobalManager=u=>u.role==='manager';export const sha256=s=>createHash('sha256').update(s).digest('hex');export const textField=v=>v;export const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};`}));}};
- const output=join(root,'api.mjs');const built=await build({stdin:{contents:"export * from './lib/partner-activity-api';export * from './lib/partner-map-api';export * from './lib/partner-activity-snapshot';export * from './lib/partner-billing-period';export * from './lib/history-source-stamp';export * from './lib/partner-portfolio';export * from './lib/portfolio-read-model';export * from './lib/client-sales-store';",resolveDir:process.cwd(),loader:'ts'},outfile:output,bundle:true,format:'esm',platform:'node',plugins:[plugin],metafile:true,logLevel:'silent'});
+ const output=join(root,'api.mjs');const built=await build({stdin:{contents:"export * from './lib/partner-activity-api';export * from './lib/partner-map-api';export * from './lib/partner-activity-snapshot';export * from './lib/partner-billing-period';export * from './lib/history-source-stamp';export * from './lib/partner-portfolio';export * from './lib/portfolio-read-model';export * from './lib/client-sales-store';export {cloudflareApplicationDatabase} from './lib/application-database-cloudflare';",resolveDir:process.cwd(),loader:'ts'},outfile:output,bundle:true,format:'esm',platform:'node',plugins:[plugin],metafile:true,logLevel:'silent'});
  // Type-check the actual dependency sources in an isolated mirror, with the same
- // typed D1 adapter boundary as HTTP (no private resource imports or emitted files).
+ // typed application adapter boundary as HTTP (no private resource imports or emitted files).
  const types=join(root,'types');mkdirSync(types);symlinkSync(resolve('node_modules'),join(types,'node_modules'),'dir');
- for(const file of [...Object.keys(built.metafile.inputs).filter(f=>f.startsWith('lib/')&&f.endsWith('.ts')),'lib/types.ts','lib/partner-map-types.ts','lib/partner-portfolio-types.ts']){const target=join(types,file);mkdirSync(dirname(target),{recursive:true});copyFileSync(file,target);}
- writeFileSync(join(types,'lib/server.ts'),`export declare const db:()=>D1Database;export declare const fail:(status:number,message:string)=>never;export declare const isGlobalManager:(u:import('./types').User)=>boolean;export declare const sha256:(s:string)=>string;export declare const textField:(v:unknown,max:number)=>string;`);
+ // The compiler resolves type-only imports from the actual public sources too;
+ // esbuild's emitted graph deliberately omits those dependencies. The selected
+ // tsconfig roots below still bound the check to the three tested APIs.
+ cpSync(resolve('lib'),join(types,'lib'),{recursive:true});
+ writeFileSync(join(types,'lib/server.ts'),`export declare const db:()=>import('./application-database').ApplicationDatabase;export declare const fail:(status:number,message:string)=>never;export declare const isGlobalManager:(u:import('./types').User)=>boolean;export declare const sha256:(s:string)=>string;export declare const textField:(v:unknown,max:number)=>string;`);
  writeFileSync(join(types,'tsconfig.json'),JSON.stringify({compilerOptions:{target:'ES2017',lib:['dom','dom.iterable','esnext'],module:'esnext',moduleResolution:'bundler',types:['node','@cloudflare/workers-types'],strict:true,skipLibCheck:true,noEmit:true},files:['lib/partner-activity-snapshot.ts','lib/partner-activity-api.ts','lib/partner-map-api.ts']}));
  execFileSync(resolve('node_modules/.bin/tsc'),['--project',join(types,'tsconfig.json')],{stdio:'inherit'});
  const m=await import(pathToFileURL(output));
+ const applicationAdapter=m.cloudflareApplicationDatabase(adapter);
+ const portfolioReadVersion=async()=>JSON.stringify(sql.prepare('SELECT data_revision,scope_revision FROM portfolio_revision WHERE id=1').get());
+ applicationAdapter.portfolioReadVersion=portfolioReadVersion;
+ globalThis.__activityTestDb=applicationAdapter;
  const history=join(root,'client-history/client-sales-history.sqlite'),derived=join(root,'client-history/partner-activity.sqlite');
  const c=new DatabaseSync(history);c.exec('ALTER TABLE history_references ADD COLUMN partners_json TEXT');
  // Generate the large reference once. Multibyte boundaries must match the old hash.
@@ -107,8 +114,8 @@ try{
    await duringHash(kind,()=>sql.exec("UPDATE users SET warehouse_id='g-3' WHERE id='agent'"));sql.exec("UPDATE users SET warehouse_id='g-5' WHERE id='agent'");
  }
  // Legacy adapters also re-read current scope after awaiting the source.
- adapter.portfolioReadVersion=false;await duringHash('browse',()=>sql.exec("UPDATE customers SET active=0 WHERE id='monthly-a'"));sql.exec("UPDATE customers SET active=1 WHERE id='monthly-a'");
- assert.deepEqual((await invoke('map')).features.map(p=>p.id).sort(),expectedIds);adapter.portfolioReadVersion=true;
+ applicationAdapter.portfolioReadVersion=undefined;await duringHash('browse',()=>sql.exec("UPDATE customers SET active=0 WHERE id='monthly-a'"));sql.exec("UPDATE customers SET active=1 WHERE id='monthly-a'");
+ assert.deepEqual((await invoke('map')).features.map(p=>p.id).sort(),expectedIds);applicationAdapter.portfolioReadVersion=portfolioReadVersion;
  // Reject derived replacement even after filtering, during downstream DB awaits.
  for(const [kind,queryPart] of [['browse','SELECT COUNT(*) total'],['map','SELECT m.id,m.name,m.latitude']]){
    let changed=false;prepareHook=query=>{if(!changed&&query.includes(queryPart)){changed=true;cold();}};
