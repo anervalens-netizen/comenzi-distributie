@@ -1,17 +1,8 @@
 import { sqlIdentifier, type AsyncSqlDatabase, type SqlAuthority, type SqlDialect,
   type SqlReader, type SqlWriter } from './sql-database';
 import { PostgresDatabase, type PostgresOptions } from './sql-postgres';
-
-/** One PostgreSQL database; separate schemas retain each business publication. */
-export const BUSINESS_DATABASE_KEYS = Object.freeze([
-  'application', 'sales', 'usage', 'history', 'vodafone_ledger', 'vodafone_report',
-  'digi_ledger', 'digi_report', 'partner_activity', 'vodafone_focus',
-] as const);
-export type BusinessDatabaseKey = typeof BUSINESS_DATABASE_KEYS[number];
-export type BusinessSchemas = Readonly<Record<BusinessDatabaseKey, string>>;
-export const POSTGRES_BUSINESS_SCHEMAS: BusinessSchemas = Object.freeze(
-  Object.fromEntries(BUSINESS_DATABASE_KEYS.map(key => [key, key])) as Record<BusinessDatabaseKey, string>,
-);
+import {BUSINESS_DATABASE_KEYS,POSTGRES_BUSINESS_SCHEMAS,type BusinessDatabaseKey,type BusinessSchemas} from './business-runtime-contract';
+export {BUSINESS_DATABASE_KEYS,POSTGRES_BUSINESS_SCHEMAS,type BusinessDatabaseKey,type BusinessSchemas} from './business-runtime-contract';
 
 export type BusinessRuntimeConfig =
   | Readonly<{ engine: 'sqlite' }>

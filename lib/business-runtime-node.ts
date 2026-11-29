@@ -2,7 +2,8 @@ import { businessRuntimeConfig, createBusinessRuntime, BUSINESS_DATABASE_KEYS,
   type BusinessRuntime, type BusinessRuntimeDependencies } from './business-runtime';
 import { sqlQuery, type AsyncSqlDatabase, type SqlAuthority, type SqlReader, type SqlWriter } from './sql-database';
 
-export const BUSINESS_RUNTIME_CONTRACT_VERSION = 'comenzi-business-pg-v1';
+import {BUSINESS_RUNTIME_CONTRACT_VERSION} from './business-runtime-contract';
+export {BUSINESS_RUNTIME_CONTRACT_VERSION} from './business-runtime-contract';
 
 /** Owner-controlled admission, written by the migration operator, never startup. */
 export async function admitBusinessRuntime(runtime: BusinessRuntime): Promise<void> {
