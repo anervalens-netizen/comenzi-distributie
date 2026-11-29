@@ -22,8 +22,8 @@ try {
  while(after){const page=await m.duePartnerFollowUps(t.user('agent'),new URLSearchParams({cursor:after}));remaining.push(...page.followUps);after=page.nextCursor;}
  assert.equal(remaining.length,30);assert.equal(remaining[0].customerId,'review-020');
  assert.equal(new Set([...first.followUps,...remaining].map(row=>row.visitId)).size,50);
- const adapter=globalThis.__clientSalesDb,prepare=adapter.prepare;let changed=false;
- adapter.prepare=function(query){const stmt=prepare(query);if(query.startsWith('SELECT m.summary FROM')){const all=stmt.all;stmt.all=async function(){const result=await all.call(this);if(!changed){changed=true;sql.exec("UPDATE customers SET data=json_set(data,'$.name','ReviewSynthetic changed') WHERE id='review-000'");}return result;};}return stmt;};
+ const adapter=t.rawAdapter,prepare=adapter.prepare;let changed=false;
+ adapter.prepare=function(query){const stmt=prepare(query);if((typeof query==='string'?query:query.sqlite).startsWith('SELECT m.summary FROM')){const all=stmt.all.bind(stmt);stmt.all=async function(){const result=await all();if(!changed){changed=true;sql.exec("UPDATE customers SET data=json_set(data,'$.name','ReviewSynthetic changed') WHERE id='review-000'");}return result;};}return stmt;};
  const page=await m.pagedBrowse(t.user('agent'),new URLSearchParams({q:'ReviewSynthetic'}),undefined,0,20);
  assert.ok(changed);assert.equal(page.total,50);assert.ok(page.revision);
  adapter.prepare=prepare;

@@ -4,7 +4,7 @@ import {build,transform} from 'esbuild';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 const dir=mkdtempSync(join(tmpdir(),'import-inventory-safety-'));
@@ -17,19 +17,20 @@ CREATE TABLE partner_requests(id TEXT PRIMARY KEY,customer_id TEXT,payload TEXT,
 sqlite.exec(readFileSync('drizzle/0006_partner_portfolio.sql','utf8'));
 sqlite.exec(readFileSync('drizzle/0011_partner_visit_follow_up.sql','utf8'));
 let beforeBatch;
-const adapter={prepare(sql){return {args:[],bind(...args){this.args=args;return this;},async all(){return {results:sqlite.prepare(sql).all(...this.args)};},async first(){return sqlite.prepare(sql).get(...this.args)||null;},async run(){return this.execute();},execute(){return {meta:sqlite.prepare(sql).run(...this.args)};}};},async batch(statements){beforeBatch?.();beforeBatch=undefined;sqlite.exec('BEGIN');try{const results=statements.map(s=>s.execute());sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
+const adapter={prepare(sql){sql=typeof sql==='string'?sql:sql.sqlite;return {args:[],bind(...args){this.args=args;return this;},async all(){return {results:sqlite.prepare(sql).all(...this.args)};},async first(){return sqlite.prepare(sql).get(...this.args)||null;},async run(){return this.execute();},execute(){return {meta:sqlite.prepare(sql).run(...this.args)};}};},async batch(statements){beforeBatch?.();beforeBatch=undefined;sqlite.exec('BEGIN');try{const results=statements.map(s=>s.execute());sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 globalThis.__safetyDb=adapter;
 const server=readFileSync('lib/server.ts','utf8');
 // Exercise the real authorization functions, using only the isolated DB adapter.
 const auth=server.slice(server.indexOf('export function isGlobalManager'),server.indexOf('export function assertOrigin'));
 const stub=`import {createHash} from 'node:crypto';
+import {sqlQuery} from ${JSON.stringify(resolve('lib/sql-database.ts'))};
 export const db=()=>globalThis.__safetyDb;
 export function fail(status,message){throw Object.assign(new Error(message),{status});}
 export const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const textField=(v,n=1000)=>typeof v==='string'?v.trim().slice(0,n):'';
 export const jsonBody=req=>req.json();export const response=data=>Response.json(data);
 ${auth}`;
-const plugin={name:'isolated-fixtures',setup(b){b.onResolve({filter:/^\.\/server$/},()=>({path:'server',namespace:'fixture'}));b.onResolve({filter:/^\.\/(catalog|stock-server)$/},a=>({path:a.path,namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'ts',contents:a.path==='server'?stub:a.path==='./catalog'?'export const readCatalog=async()=>({products:[]});':'export const stockForWarehouse=async()=>({rows:[]});'}));}};
+const plugin={name:'isolated-fixtures',setup(b){b.onResolve({filter:/^\.\/server$/},()=>({path:'server',namespace:'fixture'}));b.onResolve({filter:/^\.\/(catalog|stock-server)$/},a=>({path:a.path,namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'ts',resolveDir:resolve('.'),contents:a.path==='server'?stub:a.path==='./catalog'?'export const readCatalog=async()=>({products:[]});':'export const stockForWarehouse=async()=>({rows:[]});'}));}};
 const load=async file=>{const outfile=join(dir,file+'.mjs');await build({entryPoints:['lib/'+file+'.ts'],outfile,bundle:true,platform:'node',format:'esm',plugins:[plugin],logLevel:'silent'});return import(pathToFileURL(outfile));};
 let checks=0;
 const check=(value,message)=>{assert.ok(value,message);checks++;};

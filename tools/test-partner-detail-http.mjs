@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import {createClientSalesFixture} from './client-sales-fixture.mjs';
 const root=mkdtempSync(resolve('work/detail-http-'));
 const listener=createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));const port=listener.address().port;await new Promise(r=>listener.close(r));

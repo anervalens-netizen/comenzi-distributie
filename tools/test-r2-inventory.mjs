@@ -17,7 +17,7 @@ CREATE TABLE users(id TEXT PRIMARY KEY,role TEXT,warehouse_id TEXT,active INTEGE
 CREATE TABLE manager_agents(manager_id TEXT,agent_id TEXT);
 INSERT INTO users VALUES('agent-a','agent','warehouse-a',1),('agent-b','agent','warehouse-b',1);
 INSERT INTO manager_agents VALUES('manager-a','agent-a');`);
-const adapter={prepare(sql){return {args:[],bind(...args){this.args=args;return this;},async first(){return sqlite.prepare(sql).get(...this.args)||null;},async all(){return {results:sqlite.prepare(sql).all(...this.args)};},async run(){const hook=beforeRun;beforeRun=undefined;hook?.(sql);return {meta:sqlite.prepare(sql).run(...this.args)};}};}};
+const adapter={prepare(sql){sql=typeof sql==='string'?sql:sql.sqlite;return {args:[],bind(...args){this.args=args;return this;},async first(){return sqlite.prepare(sql).get(...this.args)||null;},async all(){return {results:sqlite.prepare(sql).all(...this.args)};},async run(){const hook=beforeRun;beforeRun=undefined;hook?.(sql);return {meta:sqlite.prepare(sql).run(...this.args)};}};}};
 globalThis.__r2Db=adapter;
 const raw=key=>sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value??null;
 const put=(key,value)=>sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run(key,JSON.stringify(value));
@@ -34,6 +34,7 @@ const serverSource=readFileSync('lib/server.ts','utf8');
 // Keep actual scope checks. Only infrastructure/transport are stubbed.
 const authorization=serverSource.slice(serverSource.indexOf('export function isGlobalManager'),serverSource.indexOf('export function assertOrigin'));
 const serverStub=`import {createHash} from 'node:crypto';
+import {sqlQuery} from ${JSON.stringify(resolve('lib/sql-database.ts'))};
 export const db=()=>globalThis.__r2Db;
 export function fail(status,message){throw Object.assign(new Error(message),{status});}
 export const sha256=value=>createHash('sha256').update(value).digest('hex');
@@ -46,7 +47,7 @@ const plugin={name:'r2-synthetic-infrastructure',setup(b){
   b.onResolve({filter:/^@\/resources\/seed\.json$/},()=>({path:'seed',namespace:'r2'}));
   b.onResolve({filter:/^\.\/stock-server$/},()=>({path:'stock',namespace:'r2'}));
   b.onResolve({filter:/^react$/},()=>({path:'react',namespace:'r2'}));
-  b.onLoad({filter:/.*/,namespace:'r2'},a=>({loader:'ts',contents:a.path==='server'?serverStub:a.path==='seed'?`export default ${JSON.stringify(seed)}`:a.path==='stock'?`export const stockForWarehouse=async()=>({importedAt:'2026-01-01T00:00:00.000Z',filename:'synthetic',rows:[{code:'R2-A',name:'Synthetic A',quantity:10,category:'Synthetic'}]});`:`export const useState=(...args)=>globalThis.__r2Hooks.useState(...args);export const useRef=(...args)=>globalThis.__r2Hooks.useRef(...args);export const useEffect=(...args)=>globalThis.__r2Hooks.useEffect(...args);`}));
+  b.onLoad({filter:/.*/,namespace:'r2'},a=>({loader:'ts',resolveDir:resolve('.'),contents:a.path==='server'?serverStub:a.path==='seed'?`export default ${JSON.stringify(seed)}`:a.path==='stock'?`export const stockForWarehouse=async()=>({importedAt:'2026-01-01T00:00:00.000Z',filename:'synthetic',rows:[{code:'R2-A',name:'Synthetic A',quantity:10,category:'Synthetic'}]});`:`export const useState=(...args)=>globalThis.__r2Hooks.useState(...args);export const useRef=(...args)=>globalThis.__r2Hooks.useRef(...args);export const useEffect=(...args)=>globalThis.__r2Hooks.useEffect(...args);`}));
 }};
 async function bundle(name,contents){const outfile=join(dir,name+'.mjs');await build({stdin:{contents,resolveDir:resolve('.'),loader:'ts'},outfile,bundle:true,format:'esm',platform:'node',plugins:[plugin],logLevel:'silent'});return outfile;}
 const agent={id:'agent-a',name:'Synthetic A',role:'agent',warehouseId:'warehouse-a'};
