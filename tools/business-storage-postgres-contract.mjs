@@ -31,9 +31,11 @@ export async function runBusinessStorageContract({owner,api,fixture}){
     const state=await importer.database.read(api.readBusinessSourceState);
     const schema=state.manifest.schemas.find(s=>s.key==='history'),table=schema.tables.find(t=>t.name==='history_meta');
     assert.ok(table&&table.columns.length===2);
-    const context={manifest:state.manifest,generation:state.generation,manifestHash:state.manifestHash,rules:null,
-      revisions:{history:state.revisions.history},changedSchemas:['history'],actionId:randomUUID()};
-    context.sourceVersion=api.stageSourceVersion(state,['history'],null);
+    const kind='sales_location',dependencyKeys=api.stageDependencyKeys(kind);
+    assert.deepEqual(dependencyKeys,['history','partner_activity','application']);
+    const context={kind,manifest:state.manifest,generation:state.generation,manifestHash:state.manifestHash,rules:null,
+      revisions:Object.fromEntries(dependencyKeys.map(key=>[key,state.revisions[key]])),changedSchemas:['history'],actionId:randomUUID()};
+    context.sourceVersion=api.stageSourceVersion(state,dependencyKeys,null);
     const seal=(value='0008',badHash=false)=>{
       const records=[{kind:'begin',format:'comenzi-business-import-delta-v1',sourceVersion:context.sourceVersion,actionId:context.actionId},
         {kind:'table',schema:'history',table:'history_meta',mode:'keyed'},
