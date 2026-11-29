@@ -40,6 +40,30 @@ CONTROL_TABLES = frozenset(("business_runtime_contract", "business_storage_manif
                             "business_import_authority"))
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 require = native.require
+ACCURACY_CODEC = "sqlite-real-text-json-v1"
+ACCURACY_SCOPE = ("application", "partner_profiles", "position_accuracy")
+ACCURACY_LABELS = frozenset(("address", "address_approximate", "locality_approximate", "street_approximate"))
+
+
+def validate_storage_column(column, schema=None, table=None):
+    scoped = (schema, table, column.get("name")) == ACCURACY_SCOPE
+    require(("storageCodec" in column) == scoped, "Missing or unscoped storage codec")
+    if scoped:
+        require(column["storageCodec"] == ACCURACY_CODEC and column["affinity"] == "real" and
+                column["nullable"] is True, "Invalid accuracy storage codec contract")
+    return scoped
+
+
+def accepted_storage_value(value, column, *, schema=None, table=None):
+    scoped = validate_storage_column(column, schema, table)
+    kind = storage_type(value)
+    if kind == "null":
+        return column["nullable"] is True
+    if scoped:
+        return ((kind == "real" and value >= 0) or (kind == "text" and value in ACCURACY_LABELS))
+    return kind == column["affinity"]
+
+
 UNDECLARED_COLUMNS = {
     ("digi_report", "dimension_monthly", "count"): "integer",
     ("digi_report", "dimension_monthly", "last_date"): "text",
@@ -143,8 +167,12 @@ def storage_manifest(document, explicit_columns=None):
                 column_names.add(column["name"])
                 alias = rowid_alias and column["primary_key_ordinal"] == 1 and column["declared_type"].upper() == "INTEGER"
                 selected_affinity = overrides.get((key, name, column["name"]), affinity(column["declared_type"]))
-                columns.append({"name": column["name"], "affinity": selected_affinity,
-                                "nullable": not (column["not_null"] or alias)})
+                target_column = {"name": column["name"], "affinity": selected_affinity,
+                                 "nullable": not (column["not_null"] or alias)}
+                if (key, name, column["name"]) == ACCURACY_SCOPE:
+                    target_column["storageCodec"] = ACCURACY_CODEC
+                validate_storage_column(target_column, key, name)
+                columns.append(target_column)
             tables.append({"name": name, "columns": columns, "primaryKey": [name for _, name in pk]})
         require(tables, "Empty schema requires an explicit domain contract")
         objects = []
@@ -194,6 +222,10 @@ class TypedFingerprint:
         self.row_limit = logical_row_limit(schema, table)
         self.hashes, self.chunks, self.rows, self.max_row_bytes = [], [], 0, 0
         self.profile = [{"null": 0, "integer": 0, "real": 0, "text": 0, "blob": 0} for _ in columns]
+        self.schema, self.table = schema, table
+        self.codec_domains = {c["name"]: {"storageCodec": ACCURACY_CODEC, "invalid": 0,
+                             "labels": {label: 0 for label in sorted(ACCURACY_LABELS)}} for c in columns
+                             if validate_storage_column(c, schema, table)}
 
     def add(self, row):
         require(time.monotonic() <= self.deadline, "Typed fingerprint deadline exceeded")
@@ -202,6 +234,13 @@ class TypedFingerprint:
         for index, value in enumerate(row):
             kind = storage_type(value)
             self.profile[index][kind] += 1
+            column = self.columns[index]
+            if column["name"] in self.codec_domains:
+                domain = self.codec_domains[column["name"]]
+                if not accepted_storage_value(value, column, schema=self.schema, table=self.table):
+                    domain["invalid"] += 1
+                elif kind == "text":
+                    domain["labels"][value] += 1
             row_bytes += 8 + len(native.encode_cell(value))
         require(row_bytes <= self.row_limit, "Typed row exceeds the bounded row budget")
         self.hashes.append(native.row_digest(row))
@@ -254,7 +293,8 @@ class TypedFingerprint:
             path.unlink()
         return {"columns": [column["name"] for column in self.columns], "rows": self.rows,
                 "sorted_row_sha256": result.hexdigest(), "max_encoded_row_bytes": self.max_row_bytes,
-                "storage_classes": {c["name"]: p for c, p in zip(self.columns, self.profile)}}
+                "storage_classes": {c["name"]: p for c, p in zip(self.columns, self.profile)},
+                **({"codec_domains": self.codec_domains} if self.codec_domains else {})}
 
 
 def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_count,
@@ -318,9 +358,11 @@ def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_c
                                      "evidence": evidence})
                     for column in table["columns"]:
                         counts = evidence["storage_classes"][column["name"]]
-                        wrong = {kind: count for kind, count in counts.items()
-                                 if count and kind not in ("null", column["affinity"])}
-                        if wrong or (counts["null"] and not column["nullable"]):
+                        coded = validate_storage_column(column, key, table["name"])
+                        accepted = ("null", "real", "text") if coded else ("null", column["affinity"])
+                        wrong = {kind: count for kind, count in counts.items() if count and kind not in accepted}
+                        invalid_codec = coded and evidence["codec_domains"][column["name"]]["invalid"] > 0
+                        if wrong or invalid_codec or (counts["null"] and not column["nullable"]):
                             blockers.append({"schema": key, "table": table["name"], "column": column["name"],
                                              "reason": "stored_type_or_nullability_differs", "counts": counts,
                                              "declared_affinity": column["affinity"]})

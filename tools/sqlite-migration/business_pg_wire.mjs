@@ -7,6 +7,23 @@ export const ROW_BUDGET = Object.freeze({format: 'comenzi-business-row-budget-v1
   wire_line_bytes: MAX_WIRE_LINE, accounting: 'sum(8+len(native.encode_cell(value)))'});
 export const logicalRowLimit = (schema, table) =>
   (schema === 'history' && table === 'history_references' ? 64 : 32) * 1024 ** 2;
+export const ACCURACY_CODEC = 'sqlite-real-text-json-v1';
+export const ACCURACY_LABELS = Object.freeze(['address', 'address_approximate', 'locality_approximate', 'street_approximate']);
+export function validateStorageColumn(column, schema, table) {
+  const scoped = schema === 'application' && table === 'partner_profiles' && column.name === 'position_accuracy';
+  requireValue(Object.hasOwn(column, 'storageCodec') === scoped &&
+    (!('storageCodec' in column) || Object.hasOwn(column, 'storageCodec')), 'Missing or unscoped storage codec');
+  if (scoped) requireValue(column.storageCodec === ACCURACY_CODEC && column.affinity === 'real' && column.nullable === true,
+    'Invalid accuracy storage codec contract');
+  return scoped;
+}
+export function parseAccuracyJson(text) {
+  requireValue(typeof text === 'string', 'Expected native JSON text');
+  const value = JSON.parse(text);
+  requireValue((typeof value === 'number' && Number.isFinite(value) && value >= 0) ||
+    (typeof value === 'string' && ACCURACY_LABELS.includes(value)), 'Invalid accuracy JSON value');
+  return value; // SQL NULL bypasses the PostgreSQL parser; JSON literal null is refused here.
+}
 export const MIN_I64 = -(1n << 63n);
 export const MAX_I64 = (1n << 63n) - 1n;
 export function requireValue(ok, message) { if (!ok) throw new Error(message); }
@@ -38,7 +55,8 @@ function validText(value) {
     'Text cannot be preserved by PostgreSQL');
   return value;
 }
-export function parameter(cell, column) {
+export function parameter(cell, column, schema, table) {
+  const coded = validateStorageColumn(column, schema, table);
   requireValue(Array.isArray(cell), 'Invalid typed cell');
   if (cell.length === 1 && cell[0] === 'n') {
     requireValue(column.nullable === true, 'NULL violates source contract');
@@ -50,26 +68,43 @@ export function parameter(cell, column) {
   if (column.affinity === 'real' && kind === 'r') {
     requireValue(/^[a-f0-9]{16}$/.test(value), 'Invalid IEEE754 payload');
     const number = Buffer.from(value, 'hex').readDoubleBE();
-    requireValue(Number.isFinite(number), 'Non-finite real');
+    requireValue(Number.isFinite(number) && (!coded || number >= 0), 'Invalid/non-finite real');
     return Object.is(number, -0) ? '-0' : String(number);
   }
   if (column.affinity === 'blob' && kind === 'b') return decodeBase64(value);
-  if (column.affinity === 'text' && kind === 't') {
+  if ((column.affinity === 'text' || coded) && kind === 't') {
     const bytes = decodeBase64(value);
     const decoded = validText(bytes.toString('utf8'));
     requireValue(Buffer.from(decoded, 'utf8').equals(bytes), 'Invalid UTF8');
+    if (coded) {
+      requireValue(ACCURACY_LABELS.includes(decoded), 'Unknown accuracy label');
+      return JSON.stringify(decoded);
+    }
     return decoded;
   }
   throw new Error('Typed cell differs from column contract');
 }
-export function validatePgFields(fields, columns) {
+export function validatePgFields(fields, columns, schema, table) {
   requireValue(fields.length === columns.length, 'PostgreSQL field count differs');
   const allowed = { integer: new Set([20, 21, 23]), real: new Set([701]), text: new Set([25]), blob: new Set([17]) };
-  fields.forEach((field, index) => requireValue(field.name === columns[index].name && allowed[columns[index].affinity]?.has(field.dataTypeID),
-    'PostgreSQL native field type or order differs'));
+  fields.forEach((field, index) => {
+    const coded = validateStorageColumn(columns[index], schema, table);
+    requireValue(field.name === columns[index].name && (coded ? field.dataTypeID === 114 : allowed[columns[index].affinity]?.has(field.dataTypeID)),
+      'PostgreSQL native field type or order differs');
+  });
 }
-export function pgCell(value, column, oid) {
+export function pgCell(value, column, oid, schema, table) {
+  const coded = validateStorageColumn(column, schema, table);
+  if (coded) requireValue(oid === 114, 'Accuracy requires native JSON OID114');
   if (value === null) { requireValue(column.nullable === true, 'Target NULL differs'); return ['n']; }
+  if (coded && oid === 114) {
+    if (typeof value === 'number') {
+      requireValue(Number.isFinite(value) && value >= 0, 'Invalid target accuracy number');
+      const bytes = Buffer.alloc(8); bytes.writeDoubleBE(value); return ['r', bytes.toString('hex')];
+    }
+    requireValue(typeof value === 'string' && ACCURACY_LABELS.includes(value), 'Invalid target accuracy label');
+    return ['t', Buffer.from(value, 'utf8').toString('base64')];
+  }
   if (column.affinity === 'integer' && [20, 21, 23].includes(oid)) {
     if (oid === 20) return ['i', i64(value)]; // Qualified pg preserves int8 as strings.
     requireValue(typeof value === 'number' && Number.isSafeInteger(value), 'Target integer parser differs');

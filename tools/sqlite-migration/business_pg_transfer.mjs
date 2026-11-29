@@ -1,6 +1,6 @@
 /** Owner-side transfer primitives. Caller owns one client/transaction and credentials. */
 import { canonicalJson, identifier, logicalRowLimit, parameter, pgCell, requireValue, ROW_BUDGET,
-  validatePgFields } from './business_pg_wire.mjs';
+  validatePgFields, validateStorageColumn, parseAccuracyJson, ACCURACY_LABELS, ACCURACY_CODEC } from './business_pg_wire.mjs';
 
 export const SCHEMAS = ['application', 'sales', 'usage', 'history', 'vodafone_ledger', 'vodafone_report',
   'digi_ledger', 'digi_report', 'partner_activity', 'vodafone_focus'];
@@ -22,6 +22,7 @@ export function profileTables(profile) {
     const names = new Set();
     for (const column of table.columns) {
       identifier(column.name);
+      validateStorageColumn(column, schema.key, table.name);
       requireValue(!names.has(column.name) && ['integer', 'real', 'text', 'blob'].includes(column.affinity) &&
         typeof column.nullable === 'boolean', 'Invalid source column contract');
       names.add(column.name);
@@ -39,6 +40,15 @@ export function profileTables(profile) {
         Object.values(classes).every(count => Number.isSafeInteger(count) && count >= 0) &&
         Object.values(classes).reduce((sum, count) => sum + count, 0) === expected.rows,
         'Source all-row storage class evidence differs');
+    }
+    const coded = table.columns.filter(c => Object.hasOwn(c, 'storageCodec'));
+    requireValue(same(Object.keys(expected.codec_domains ?? {}), coded.map(c => c.name)), 'Source codec evidence scope differs');
+    for (const column of coded) {
+      const domain = expected.codec_domains[column.name], counts = expected.storage_classes[column.name];
+      requireValue(domain && domain.storageCodec === ACCURACY_CODEC && domain.invalid === 0 && counts.integer === 0 && counts.blob === 0 &&
+        same(Object.keys(domain.labels).sort(), [...ACCURACY_LABELS].sort()) &&
+        Object.values(domain.labels).every(n => Number.isSafeInteger(n) && n >= 0) &&
+        Object.values(domain.labels).reduce((sum, n) => sum + n, 0) === counts.text, 'Source codec domain evidence differs');
     }
     result.push({ schema: schema.key, table: table.name, columns: table.columns, expected });
   }
@@ -99,7 +109,7 @@ export async function inspectLoadOrder(client, profile) {
   for (const table of order) {
     const sql = 'SELECT ' + table.columns.map(c => identifier(c.name)).join(',') + ' FROM ' + relation(table.schema, table.table);
     const existing = await client.query({ text: sql + ' LIMIT 1', rowMode: 'array' });
-    validatePgFields(existing.fields, table.columns);
+    validatePgFields(existing.fields, table.columns, table.schema, table.table);
     requireValue(existing.rows.length === 0, 'Target business table is not empty');
     nativeColumns.push({ schema: table.schema, table: table.table,
       fields: existing.fields.map(f => ({ name: f.name, oid: f.dataTypeID })) });
@@ -126,7 +136,7 @@ export async function loadRows(client, iterable, profile, profileSha256, ordered
     async function flush() {
       if (!pending.length) return;
       const parameters = pending.flat();
-      const tuples = pending.map((row, r) => '(' + row.map((_, c) => '$' + (r * table.columns.length + c + 1)).join(',') + ')').join(',');
+      const tuples = pending.map((row, r) => '(' + row.map((_, c) => '$' + (r * table.columns.length + c + 1) + (table.columns[c].storageCodec ? '::json' : '')).join(',') + ')').join(',');
       const query = 'INSERT INTO ' + relation(table.schema, table.table) + '(' + columnSql + ') VALUES ' + tuples;
       const result = await client.query(query, parameters);
       requireValue(result.rowCount === pending.length, 'Inserted row count differs');
@@ -141,10 +151,9 @@ export async function loadRows(client, iterable, profile, profileSha256, ordered
       }
       requireValue(same(Object.keys(event).sort(), ['cells', 'kind']) && Array.isArray(event.cells) &&
         event.cells.length === table.columns.length, 'Source row shape differs');
-      const row = event.cells.map((cell, index) => parameter(cell, table.columns[index]));
-      const logicalBytes = row.reduce((sum, value, index) => sum + 9 + (value === null ? 0 :
-        table.columns[index].affinity === 'real' ? 8 : Buffer.isBuffer(value) ? value.length :
-          Buffer.byteLength(String(value), 'utf8')), 0);
+      const row = event.cells.map((cell, index) => parameter(cell, table.columns[index], table.schema, table.table));
+      const logicalBytes = event.cells.reduce((sum, [kind, value]) => sum + 9 + (kind === 'n' ? 0 :
+        kind === 'r' ? 8 : kind === 'i' ? value.length : value.length / 4 * 3 - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0)), 0);
       requireValue(logicalBytes <= (profile.row_budgets ? logicalRowLimit(table.schema, table.table) : 32 * 1024 ** 2),
         'Typed source row exceeds its table budget');
       const rowBytes = Buffer.byteLength(JSON.stringify(event));
@@ -172,16 +181,21 @@ export async function* targetEvents(client, profile, profileSha256, { onProgress
     const select = 'SELECT ' + table.columns.map(c => identifier(c.name)).join(',') + ' FROM ' + relation(table.schema, table.table);
     await client.query('DECLARE comenzi_migration_rows NO SCROLL CURSOR FOR ' + select);
     let count = 0;
+    let queryTypes;
+    if (table.columns.some(column => Object.hasOwn(column, 'storageCodec'))) {
+      const { default: pg } = await import('pg');
+      queryTypes = { getTypeParser: (oid, format) => oid === 114 ? parseAccuracyJson : pg.types.getTypeParser(oid, format) };
+    }
     try {
       yield { kind: 'table', schema: table.schema, table: table.table, columns: table.columns };
       const perFetch = Math.max(1, Math.min(1000, Math.floor(4 * 1024 ** 2 / Math.max(1, table.expected.max_encoded_row_bytes))));
       for (;;) {
-        const result = await client.query({ text: 'FETCH FORWARD ' + perFetch + ' FROM comenzi_migration_rows', rowMode: 'array' });
-        validatePgFields(result.fields, table.columns);
+        const result = await client.query({ text: 'FETCH FORWARD ' + perFetch + ' FROM comenzi_migration_rows', rowMode: 'array', ...(queryTypes ? { types: queryTypes } : {}) });
+        validatePgFields(result.fields, table.columns, table.schema, table.table);
         if (!result.rows.length) break;
         for (const row of result.rows) {
           requireValue(row.length === table.columns.length, 'Target row width differs');
-          yield { kind: 'row', cells: row.map((value, index) => pgCell(value, table.columns[index], result.fields[index].dataTypeID)) };
+          yield { kind: 'row', cells: row.map((value, index) => pgCell(value, table.columns[index], result.fields[index].dataTypeID, table.schema, table.table)) };
           count += 1;
         }
       }

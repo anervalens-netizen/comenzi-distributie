@@ -89,11 +89,22 @@ def profile(path, expected_sha256):
         require(set(value["tables"][schema["key"]]) == {t["name"] for t in schema["tables"]},
                 "Typed profile table set differs")
         for table in schema["tables"]:
+            for column in table["columns"]:
+                manifest.validate_storage_column(column, schema["key"], table["name"])
             expected = value["tables"][schema["key"]][table["name"]]
             require(expected["columns"] == [c["name"] for c in table["columns"]] and
                     type(expected["rows"]) is int and expected["rows"] >= 0 and
                     bool(re.fullmatch(r"[a-f0-9]{64}", expected["sorted_row_sha256"])),
                     "Typed profile column/digest contract differs")
+            coded = [c for c in table["columns"] if "storageCodec" in c]
+            require(set(expected.get("codec_domains", {})) == {c["name"] for c in coded}, "Codec evidence scope differs")
+            for column in coded:
+                domain = expected["codec_domains"][column["name"]]
+                counts = expected["storage_classes"][column["name"]]
+                require(domain["storageCodec"] == manifest.ACCURACY_CODEC and domain["invalid"] == 0 and
+                        counts["integer"] == counts["blob"] == 0 and set(domain["labels"]) == set(manifest.ACCURACY_LABELS) and
+                        all(type(n) is int and n >= 0 for n in domain["labels"].values()) and
+                        sum(domain["labels"].values()) == counts["text"], "Codec domain evidence differs")
     return value, tables
 
 
@@ -117,8 +128,7 @@ def row_from_wire(cells, columns, *, schema=None, table=None):
     require(sum(8 + len(native.encode_cell(v)) for v in row) <= manifest.logical_row_limit(schema, table),
             "Typed row exceeds its bound")
     for value, column in zip(row, columns):
-        kind = manifest.storage_type(value)
-        require(kind == column["affinity"] or (kind == "null" and column["nullable"]),
+        require(manifest.accepted_storage_value(value, column, schema=schema, table=table),
                 "Typed value differs from the explicit storage contract")
     return row
 
