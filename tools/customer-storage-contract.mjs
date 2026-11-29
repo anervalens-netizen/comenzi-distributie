@@ -108,7 +108,7 @@ function helpers(fixture) {
     );
   const profile = (id) =>
     run(
-      `INSERT INTO ${t.partner_profiles}(customer_id,contact,phone,email,latitude,longitude,position_source,position_accuracy,position_provider,position_metadata,address_fingerprint,revision,updated_at,updated_by) VALUES(${Array.from({ length: 14 }, (_, i) => p(i + 1)).join(',')})`,
+      `INSERT INTO ${t.partner_profiles}(customer_id,contact,phone,email,latitude,longitude,position_source,position_accuracy,position_provider,position_metadata,address_fingerprint,revision,updated_at,updated_by) VALUES(${Array.from({ length: 14 }, (_, i) => fixture.dialect === 'postgresql' && i === 7 ? `to_json(${p(i + 1)}::float8)` : p(i + 1)).join(',')})`,
       [
         id,
         'Synthetic contact',
@@ -740,13 +740,13 @@ export async function runCustomerStorageContract(
       "position_source='geocoding',position_metadata=NULL",
     ],
   ])
-    await test(`customer.storage.profile.constraint.${name}`, async (h) => {
+    await test(`customer.storage.profile.constraint.${name}`, async (h, f) => {
       await h.insert('customer', '{}');
       await h.profile('customer');
       return h.refused(
         () =>
           h.run(
-            `UPDATE ${h.t.partner_profiles} SET ${assignment} WHERE customer_id='customer'`,
+            `UPDATE ${h.t.partner_profiles} SET ${f.dialect === 'postgresql' && name === 'negative-accuracy' ? 'position_accuracy=to_json((-1)::float8)' : assignment} WHERE customer_id='customer'`,
           ),
         /CHECK|check constraint/i,
       );

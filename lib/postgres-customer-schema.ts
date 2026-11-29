@@ -41,7 +41,7 @@ CREATE TABLE @schema@."partner_profiles" (
  phone pg_catalog.text COLLATE "C" NOT NULL DEFAULT '',
  email pg_catalog.text COLLATE "C" NOT NULL DEFAULT '',
  latitude pg_catalog.float8, longitude pg_catalog.float8, position_source pg_catalog.text COLLATE "C",
- position_accuracy pg_catalog.float8, position_provider pg_catalog.text COLLATE "C", position_metadata pg_catalog.text COLLATE "C",
+ position_accuracy pg_catalog.json, position_provider pg_catalog.text COLLATE "C", position_metadata pg_catalog.text COLLATE "C",
  address_fingerprint pg_catalog.text COLLATE "C" NOT NULL DEFAULT '',
  revision pg_catalog.int8 NOT NULL DEFAULT 1 CHECK (revision BETWEEN -9007199254740991 AND 9007199254740990),
  updated_at pg_catalog.text COLLATE "C" NOT NULL,
@@ -49,7 +49,15 @@ CREATE TABLE @schema@."partner_profiles" (
  CHECK ((latitude IS NULL AND longitude IS NULL AND position_source IS NULL AND position_accuracy IS NULL)
   OR (latitude IS NOT NULL AND longitude IS NOT NULL AND latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180
    AND position_source IS NOT NULL AND position_source IN ('manual','gps','geocoding'))),
- CHECK (position_accuracy IS NULL OR (position_accuracy >= 0 AND position_accuracy <> 'NaN'::pg_catalog.float8)),
+ -- One typed legacy boundary: SQL NULL, finite nonnegative REAL, or four recorded quality labels.
+ -- JSON null and other JSON kinds are not SQLite storage NULL.
+ CHECK (position_accuracy IS NULL OR CASE pg_catalog.json_typeof(position_accuracy)
+  WHEN 'number' THEN CASE WHEN pg_catalog.pg_input_is_valid(position_accuracy::pg_catalog.text,'pg_catalog.float8')
+   THEN position_accuracy::pg_catalog.text::pg_catalog.float8 >= 0
+    AND position_accuracy::pg_catalog.text::pg_catalog.float8 < 'Infinity'::pg_catalog.float8
+   ELSE false END
+  WHEN 'string' THEN (position_accuracy #>> '{}') IN ('address','address_approximate','locality_approximate','street_approximate')
+  ELSE false END),
  CHECK (position_source IS DISTINCT FROM 'geocoding' OR (position_provider IS NOT NULL AND position_metadata IS NOT NULL))
 );
 -- customer-statement --

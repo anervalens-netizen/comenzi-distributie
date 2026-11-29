@@ -160,6 +160,8 @@ export async function runCustomerWriteContract(api, fixture) {
   const profile = () =>
     write(
       `INSERT INTO ${a}.partner_profiles(customer_id,latitude,longitude,position_source,position_accuracy,address_fingerprint,revision,updated_at,updated_by) VALUES('customer',45,26,'gps',5,'original',7,'2000-01-01T00:00:00.000Z','regional')`,
+      [],
+      `INSERT INTO ${a}.partner_profiles(customer_id,latitude,longitude,position_source,position_accuracy,address_fingerprint,revision,updated_at,updated_by) VALUES('customer',45,26,'gps',to_json(5::float8),'original',7,'2000-01-01T00:00:00.000Z','regional')`,
     );
   const reset = async () => {
     now = 1000;
