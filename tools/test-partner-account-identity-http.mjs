@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import {createClientSalesFixture} from './client-sales-fixture.mjs';
 
 const base=process.env.PARTNER_QA_ORIGIN||'http://127.0.0.1:3000';
