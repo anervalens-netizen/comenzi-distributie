@@ -8,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 const dir=mkdtempSync(join(tmpdir(),'registration-')),sql=new DatabaseSync(':memory:');
 let pushes=0,beforeBatch;
 globalThis.__registrationPush=()=>pushes++;
-const adapter={prepare(query){return {args:[],bind(...args){this.args=args;return this;},async all(){return {results:sql.prepare(query).all(...this.args)};},async first(){return sql.prepare(query).get(...this.args)||null;},run(){return {meta:sql.prepare(query).run(...this.args)};}};},async batch(statements){if(beforeBatch){const hook=beforeBatch;beforeBatch=undefined;hook();}sql.exec('BEGIN');try{const results=statements.map(s=>s.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
+const adapter={prepare(query){query=typeof query==='string'?query:query.sqlite;return {args:[],bind(...args){this.args=args;return this;},async all(){return {results:sql.prepare(query).all(...this.args)};},async first(){return sql.prepare(query).get(...this.args)||null;},run(){return {meta:sql.prepare(query).run(...this.args)};}};},async batch(statements){if(beforeBatch){const hook=beforeBatch;beforeBatch=undefined;hook();}sql.exec('BEGIN');try{const results=statements.map(s=>s.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
 globalThis.__registrationDb=adapter;
 try{
  sql.exec(`CREATE TABLE customers(id TEXT PRIMARY KEY,warehouse_id TEXT,data TEXT,active INTEGER);

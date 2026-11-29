@@ -3,7 +3,7 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 
 const root=mkdtempSync(join(tmpdir(),'partner-page-cache-'));
 const previous=[process.env.MOBIUP_DATA_DIR,process.env.MOBIUP_ACTIVATIONS_DIR];
@@ -23,7 +23,7 @@ try {
   const built=await build({entryPoints:['lib/activation-partners-page-node.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[{
     name:'count-provider-reads',setup(b){
       b.onResolve({filter:/^\.\/activation-store-node$/},()=>({path:'fixture',namespace:'reader'}));
-      b.onLoad({filter:/.*/,namespace:'reader'},()=>({contents:`export function readActivations(_month,_sites,provider){
+      b.onLoad({filter:/.*/,namespace:'reader'},()=>({contents:`export function readActivationsLocal(_month,_sites,provider){
         globalThis.__providerReads++;globalThis.__duringProviderRead?.(provider);return globalThis.__providerResult?.(provider)??{available:true,revision:'synthetic',partners:{rows:[]}};}`}));
     },
   }]});

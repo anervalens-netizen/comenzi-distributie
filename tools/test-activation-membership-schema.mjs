@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 
 const temporary=mkdtempSync(join(tmpdir(),'activation-membership-boot-'));
 const db=new DatabaseSync(join(temporary,'mobiup.sqlite'));

@@ -6,6 +6,7 @@ import {readDistributionRules} from './distribution-config';
 import {managerFilter, type ManagerFilter} from './manager-scope';
 import {readManagerAiSim0} from './manager-ai-sim0';
 import {managerAiOperations} from './manager-ai-operations';
+import {managerStandLinesQuery} from './manager-ai-report-queries';
 import {managerAiSales,managerAiSalesSiteMode} from './manager-ai-sales';
 import {clientSalesPortfolio,clientPortfolioVersion} from './client-sales-portfolio';
 import {managerAiBillingPoints,readManagerAiBilling,type BillingPoint} from './manager-ai-billing';
@@ -125,12 +126,7 @@ export function managerAiReader(request: Request, scope: AiScope, check: () => P
       case 'stands': {
         const from = bucharestMonthUtcRange(month).start;
         const to = bucharestMonthUtcRange(month).end;
-        const orders = await db().prepare(`SELECT o.number document,o.finalized_at at,json_extract(o.payload,'$.client.name') partner,
-          json_extract(o.payload,'$.warehouseName') warehouse,json_extract(li.value,'$.code') sku,
-          json_extract(li.value,'$.name') product,json_extract(li.value,'$.quantity') units
-          FROM orders o JOIN json_each(o.payload,'$.items') li
-          WHERE o.kind='stand_client' AND o.status='finalized' AND o.finalized_at>=? AND o.finalized_at<?
-          AND (? IS NULL OR o.user_id IN (SELECT value FROM json_each(?))) ORDER BY o.finalized_at,o.number,li.key`)
+        const orders = await db().prepare(managerStandLinesQuery)
           .bind(from,to,...Array(2).fill(scope.filter?JSON.stringify(scope.filter.agentIds):null))
           .all<{document:string;at:string;partner:string|null;warehouse:string|null;sku:string|null;product:string|null;units:number|null}>();
         const day = new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Europe/Bucharest'});

@@ -1,3 +1,7 @@
+import {postgresFirstJsonMember} from './business-json-read';
+import {sqlQuery,safeSqlInteger} from './sql-database';
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {getBusinessProjection,businessReportingVersion} from './business-projection-node';
 import {paginationRevision} from './pagination-revision';
 import {DatabaseSync} from 'node:sqlite';
 import {resolve} from 'node:path';
@@ -54,7 +58,8 @@ export async function clientSalesReconciliation(user:User,params:URLSearchParams
   for(const key of params.keys())if(!['month','page','format','revision'].includes(key)||params.getAll(key).length!==1)fail(400,'Parametru invalid pentru reconcilierea națională.');
   const input=clientSalesParams(new URLSearchParams([...params].filter(([k])=>k!=='format')),now);
   if(params.has('format')&&params.get('format')!=='csv')fail(400,'Format invalid.');
-  const directory=resolve(process.env.MOBIUP_DATA_DIR||'./work/server-data'),generation=fileGeneration(directory),version=await clientPortfolioVersion();
+  const projection=postgresBusinessEnabled()?await getBusinessProjection():undefined;
+  const directory=projection?.directory??resolve(process.env.MOBIUP_DATA_DIR||'./work/server-data'),generation=fileGeneration(directory),version=await clientPortfolioVersion();
   const facts=await sourceFacts(directory,input.month,bucharestToday(now),generation).catch(error=>{
     if(params.has('revision')&&error?.status===503)fail(409,'Sursa paginării nu mai este disponibilă. Reîncepe de la prima pagină.');
     throw error;
@@ -64,8 +69,8 @@ export async function clientSalesReconciliation(user:User,params:URLSearchParams
   // including legacy numeric/boolean values, without decoding unrelated CRM data.
   const current=new Map<string,boolean>();let cursor='';
   for(;;){
-    const rows=(await db().prepare("SELECT id,active,data->'$.cui' cui FROM customers WHERE id>? ORDER BY id LIMIT 512").bind(cursor).all<{id:string;active:number;cui:string|null}>()).results;
-    for(const r of rows){const cui=normalizedCui(String(JSON.parse(r.cui??'null')||''));if(cui&&!isConsumerAccountCode(cui))current.set(cui,!!r.active||current.get(cui)===true);}
+    const rows=(await db().prepare(sqlQuery('read',"SELECT id,active,data->'$.cui' cui FROM customers WHERE id>? ORDER BY id LIMIT 512",`SELECT id,active,(${postgresFirstJsonMember('c.data::json','cui')})::text AS cui FROM application.customers c WHERE id>$1 ORDER BY id COLLATE "C" LIMIT 512`)).bind(cursor).all<{id:string;active:number;cui:string|null}>()).results;
+    for(const r of rows){const cui=normalizedCui(String(JSON.parse(r.cui??'null')||''));if(cui&&!isConsumerAccountCode(cui))current.set(cui,safeSqlInteger(r.active)===1||current.get(cui)===true);}
     if(rows.length<512)break;cursor=rows.at(-1)!.id;await salesYield(check);
   }
   const buckets={raw:empty(),consumer:empty(),linkedCompany:empty(),currentPortfolio:empty(),absent:empty(),inactive:empty(),identity:empty()},exceptions=new Map<string,RevenueException>();
@@ -82,7 +87,7 @@ export async function clientSalesReconciliation(user:User,params:URLSearchParams
     }
     if(i%128===0)await salesYield(check);
   }
-  if(version!==await clientPortfolioVersion()||generation!==fileGeneration(directory))fail(params.has('revision')?409:503,'Portofoliul sau sursa s-au actualizat. Reîncearcă.');
+  if(version!==await clientPortfolioVersion()||generation!==fileGeneration(directory)||projection&&projection.version!==await businessReportingVersion())fail(params.has('revision')?409:503,'Portofoliul sau sursa s-au actualizat. Reîncearcă.');
   const explanation='Reconciliere națională, în bani întregi. Sursă = consumatori + firme asociate + identități neasociate; firme asociate = portofoliu activ actual + firme inactive + firme absente. Istoricul tuturor vânzătorilor, nu vânzări personale ale responsabilului actual. PL ambiguu nu este alocat forțat. Sumele cunoscute exclud valorile lipsă, raportate separat. Absența unei luni importate nu înseamnă zero vânzări.';
   const portfolioRevision=version===null?null:sha256(version);
   const revision=paginationRevision(params,['personal-sales-v2',generation,version,user.id,user.role,user.managerScope,input.month,bucharestToday(now),facts.source,[...current]]);

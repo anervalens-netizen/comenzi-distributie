@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 const dir=mkdtempSync(join(tmpdir(),'customer-counts-')),sqlite=new DatabaseSync(':memory:');
 let customerReads=0,checks=0;
 const equal=(a,b,label)=>{assert.deepEqual(a,b,label);checks++;};
-const adapter={prepare(sql){return {args:[],bind(...args){this.args=args;return this;},async all(){if(sql==='SELECT id,warehouse_id,data FROM customers WHERE active=1')customerReads++;return {results:sqlite.prepare(sql).all(...this.args)};},async first(){return sqlite.prepare(sql).get(...this.args)||null;}};}};
+const adapter={prepare(query){const sql=typeof query==='string'?query:query.sqlite;return {args:[],bind(...args){this.args=args;return this;},async all(){if(sql==='SELECT id,warehouse_id,data FROM customers WHERE active=1')customerReads++;return {results:sqlite.prepare(sql).all(...this.args)};},async first(){return sqlite.prepare(sql).get(...this.args)||null;}};}};
 globalThis.__customerCountDb=adapter;
 const stubs={server:`export const db=()=>globalThis.__customerCountDb;export const isGlobalManager=u=>u.role==='manager'&&u.managerScope==='global';export const requireManager=u=>{if(u.role!=='manager')throw new Error('Forbidden');};export const fail=(status,message)=>{throw new Error(message);};export const textField=x=>typeof x==='string'?x:'';export const requireAgentAccess=async()=>{};`,'push-notifications':`export const sendPartnerRequestPush=()=>{throw new Error('Unexpected push');};`};
 const plugin={name:'isolated-activity',setup(b){b.onResolve({filter:/^\.\/(server|push-notifications)$/},args=>({path:args.path.slice(2),namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'js',contents:stubs[args.path]}));}};

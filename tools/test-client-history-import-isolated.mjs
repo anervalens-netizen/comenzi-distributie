@@ -1,7 +1,7 @@
 // Importer-only integration checks. No network, shared dist, application DB or real resources.
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync,readdirSync,rmSync,symlinkSync,renameSync,utimesSync,openSync,ftruncateSync,closeSync,copyFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -34,6 +34,8 @@ const manager={id:'synthetic-manager',role:'manager',profileVersion:'1',managerS
 const cookie='mobiup_session=synthetic-history-token';
 let children=[];
 try{
+ // Preserve actual external modules for the relocated worker graph.
+ symlinkSync(join(repo,'node_modules'),join(temp,'node_modules'),'dir');
  await build({entryPoints:[join(repo,'lib/client-history-import-jobs.ts')],outfile:join(temp,'jobs.mjs'),bundle:true,platform:'node',format:'esm'});
  await build({entryPoints:[join(repo,'lib/client-history-import-node.ts')],outfile:join(temp,'api.mjs'),bundle:true,platform:'node',format:'esm',plugins:[serverStub]});
  await build({entryPoints:[join(repo,'lib/client-history-import-worker.ts')],outfile:join(temp,'client-history-import-worker.mjs'),bundle:true,platform:'node',format:'esm',plugins:[activityStub]});

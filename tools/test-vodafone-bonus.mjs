@@ -4,12 +4,12 @@ import {once} from 'node:events';
 import {Worker} from 'node:worker_threads';
 import {deserialize} from 'node:v8';
 import assert from 'node:assert/strict';
-import {chmodSync,existsSync,mkdtempSync,mkdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,mkdtempSync,mkdirSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import XLSX from 'xlsx';
 
 const root=mkdtempSync(join(tmpdir(),'synthetic-vodafone-bonus-'));
@@ -218,6 +218,8 @@ try {
   // Exercise the installed entrypoint in fresh processes and then request a normal restricted screen.
   const packaged=join(root,'packaged'),workerFile=join(packaged,'vodafone-bonus-worker.mjs');
   mkdirSync(packaged);
+  // The relocated worker keeps its real external runtime dependency closure.
+  symlinkSync(resolve('node_modules'),join(packaged,'node_modules'),'dir');
   await build({entryPoints:['lib/vodafone-bonus-worker.ts'],outfile:workerFile,bundle:true,platform:'node',format:'esm',packages:'external',
     plugins:[{name:'slow-final-projection',setup(builder){
       builder.onLoad({filter:/\/vodafone-bonus-ledger\.ts$/},({path})=>{

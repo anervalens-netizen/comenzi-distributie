@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 import {activationPublicationStamp} from './activation-publication-node';
 import {combinePartnerReports} from './combined-activation-partners';
 import {ActivationPartnerProjectionChanged,portfolioPoint,portfolioSelection,type CombinedPartnerRead,type PortfolioFields} from './activation-portfolio';
-import {readActivations} from './activation-store-node';
+import {readActivationsLocal as readActivations} from './activation-store-node';
 import type {CombinedActivationPartners} from './activation-types';
 
 type PageSet = { report:CombinedActivationPartners; pages:string[]; bytes:number };

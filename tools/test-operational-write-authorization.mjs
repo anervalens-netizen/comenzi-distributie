@@ -110,7 +110,7 @@ try{
  db.prepare=query=>{
   const wrap=statement=>new Proxy(statement,{get(target,key){
    if(key==='bind')return(...args)=>wrap(target.bind(...args));
-   if(key==='run'&&/^(UPDATE orders|INSERT OR IGNORE INTO orders|UPDATE settings SET value=|DELETE FROM settings WHERE key=|INSERT OR IGNORE INTO settings\(key,value\)|INSERT INTO settings\(key,value\) SELECT 'transfer-mail-v1')/.test(query))return async(...args)=>{trip();return target.run(...args);};
+   if(key==='run'&&/^(UPDATE orders|INSERT OR IGNORE INTO orders|UPDATE settings SET value=|DELETE FROM settings WHERE key=|INSERT OR IGNORE INTO settings\(key,value\)|INSERT INTO settings\(key,value\) SELECT 'transfer-mail-v1')/.test(typeof query==='string'?query:query.sqlite))return async(...args)=>{trip();return target.run(...args);};
    const value=target[key];return typeof value==='function'?value.bind(target):value;
   }});return wrap(originalPrepare(query));
  };
@@ -147,7 +147,7 @@ try{
    reset();const [method,path,body]=operation();let atWrite;
    beforeMutation=()=>{revoke(actor);atWrite=snapshot();};
    const result=await call(method,path,actor,body);
-   assert.equal(beforeMutation,null,`${name}/${reason} reached a real mutation`);
+   assert.equal(beforeMutation,null,`${name}/${reason} reached a real mutation: ${JSON.stringify(result)}`);
    assert.equal(result.status,409,`${name}/${reason}: ${JSON.stringify(result)}`);
    const after=snapshot();
    // A finalization prepares its export before the guard; rejection removes it.

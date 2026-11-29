@@ -5,7 +5,7 @@ import {mkdirSync,mkdtempSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 const root=resolve('work/qa'),historyDir=join(root,'client-history'),temp=mkdtempSync(join(tmpdir(),'activity-http-'));
 if(existsSync(historyDir))throw new Error('Test requires absent isolated history fixture.');
 const app=new DatabaseSync(join(root,'mobiup.sqlite')),sessions={};

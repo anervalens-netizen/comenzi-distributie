@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {historicalSalesGeneration} from './historical-sales.ts';
 import { existsSync, statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -134,4 +136,6 @@ function runtimeIdentity(): Identity {
     return { revision, dataPath: salesDatabasePath, fileStamp: before === fileStamp ? fileStamp+'|'+historyStamp : `unstable:${randomUUID()}` };
   } finally { db.close(); }
 }
-export const getSalesViewRuntime = createSalesViewRuntime({ identity: runtimeIdentity });
+const localSalesViewRuntime = createSalesViewRuntime({ identity: runtimeIdentity });
+export const getSalesViewRuntime:typeof localSalesViewRuntime=(...args)=>postgresBusinessEnabled()
+  ?requestBusinessReport<SalesView>('sales-view',args):localSalesViewRuntime(...args);

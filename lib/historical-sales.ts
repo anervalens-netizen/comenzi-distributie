@@ -6,8 +6,8 @@ import {isTrSalesLocation,salesLocationKey,salesSiteKey,type SalesScope} from '.
 import {salesProductPresentation,createSalesProductClassifier,type SalesCatalogEntry} from './sales-classification.ts';
 import type {SalesView,SalesProduct,SalesAggregate} from './sales-types';
 
-export const historicalSalesPath=()=>resolve(process.env.MOBIUP_DATA_DIR||'./work/server-data','client-history','client-sales-history.sqlite');
-export const historicalSalesGeneration=()=>historyFileGeneration(historicalSalesPath())||'missing';
+export const historicalSalesPath=(directory?:string)=>resolve(directory??(process.env.MOBIUP_DATA_DIR||'./work/server-data'),'client-history','client-sales-history.sqlite');
+export const historicalSalesGeneration=(directory?:string)=>historyFileGeneration(historicalSalesPath(directory))||'missing';
 
 /** ERP SiteId is not a sales SiteCode. Only exact, unique location evidence from
  * the authoritative sales source can supply that code; never infer from a name. */
@@ -28,10 +28,10 @@ export type HistoricalSalesLine = {
  quantity:number;valueCents:number|null;
 };
 export function* iterateHistoricalSalesMonth(
- month:string,scope:SalesScope|undefined,sales:DatabaseSync|null,
+ month:string,scope:SalesScope|undefined,sales:DatabaseSync|null,directory?:string,
 ):Generator<HistoricalSalesLine,{importedAt:string|null;through:string}|null> {
- const file=historicalSalesPath();if(!existsSync(file))return null;
- const before=historicalSalesGeneration(),c=new DatabaseSync(file,{readOnly:true});
+ const file=historicalSalesPath(directory);if(!existsSync(file))return null;
+ const before=historicalSalesGeneration(directory),c=new DatabaseSync(file,{readOnly:true});
  try{
  c.exec('BEGIN;');
  const fields=new Set(c.prepare('PRAGMA table_info(history_rows)').all().map(r=>r.name));if(!['site_id','tr','article_type','category','quantity_micros','value_cents'].every(k=>fields.has(k)))return null;
@@ -59,7 +59,7 @@ export function* iterateHistoricalSalesMonth(
    valueCents:row.value_cents===null?null:Number(row.value_cents)};
  }
  c.exec('COMMIT;');
- if(before!==historicalSalesGeneration())throw new HistoricalSalesChangedError('Istoricul s-a modificat. Reîncarcă raportul.');
+ if(before!==historicalSalesGeneration(directory))throw new HistoricalSalesChangedError('Istoricul s-a modificat. Reîncarcă raportul.');
  return {importedAt:imports.map(r=>String(r.imported_at)).sort().at(-1)||null,through:new Date(Date.parse(next)-86400000).toISOString().slice(0,10)};
  }finally{c.close();}
 }

@@ -16,7 +16,7 @@ const sqlite=new DatabaseSync(':memory:');
 let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 const equal=(actual,expected,label)=>{assert.deepEqual(actual,expected,label);checks++;};
-const adapter={prepare(sql){return {args:[],bind(...args){this.args=args;return this;},async all(){return {results:sqlite.prepare(sql).all(...this.args)};},async first(){return sqlite.prepare(sql).get(...this.args)||null;},async run(){return this.execute();},execute(){return {meta:sqlite.prepare(sql).run(...this.args)};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=statements.map(s=>s.execute());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
+const adapter={prepare(sql){sql=typeof sql==='string'?sql:sql.sqlite;return {args:[],bind(...args){this.args=args;return this;},async all(){return {results:sqlite.prepare(sql).all(...this.args)};},async first(){return sqlite.prepare(sql).get(...this.args)||null;},async run(){return this.execute();},execute(){return {meta:sqlite.prepare(sql).run(...this.args)};}};},async batch(statements){sqlite.exec('BEGIN');try{const result=statements.map(s=>s.execute());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
 globalThis.__r2Db=adapter;
 const unused=names=>names.map(name=>`export const ${name}=()=>{throw new Error('Unexpected infrastructure call: ${name}');};`).join('\n');
 const stubs={
@@ -50,6 +50,8 @@ const serverPlugin={name:'synthetic-infrastructure',setup(b){
 async function load(entry,plugins,name=entry.replace(/\W/g,'_')){const outfile=join(dir,name+'.mjs');await build({entryPoints:[entry],outfile,bundle:true,platform:'node',format:'esm',banner:{js:"import {createRequire as fixtureRequire} from 'node:module';const require=fixtureRequire(import.meta.url);"},plugins,logLevel:'silent'});return import(pathToFileURL(outfile));}
 const noOp=()=>{};
 try {
+  const {cloudflareApplicationDatabase}=await load('lib/application-database-cloudflare.ts',[]);
+  globalThis.__r2Db=cloudflareApplicationDatabase(adapter);
   for(const file of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())sqlite.exec(readFileSync(join('drizzle',file),'utf8'));
   sqlite.prepare('INSERT INTO settings VALUES(?,?)').run('seed-v1','1');
   const accounts=[['regional','manager',null,1,'assigned'],['global','manager',null,1,'global'],['region-b','manager',null,1,'assigned'],['a','agent','w-a',1,'assigned'],['a-shared','agent','w-a',1,'assigned'],['inactive','agent','w-inactive',0,'assigned'],['b','agent','w-b',1,'assigned']];

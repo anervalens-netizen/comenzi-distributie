@@ -6,6 +6,10 @@ import leaveNotificationsSchema from '@/drizzle/0012_leave_notifications.sql?raw
 import portfolioReadModelSchema from '@/drizzle/0009_portfolio_read_model.sql?raw';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {writeAuthority} from './request-write-context';
+import type {ApplicationDatabase, ApplicationStatement} from './application-database';
+import type {SqlQuery} from './sql-database';
+import {postgresApplicationDatabase} from './application-database-node';
+import {getBusinessRuntime, postgresBusinessEnabled} from './business-runtime-node';
 import { mkdirSync, renameSync } from 'node:fs';
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { resolve, dirname, sep } from 'node:path';
@@ -19,7 +23,9 @@ import partnerMapIndex from '@/drizzle/0008_partner_map_index.sql?raw';
 import orderListRevisionSchema from '@/drizzle/0010_order_list_revision.sql?raw';
 
 export const runtimeKind = 'node';
-export { operationalStatus } from './operational-status-node';
+import {operationalStatus as sqliteOperationalStatus} from './operational-status-node';
+import {postgresOperationalStatus} from './operational-status-postgres';
+export const operationalStatus=()=>postgresBusinessEnabled()?postgresOperationalStatus():sqliteOperationalStatus();
 const dataDirectory = resolve(process.env.MOBIUP_DATA_DIR || './work/server-data');
 let connection: DatabaseSync | undefined;
 function verifyDatabase(candidate:DatabaseSync){
@@ -39,6 +45,7 @@ function applyRevisionTriggers(db:DatabaseSync) {
 }
 
 function sqlite() {
+  if (postgresBusinessEnabled()) throw new Error('SQLite application storage is disabled by the explicit PostgreSQL selector');
   if (connection) return connection;
   mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
   const candidate = new DatabaseSync(resolve(dataDirectory, 'mobiup.sqlite'));
@@ -121,8 +128,9 @@ function writeTransaction<T>(action:()=>T):T {
   }
 }
 class Statement {
-  constructor(readonly sql: string, readonly parameters: SQLInputValue[] = []) {}
-  bind(...parameters: SQLInputValue[]) { return new Statement(this.sql, parameters); }
+  constructor(readonly sql: string, readonly parameters: SQLInputValue[] = [], readonly conditional=false) {}
+  bind(...parameters: SQLInputValue[]) { return new Statement(this.sql, parameters, this.conditional); }
+  whenPreviousChanged() { return new Statement(this.sql, this.parameters, true); }
   execute() {
     const db = sqlite();
     const results = db.prepare(this.sql).all(...this.parameters);
@@ -136,7 +144,7 @@ class Statement {
   }
   async run() { return writeAuthority.getStore()?writeTransaction(()=>this.execute()):this.execute(); }
 }
-const database = {
+const sqliteDatabase = {
   // data_version observes commits by other connections; total_changes observes all
   // writes through this connection (including batches/triggers). No guessed TTL.
   async readVersion() {
@@ -144,10 +152,25 @@ const database = {
     return JSON.stringify([connection.prepare('PRAGMA data_version').get()!.data_version, connection.prepare('SELECT total_changes() n').get()!.n]);
   },
   async portfolioReadVersion(){return JSON.stringify(sqlite().prepare('SELECT data_revision,scope_revision FROM portfolio_revision WHERE id=1').get());},
-  prepare: (sql: string) => new Statement(sql),
+  prepare: (sql: string | SqlQuery) => new Statement(typeof sql==='string'?sql:sql.sqlite),
   async batch(statements: Statement[]) {
-    return writeTransaction(()=>statements.map(statement=>statement.execute()));
+    return writeTransaction(()=>{
+      const results:ReturnType<Statement['execute']>[]=[];
+      for(const statement of statements){
+        if(statement.conditional&&!results.length)throw new Error('Missing batch dependency');
+        results.push(statement.conditional&&results.at(-1)!.meta.changes!==1?{success:true,results:[],meta:{changes:0}}:statement.execute());
+      }
+      return results;
+    });
   },
+};
+const pgDatabase=postgresApplicationDatabase(getBusinessRuntime);
+const selectedDatabase=()=>postgresBusinessEnabled()?pgDatabase:sqliteDatabase as unknown as ApplicationDatabase;
+const database:ApplicationDatabase={
+  prepare:query=>selectedDatabase().prepare(query),
+  batch:<T=Record<string,unknown>>(statements:ApplicationStatement[])=>selectedDatabase().batch<T>(statements),
+  readVersion:()=>selectedDatabase().readVersion!(),
+  portfolioReadVersion:()=>selectedDatabase().portfolioReadVersion!(),
 };
 const excelMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 function objectPath(key: string) {
@@ -170,11 +193,17 @@ const files = {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(temporary, new Uint8Array(value), { mode: 0o600 });
     try {
-      if(writeAuthority.getStore())writeTransaction(()=>renameSync(temporary,path));
+      if(postgresBusinessEnabled()){
+        if(!/^templates\/(accesorii|standuri)\.xlsx$/.test(key))throw new Error('PostgreSQL order exports require the durable export lifecycle');
+        const authority=writeAuthority.getStore()?.postgresql;
+        if(!authority)throw new Error('Missing PostgreSQL file publication authority');
+        await getBusinessRuntime().database.write(async()=>{renameSync(temporary,path);},authority);
+      }
+      else if(writeAuthority.getStore())writeTransaction(()=>renameSync(temporary,path));
       else renameSync(temporary,path);
     } finally { await rm(temporary,{force:true}); }
   },
   async delete(key: string) { await rm(objectPath(key), { force: true }); },
 };
 // The application uses only prepare/batch and get/put/delete from these bindings.
-export const env = { DB: database as unknown as D1Database, FILES: files as unknown as R2Bucket };
+export const env = { DB: database, FILES: files as unknown as R2Bucket };

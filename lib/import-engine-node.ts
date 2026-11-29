@@ -2,7 +2,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {chmod,lstat,mkdir,open,readFile,rename,rm,statfs} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
-import {importAuthorization,withImportAuthorization} from './import-write-authorization';
+import {importAuthorization} from './import-write-authorization';
+import {withBusinessImportAuthorization} from './business-import-authorization';
 import {fail,jsonBody,requireManager,response} from './server';
 import {importCatalog} from './import-catalog';
 import type {User} from './types';
@@ -80,7 +81,7 @@ export async function importsJobs(req:Request,user:User){
   const requestFile=await open(join(temporary,'request.json'),'wx',0o600);
   try{await requestFile.writeFile(JSON.stringify(frozen));await requestFile.sync();}finally{await requestFile.close();}
   const staging=await open(temporary,'r');try{await staging.sync();}finally{await staging.close();}
-  withImportAuthorization(req,user,()=>{});
+  await withBusinessImportAuthorization(req,user,()=>{});
   try{await rename(temporary,target);}catch(error){
    if(!['EEXIST','ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code||''))throw error;
    const previous=JSON.parse(await readFile(join(target,'request.json'),'utf8'));
@@ -101,14 +102,14 @@ export async function importsJob(req:Request,user:User,id:string,part?:string){
   if(String(job.kind).startsWith('sim_')&&user.managerScope!=='global')fail(403,'Importul SIM necesită acces de manager global.');
   const body=await jsonBody(req);
   if(typeof body.request_id!=='string'||!uuid.test(body.request_id)||typeof body.preview_hash!=='string'||!body.options||typeof body.options!=='object'||Array.isArray(body.options))fail(400,'Previzualizare invalidă.');
-  withImportAuthorization(req,user,()=>{});
+  await withBusinessImportAuthorization(req,user,()=>{});
   return response(await engine('/v1/jobs/'+id+'/preview','POST',{request_id:body.request_id,preview_hash:body.preview_hash,options:body.options,actor:actor(user),authorization:importAuthorization(req,user)}),202);
  }
  if(req.method==='POST'&&part==='commit'){
   if(job.actor?.id!==user.id)fail(403,'Importul poate fi confirmat doar de autor.');
   if(String(job.kind).startsWith('sim_')&&user.managerScope!=='global')fail(403,'Importul SIM necesită acces de manager global.');
   const body=await jsonBody(req);if(typeof body.preview_hash!=='string'||!body.options||typeof body.options!=='object'||Array.isArray(body.options))fail(400,'Confirmare invalidă.');
-  withImportAuthorization(req,user,()=>{});
+  await withBusinessImportAuthorization(req,user,()=>{});
   return response(await engine('/v1/jobs/'+id+'/commit','POST',{preview_hash:body.preview_hash,options:body.options,actor:actor(user),authorization:importAuthorization(req,user)}),202);
  }
  return fail(404,'Importul nu a fost găsit.');

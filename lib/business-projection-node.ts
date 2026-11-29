@@ -1,0 +1,336 @@
+import { DatabaseSync } from 'node:sqlite';
+import { constants, chmodSync, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
+  statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { getBusinessRuntime } from './business-runtime-node';
+import { safeSqlInteger, sqlQuery, type SqlReader, type SqlValue } from './sql-database';
+import { businessStatement } from './business-sql';
+import { businessRowByteLimit } from './business-resource-bounds';
+import { readHistoryGeneration } from './business-history';
+import { readBusinessSourceState, sourceDigest, sourceSchemaVersion, type BusinessSourceState } from './business-source-state';
+import { BUSINESS_PROJECTION_VERSION, PROJECTION_PATHS, REPORT_SCHEMA_KEYS, REPORT_SETTING_KEYS, REPORT_SETTING_PREFIXES, projectedTable, storageIdentifier,
+  type StorageColumn, type StorageSchema, type StorageTable } from './business-projection-contract';
+import { historyFileGeneration, historyLogicalRevision } from './history-source-generation';
+import type { BusinessDatabaseKey } from './business-runtime';
+
+const GIB = 1024 ** 3;
+const reserveBytes = 40 * GIB;
+const byteLimit = 64 * GIB;
+const batchRows = 512;
+const batchBytes = 2 * 1024 ** 2;
+type Component = {key: BusinessDatabaseKey; version: string; path: string; bytes: number; sha256:string};
+export type BusinessProjection = Readonly<{directory: string; version: string; state: BusinessSourceState;
+  components: readonly Component[]; historyGeneration: string}>;
+
+/** Explicit typed conversion, without a global PostgreSQL parser or JSON coercion. */
+export function projectionValue(column: StorageColumn, value: unknown): SqlValue {
+  if (value === null) { if (!column.nullable) throw new Error('Unexpected projection NULL'); return null; }
+  if (column.affinity === 'text' && typeof value === 'string') return value;
+  if (column.affinity === 'blob' && value instanceof Uint8Array) {
+    // Node 22 can return a zero-length SQLite BLOB with a null backing pointer.
+    // Rebinding that view stores SQL NULL. A fresh empty buffer preserves BLOB.
+    return value.byteLength === 0 ? new Uint8Array(0) : value;
+  }
+  if (column.affinity === 'real' && typeof value === 'number' && Number.isFinite(value)) return value;
+  if (column.affinity === 'integer') {
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
+    if (typeof value === 'bigint' || typeof value === 'string' && /^-?(0|[1-9][0-9]*)$/.test(value)) {
+      const integer = BigInt(value);
+      if (integer >= -BigInt('9223372036854775808') && integer < BigInt('9223372036854775808')) return integer;
+    }
+  }
+  throw new Error('Projection value does not match its qualified storage contract');
+}
+
+function capacity(directory: string, extra = 0) {
+  const disk = statfsSync(directory, {bigint: true});
+  if (disk.bavail * disk.bsize < BigInt(reserveBytes + extra)) throw new Error('Reporting projection disk reserve would be exceeded');
+}
+async function hashFile(path:string){const digest=createHash('sha256');for await(const part of createReadStream(path))digest.update(part);return digest.digest('hex');}
+function managedBytes(root:string){
+  let total=0,entries=0;const inodes=new Set<string>();
+  const scan=(path:string,depth:number)=>{
+    if(!existsSync(path))return;
+    for(const name of readdirSync(path)){
+      if(++entries>100_000)throw Error('Reporting cache inventory exceeded bound');
+      const file=join(path,name),s=lstatSync(file);if(s.isSymbolicLink())continue;
+      if(s.isDirectory()){if(depth>0)scan(file,depth-1);continue;}
+      const identity=s.dev+':'+s.ino;if(!inodes.has(identity)){inodes.add(identity);total+=s.size;}
+    }
+  };
+  for(const folder of ['components','collections','building'])scan(join(root,folder),4);
+  return total;
+}
+/** Only disposable cache entries are removed. In-flight reads are bounded to 11 minutes. */
+function pruneCache(root:string,current:string){
+  const cutoff=Date.now()-30*60_000,used=new Set<string>();
+  const collections=join(root,'collections');
+  if(existsSync(collections))for(const name of readdirSync(collections)){
+    if(/^\.building-[a-f0-9-]{36}$/.test(name)){
+      const path=join(collections,name),s=lstatSync(path);if(s.isDirectory()&&!s.isSymbolicLink()&&s.mtimeMs<cutoff)rmSync(path,{recursive:true});continue;
+    }
+    if(!/^[a-f0-9]{64}$/.test(name))continue;
+    const folder=join(collections,name),entry=lstatSync(folder);if(!entry.isDirectory()||entry.isSymbolicLink())continue;
+    if(name!==current&&entry.mtimeMs<cutoff){rmSync(folder,{recursive:true});continue;}
+    const ready=JSON.parse(readFileSync(join(folder,'ready.json'),'utf8'));
+    if(!Array.isArray(ready.components))throw Error('Invalid reporting cache receipt');
+    for(const item of ready.components)used.add(item.key+'-'+item.version);
+  }
+  const components=join(root,'components');
+  if(existsSync(components))for(const name of readdirSync(components)){
+    if(!/^[a-z_]+-[a-f0-9]{64}$/.test(name)||used.has(name))continue;
+    const folder=join(components,name),entry=lstatSync(folder);
+    if(entry.isDirectory()&&!entry.isSymbolicLink()&&entry.mtimeMs<cutoff)rmSync(folder,{recursive:true});
+  }
+  const building=join(root,'building');
+  if(existsSync(building))for(const name of readdirSync(building)){
+    if(!/^[a-f0-9-]{36}$/.test(name))continue;
+    const path=join(building,name),s=lstatSync(path);if(s.isDirectory()&&!s.isSymbolicLink()&&s.mtimeMs<cutoff)rmSync(path,{recursive:true});
+  }
+}
+function rootPath() {
+  const configured = process.env.MOBIUP_PG_PROJECTION_DIR;
+  if (!configured || !isAbsolute(configured)) throw new Error('Explicit private PostgreSQL projection directory required');
+  const root = resolve(configured);
+  if (root === resolve(process.env.MOBIUP_DATA_DIR || './work/server-data') || root === '/') {
+    throw new Error('Reporting projections must be separate from authoritative files');
+  }
+  mkdirSync(root, {recursive: true, mode: 0o700});
+  const info = lstatSync(root);
+  if (!info.isDirectory()||info.isSymbolicLink()||(info.mode & 0o077) !== 0 || info.uid !== process.getuid?.()) throw new Error('Reporting projection directory must be private');
+  capacity(root);
+  return root;
+}
+function schemaTable(schema: StorageSchema, table: StorageTable) {
+  return storageIdentifier(schema.key) + '.' + storageIdentifier(table.name);
+}
+
+/** Streaming keyset batches stay inside the caller's REPEATABLE READ snapshot. */
+export async function exportProjectionTable(transaction: SqlReader, schema: StorageSchema,
+  table: StorageTable, target: DatabaseSync, checkCapacity: () => void = () => {}) {
+  const columns = table.columns.map(column => storageIdentifier(column.name));
+  const names = columns.join(',');
+  const filter=schema.key==='application'&&table.name==='settings'?
+    '(key IN ('+REPORT_SETTING_KEYS.map(key=>"'"+key+"'").join(',')+') OR '+REPORT_SETTING_PREFIXES.map(prefix=>"key LIKE '"+prefix+"%'").join(' OR ')+')':'';
+  // Measure logical field lengths on the server BEFORE fetching values. TOAST
+  // pointers and row-count-only limits cannot bound the driver's decoded batch.
+  // The measurement and every fetch share the caller's immutable RR snapshot.
+  const rowSize=table.columns.map(column=>column.affinity==='text'||column.affinity==='blob'
+    ?`COALESCE(pg_catalog.octet_length(${storageIdentifier(column.name)})::bigint,0)+32`
+    :'64').join('+');
+  const bound=await transaction.query(sqlQuery('read','SELECT 0 WHERE 0',
+    `SELECT COALESCE(MAX(${rowSize}),0)::text AS maximum_row_bytes FROM ${schemaTable(schema,table)}${filter?' WHERE '+filter:''}`));
+  const maximum=safeSqlInteger(bound.rows[0]?.maximum_row_bytes);
+  if(maximum<0||maximum>businessRowByteLimit(schema.key,table.name))throw Error('Reporting row exceeded its byte bound');
+  const perFetch=Math.max(1,Math.min(batchRows,Math.floor(batchBytes/Math.max(1,maximum))));
+  const insert = target.prepare(`INSERT INTO ${storageIdentifier(table.name)}(${names}) VALUES(${columns.map(() => '?').join(',')})`);
+  const hasKey = table.primaryKey.length > 0 && table.primaryKey.every(key => !table.columns.find(column => column.name === key)!.nullable);
+  if(!hasKey){
+    // Heap locations are used ONLY as an iteration cursor inside this pinned
+    // snapshot. They never become a business key, cache version or receipt.
+    // Bounded page ranges preserve all duplicate/NULL rows without OFFSET scans.
+    const alias='__comenzi_projection_ctid';if(table.columns.some(c=>c.name===alias))throw Error('Reserved projection cursor name');
+    await transaction.query(sqlQuery('read','SELECT 0 WHERE 0',`SELECT ${names} FROM ${schemaTable(schema,table)} WHERE FALSE`));
+    const size=await transaction.query(sqlQuery('read','SELECT 0 WHERE 0',
+      "SELECT ((pg_catalog.pg_relation_size($1::pg_catalog.regclass)+pg_catalog.current_setting('block_size')::bigint-1)/pg_catalog.current_setting('block_size')::bigint)::text AS pages"),[schemaTable(schema,table)]);
+    const pages=safeSqlInteger(size.rows[0]?.pages);if(pages<0)throw Error('Invalid reporting table size');
+    let count=0;
+    for(let block=0;block<pages;block+=128){
+      let after='('+block+',0)';const upper=''+(block+128);
+      for(;;){
+        const result=await transaction.query(sqlQuery('read','SELECT 0 WHERE 0',
+          `SELECT ${names},ctid::text AS ${storageIdentifier(alias)} FROM ${schemaTable(schema,table)} WHERE ctid>$1::tid AND ctid<$2::tid${filter?' AND '+filter:''} ORDER BY ctid LIMIT ${perFetch}`),[after,'('+upper+',0)']);
+        for(const row of result.rows)insert.run(...table.columns.map(column=>projectionValue(column,row[column.name])));
+        count+=result.rows.length;checkCapacity();
+        if(result.rows.length<perFetch)break;
+        const next=result.rows.at(-1)![alias];if(typeof next!=='string'||!/^\([0-9]+,[0-9]+\)$/.test(next)||next===after)throw Error('Invalid transient reporting cursor');
+        after=next;await yieldTurn();
+      }
+      await yieldTurn();
+    }
+    return count;
+  }
+  const keys = hasKey ? table.primaryKey : [];
+  let last: SqlValue[] | undefined, count = 0;
+  for (;;) {
+    const statement = businessStatement('read', (_dialect, bind) => {
+      const predicates=[...(last?[`(${keys.map(storageIdentifier).join(',')}) > (${last.map(bind).join(',')})`]:[]),...(filter?[filter]:[])];
+      const after=predicates.length?' WHERE '+predicates.join(' AND '):'';
+      const order = (hasKey ? keys.map(storageIdentifier) : columns).join(',');
+      // The bounded OFFSET path is only for small projection tables without an identity.
+      return `SELECT ${names} FROM ${schemaTable(schema, table)}${after} ORDER BY ${order} LIMIT ${perFetch}`
+        + (!hasKey ? ' OFFSET ' + count : '');
+    });
+    const result = await transaction.query(statement.query, statement.values);
+    for (const row of result.rows) insert.run(...table.columns.map(column => projectionValue(column, row[column.name])));
+    count += result.rows.length;
+    if (!hasKey && count > 100_000) throw new Error('Large projection table requires an approved streaming identity');
+    checkCapacity();
+    if (result.rows.length < perFetch) break;
+    if (hasKey) last = keys.map(key => projectionValue(table.columns.find(column => column.name === key)!, result.rows.at(-1)![key]));
+    await yieldTurn();
+  }
+  return count;
+}
+
+const checkedComponents = new Map<string, {size: number; mtime: number}>();
+async function existingComponent(path: string, version: string): Promise<Component | undefined> {
+  try {
+    const receipt = JSON.parse(readFileSync(join(dirname(path), 'receipt.json'), 'utf8')) as Component & {format: string};
+    const stat = statSync(path);
+    if (receipt.format !== BUSINESS_PROJECTION_VERSION || receipt.version !== version || receipt.bytes !== stat.size
+      || (stat.mode & 0o222) !== 0 || !/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error('Invalid reporting component');
+    const checked = checkedComponents.get(path);
+    if (!checked || checked.size !== stat.size || checked.mtime !== stat.mtimeMs) {
+      if(await hashFile(path)!==receipt.sha256)throw new Error('Reporting component checksum differs');
+      const database = new DatabaseSync(path, {readOnly: true});
+      try { if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Reporting component integrity failed'); }
+      finally { database.close(); }
+      checkedComponents.set(path, {size: stat.size, mtime: stat.mtimeMs});
+    }
+    return {...receipt, path};
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+async function component(transaction: SqlReader, root: string, state: BusinessSourceState, schema: StorageSchema): Promise<Component> {
+  const version = sourceSchemaVersion(state, schema.key);
+  const finalDirectory = join(root, 'components', schema.key + '-' + version);
+  const finalPath = join(finalDirectory, 'data.sqlite');
+  const existing = await existingComponent(finalPath, version);
+  if (existing) return existing;
+  const directory = join(root, 'building', randomUUID());
+  mkdirSync(directory, {recursive: true, mode: 0o700});
+  const path = join(directory, 'data.sqlite');
+  const database = new DatabaseSync(path);
+  const tables = schema.tables.map(table => projectedTable(schema, table)).filter((table): table is StorageTable => !!table);
+  const tableNames = new Set(tables.map(table => table.name));
+  let published = false;
+  try {
+    database.exec('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA foreign_keys=OFF; PRAGMA cache_size=-4096; BEGIN');
+    for (const table of tables) {
+      if (schema.key === 'application' && table.name === 'users') {
+        database.exec(`CREATE TABLE users(${table.columns.map(column => storageIdentifier(column.name) + ' ' + column.affinity.toUpperCase()).join(',')})`);
+      } else {
+        const definition = schema.objects.find(object => object.type === 'table' && object.name === table.name);
+        if (!definition) throw new Error('Missing reporting table definition');
+        database.exec(definition.sql);
+      }
+      await exportProjectionTable(transaction, schema, table, database, () => {
+        const bytes = statSync(path).size;
+        if (bytes > byteLimit || managedBytes(root)>byteLimit) throw new Error('Reporting cache exceeds its size limit');
+        capacity(root);
+      });
+    }
+    for (const object of schema.objects) {
+      if (object.type === 'table' || !tableNames.has(object.table) && object.type !== 'view') continue;
+      if (schema.key === 'application' && (object.type !== 'index' || object.table === 'users')) continue;
+      database.exec(object.sql);
+    }
+    database.exec('COMMIT');
+    if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Exported reporting component is invalid');
+    database.close();
+    const receipt: Component = {key: schema.key, version, path: finalPath, bytes: statSync(path).size,sha256:await hashFile(path)};
+    chmodSync(path, 0o400);
+    writeFileSync(join(directory, 'receipt.json'), JSON.stringify({format: BUSINESS_PROJECTION_VERSION, ...receipt}), {mode: 0o400, flag: 'wx'});
+    mkdirSync(dirname(finalDirectory), {recursive: true, mode: 0o700});
+    try { renameSync(directory, finalDirectory); published = true; }
+    catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+      const raced = await existingComponent(finalPath, version);
+      if (!raced) throw error;
+      return raced;
+    }
+    return receipt;
+  } finally {
+    try { database.close(); } catch { /* already closed before atomic publication */ }
+    if (!published) rmSync(directory, {recursive: true, force: true});
+  }
+}
+
+/** Only freshness metadata is adapted for the disposable SQLite read model. */
+function adaptHistoryMetadata(directory: string, expectedLogicalGeneration: string) {
+  const history = join(directory, PROJECTION_PATHS.history);
+  const activity = join(directory, PROJECTION_PATHS.partner_activity);
+  const source = new DatabaseSync(history, {readOnly: true});
+  const snapshot = new DatabaseSync(activity);
+  try {
+    const row = snapshot.prepare("SELECT value FROM meta WHERE key='snapshot'").get();
+    if (!row || typeof row.value !== 'string') throw new Error('Missing activity projection metadata');
+    const metadata = JSON.parse(row.value);
+    if (metadata.sourceLogicalRevision !== expectedLogicalGeneration) throw new Error('PostgreSQL activity projection is stale');
+    source.exec('BEGIN');
+    const logical = historyLogicalRevision(source), generation = historyFileGeneration(history);
+    if (!logical || !generation) throw new Error('Disposable history revision is unavailable');
+    metadata.sourceLogicalRevision = logical;
+    metadata.sourceGeneration = generation;
+    snapshot.prepare("UPDATE meta SET value=? WHERE key='snapshot'").run(JSON.stringify(metadata));
+  } finally { source.close(); snapshot.close(); }
+  chmodSync(activity, 0o400);
+}
+
+let flight: Promise<BusinessProjection> | undefined;
+/** All ten source versions and every exported row come from one database snapshot. */
+export function getBusinessProjection(): Promise<BusinessProjection> {
+  if (flight) return flight;
+  flight = buildProjection().finally(() => { flight = undefined; });
+  return flight;
+}
+async function buildProjection(): Promise<BusinessProjection> {
+  const root = rootPath(), runtime = getBusinessRuntime();
+  return runtime.database.read(async transaction => {
+    const state = await readBusinessSourceState(transaction);
+    const historyGeneration = await readHistoryGeneration(transaction, runtime.schemas);
+    const version = sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));
+    const final = join(root, 'collections', version);
+    const components: Component[] = [];
+    const result = {directory: final, version, state, components, historyGeneration};
+    if (existsSync(join(final, 'ready.json'))) {
+      const ready = JSON.parse(readFileSync(join(final, 'ready.json'), 'utf8'));
+      if (ready.version !== version || ready.historyGeneration !== historyGeneration||!Array.isArray(ready.components)||ready.components.length!==REPORT_SCHEMA_KEYS.length) throw new Error('Invalid reporting collection');
+      for(const key of REPORT_SCHEMA_KEYS){
+        const expected=sourceSchemaVersion(state,key),path=join(root,'components',key+'-'+expected,'data.sqlite');
+        const item=await existingComponent(path,expected);if(!item||item.key!==key)throw new Error('Reporting collection component missing');components.push(item);
+      }
+      const now=new Date();utimesSync(final,now,now);return result;
+    }
+    // A database-local builder lock bounds aggregate work across HTTP/import
+    // processes. It is independent from the mandatory business WRITE lock.
+    // Connection loss releases it; no stale PID files or unsafe lock takeover.
+    const admission = await transaction.query(sqlQuery('read', 'SELECT 0 AS admitted',
+      'SELECT pg_catalog.pg_try_advisory_xact_lock(1129270605,2) AS admitted'));
+    if (admission.rows[0]?.admitted !== true) throw new Error('Reporting projection is being prepared');
+    pruneCache(root,version);
+    if(managedBytes(root)>byteLimit)throw new Error('Reporting cache exceeds its size limit');
+    for (const key of REPORT_SCHEMA_KEYS) components.push(await component(transaction, root, state, state.manifest.schemas.find(schema => schema.key === key)!));
+    const directory = join(root, 'collections', '.building-' + randomUUID());
+    mkdirSync(directory, {recursive: true, mode: 0o700});
+    let published = false;
+    try {
+      for (const item of components) {
+        const output = join(directory, PROJECTION_PATHS[item.key]);
+        mkdirSync(dirname(output), {recursive: true, mode: 0o700});
+        if (item.key === 'partner_activity') {
+          copyFileSync(item.path, output, constants.COPYFILE_FICLONE);
+          chmodSync(output, 0o600);
+        } else symlinkSync(item.path, output);
+      }
+      adaptHistoryMetadata(directory, historyGeneration);
+      writeFileSync(join(directory, 'ready.json'), JSON.stringify({format: BUSINESS_PROJECTION_VERSION, version, historyGeneration,components}), {mode: 0o400, flag: 'wx'});
+      try { renameSync(directory, final); published = true; }
+      catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code || '')) throw error; }
+      return result;
+    } finally { if (!published) rmSync(directory, {recursive: true, force: true}); }
+  });
+}
+
+export async function businessReportingVersion(): Promise<string> {
+  return getBusinessRuntime().database.read(async transaction => {
+    const state = await readBusinessSourceState(transaction);
+    return sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));
+  });
+}

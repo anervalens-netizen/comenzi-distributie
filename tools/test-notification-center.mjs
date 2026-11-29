@@ -11,6 +11,7 @@ const sql = new DatabaseSync(':memory:');
 const sessionHash = token => createHash('sha256').update(token).digest('hex');
 globalThis.__notificationDb = {
   prepare(query) {
+    query=typeof query==='string'?query:query.sqlite;
     return {
       args: [],
       bind(...args) { this.args = args; return this; },
@@ -34,6 +35,8 @@ globalThis.__notificationDb = {
 const fixtures = {
   name: 'notification-fixtures',
   setup(bundle) {
+    bundle.onResolve({filter:/^\.\/business-runtime-node$/},()=>({path:'policy',namespace:'notification-policy'}));
+    bundle.onLoad({filter:/.*/,namespace:'notification-policy'},()=>({contents:'export const postgresBusinessEnabled=()=>false;'}));
     bundle.onResolve({ filter: /^\.\/server$/ }, () => ({ path: 'server', namespace: 'notification-fixture' }));
     bundle.onLoad({ filter: /.*/, namespace: 'notification-fixture' }, () => ({
       loader: 'js',

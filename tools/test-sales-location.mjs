@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +9,7 @@ import { createHash,randomUUID } from 'node:crypto';
 
 // Entirely fictional identities and places; reproduce a shared source code without private data.
 const root = process.cwd(), directory = mkdtempSync(resolve(tmpdir(), 'sales-location-'));
+symlinkSync(resolve('node_modules'),resolve(directory,'node_modules'),'dir');
 process.env.MOBIUP_DATA_DIR = directory;
 const app = new DatabaseSync(resolve(directory, 'mobiup.sqlite'));
 app.exec(`CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,role TEXT,active INTEGER,site_code TEXT,warehouse_name TEXT,warehouse_id TEXT,manager_scope TEXT,must_change_password INTEGER NOT NULL DEFAULT 0,profile_revision INTEGER NOT NULL DEFAULT 1);
@@ -37,7 +38,7 @@ const stubs = {
     export const sha256=value=>createHash('sha256').update(value).digest('hex');
     export const sessionToken=req=>req.headers.get('Cookie')?.match(/(?:^|;\\s*)mobiup_session=([^;]+)/)?.[1]||'';
     const connection=new DatabaseSync(resolve(process.env.MOBIUP_DATA_DIR,'mobiup.sqlite'));
-    export const db=()=>({prepare(sql){let args=[];return {bind(...values){args=values;return this},async all(){return {results:connection.prepare(sql).all(...args)}},async first(){return connection.prepare(sql).get(...args)||null}}}});
+    export const db=()=>({prepare(sql){sql=typeof sql==='string'?sql:sql.sqlite;let args=[];return {bind(...values){args=values;return this},async all(){return {results:connection.prepare(sql).all(...args)}},async first(){return connection.prepare(sql).get(...args)||null}}}});
     export class AppError extends Error { constructor(status,message){ super(message); this.status=status; } }; export const catalog=[];export const fail=(code,message)=>{throw new Error(code+': '+message)};
     export const isGlobalManager=user=>user.role==='manager'&&user.managerScope==='global';
     export const requireManager=user=>{if(user.role!=='manager')fail(403,'manager required')};

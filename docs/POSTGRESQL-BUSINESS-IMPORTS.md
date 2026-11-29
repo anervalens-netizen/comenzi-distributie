@@ -1,0 +1,78 @@
+# PostgreSQL business imports
+
+The selected PostgreSQL runtime owns all ten business schemas. The ordinary web
+role cannot write sales ledgers or history/reporting tables. Import execution uses
+an explicit, separate `MOBIUP_POSTGRES_IMPORT_URL` capability. The owner installs
+fixed authorization/mapping functions with a fixed search path and no PUBLIC
+execution privilege. Application startup never creates roles, tables or grants.
+
+## Sales
+
+`SalesRepository` uses the supplied transaction. It preserves signed quantities,
+integer cents, duplicate source lines and the native coverage comparison. Month
+replacement requires the same revision, agent mapping and acknowledgement checks
+as SQLite. The immutable action receipt belongs to the same transaction as the
+rows, month metadata and revision. Integer metadata is converted only at explicit
+application number boundaries; unsafe integers fail.
+
+`importPostgresSales` checks the actor and current mapping under the shared
+business writer lock. Original files are content addressed, checked by SHA256,
+flushed and published before commit. An ambiguous COMMIT retains the source for
+reconciliation. A known rollback may remove only the newly published,
+unreferenced file while holding the same writer lock.
+
+## History and SIM calculations
+
+The existing parsers and calculations run against private, disposable SQLite
+copies exported from a single PostgreSQL snapshot. These files contain no
+sessions, password verifiers or database credentials. They are not authoritative
+business storage. No calculation child connects to PostgreSQL.
+
+Each job has an operating system lock across web and import-engine processes.
+Preview and commit use the same private history inode. Context includes the
+database generation, manifest hash, relevant source revisions, distribution
+rules, frozen input hash and actor. A changed source requires a fresh preview.
+Input files and any original archive needed for an idempotent SIM calculation
+are verified before use.
+
+The typed delta preserves int64, binary values, exact text and finite real values.
+Tables without a usable non-null identity retain duplicate and NULL multiplicity.
+Publication checks the sealed stream hash and counts. Batches are limited by both
+rows and bytes; a row above 32 MiB is refused. Only
+`history.history_references` permits up to 64 MiB per row. Its base64 wire frame
+has a 96 MiB ceiling; ordinary table frames keep 48 MiB. A large row is flushed
+immediately as a single-row statement. The importer applies the delta,
+adopts independently checked derived-history metadata, publishes source archives
+and inserts the action receipt in one authorized PostgreSQL transaction. Both
+authorization and source-version checks use the same client. The application
+reports completion only after reading the matching receipt in a new transaction.
+
+Reconciliation reads the immutable receipt and never repeats calculation or
+publication. Missing receipts with a prior uncertain attempt stay unresolved.
+Confirmed commits remain confirmed if disposable-file cleanup fails.
+
+## Resource and recovery boundaries
+
+Calculations have explicit time, output and memory limits. Output overflow and
+deadline expiry terminate and drain the whole isolated process group. Import
+storage preserves 40 GiB of free space, allows at most four unresolved stages
+before admitting another preview, and refuses oversized delta streams. Published
+copies are removed after receipt confirmation. Preview-only copies expire after
+24 hours under their job lock. Unresolved calculations are retained for explicit
+reconciliation; they are never silently replayed or discarded.
+
+The recovery set must include all referenced original sales, history and
+activation files as well as the database. A PostgreSQL restore must receive a new
+database generation and an explicitly qualified history metadata adoption before
+runtime admission. Keeping a stopped SQLite generation is useful recovery
+evidence; it does not include subsequent PostgreSQL writes.
+
+## Qualification
+
+`test_business_import_delta.py` checks storage fidelity, multiplicity, refusal of
+unsupported values and source containment. `test-business-import-runtime.mjs`
+checks real process-group termination, cross-holder file locks and child
+credential isolation. These tests do not replace actual PostgreSQL transaction,
+permission, rollback, source-CAS, original-file and receipt tests. Production
+cutover also requires the full migration parity/recovery proof and authenticated
+application verification.

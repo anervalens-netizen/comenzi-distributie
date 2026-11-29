@@ -1,3 +1,6 @@
+import {sqlQuery} from './sql-database';
+import {applicationJsonText,applicationJsonValue} from './application-sql';
+import {managerAiAnalysisSource,checkManagerAiAnalysisSource} from './manager-ai-analysis-source';
 import { monthEnd } from './client-sales-store';
 import { activationReport } from './activation-api';
 import { canViewActivations } from './activation-access';
@@ -89,12 +92,18 @@ function reportRow(table:keyof typeof reports,row:AiSourceRow):ManagerAiCell[] {
 async function partnerRows(user:User, scope:AiScope, remaining:number) {
   // Match the read model's live membership without relying on a derivative being up to date.
   const selection=partnerScopeForWarehouses(user,scope.filter?.warehouseIds);
-  return (await db().prepare(`SELECT c.id,json_extract(c.data,'$.name') partner,
+  return (await db().prepare(sqlQuery('read',`SELECT c.id,json_extract(c.data,'$.name') partner,
     COALESCE(NULLIF(TRIM(CAST(json_extract(c.data,'$.historyCatalog.franchiseCode') AS TEXT)),''),
       CAST(json_extract(c.data,'$.crm.franchiseCode') AS TEXT)) franchise,
     json_extract(c.data,'$.county') county,json_extract(c.data,'$.city') city,
     (SELECT MAX(v.visited_at) FROM partner_visits v WHERE v.customer_id=c.id) lastVisit
-    FROM customers c WHERE c.active=1 AND ${selection.sql} ORDER BY c.id LIMIT ?`)
+    FROM customers c WHERE c.active=1 AND ${selection.sql} ORDER BY c.id LIMIT ?`,
+    `SELECT c.id,${applicationJsonValue('c.data',['name'],'postgresql')} partner,
+    COALESCE(NULLIF(TRIM(${applicationJsonText('c.data',['historyCatalog','franchiseCode'],'postgresql')}),''),
+      ${applicationJsonText('c.data',['crm','franchiseCode'],'postgresql')}) franchise,
+    ${applicationJsonValue('c.data',['county'],'postgresql')} county,${applicationJsonValue('c.data',['city'],'postgresql')} city,
+    (SELECT MAX(v.visited_at) FROM "application".partner_visits v WHERE v.customer_id=c.id) "lastVisit"
+    FROM "application".customers c WHERE c.active=1 AND ${selection.postgresql(0)} ORDER BY c.id LIMIT $${selection.args.length+1}`))
     .bind(...selection.args,remaining+1).all<{id:string;partner:string|null;franchise:string|null;county:string|null;city:string|null;lastVisit:string|null}>()).results;
 }
 
@@ -145,11 +154,18 @@ export async function readManagerAiAnalysisTable(
     return user;
   }
 
-  const currentUser=await check(), rules=await readDistributionRules();
+  const currentUser=await check();
+  const source=await managerAiAnalysisSource();
+  await checkManagerAiAnalysisSource(source);
+  const rules=await readDistributionRules();
+  async function finish(value:ManagerAiAnalysisTable) {
+    await checkManagerAiAnalysisSource(source);
+    return value;
+  }
   const readLegacy=managerAiReader(new Request('http://localhost/api/manager-ai'),scope,check,{cacheMonths:false});
   const saleScope=(table==='sales_lines'||table==='sales_team_monthly') ? await managerSalesAnalysisScope(currentUser,scope.params) : null;
   const team=table==='sales_team_monthly' ? await teamSalesRoster(currentUser,scope) : null;
-  const sourceStamp=()=>JSON.stringify([historyFileGeneration(salesDatabasePath),historicalSalesGeneration()]);
+  const sourceStamp=()=>source ? source.version : JSON.stringify([historyFileGeneration(salesDatabasePath),historicalSalesGeneration()]);
   const saleStamp=saleScope?sourceStamp():null;
   const pointVersion=table==='sales_partner_lines'?await clientPortfolioVersion():null;
   if (table==='sales_partner_lines'&&!pointVersion) fail(503,'Portofoliul punctelor nu este disponibil.');
@@ -163,12 +179,12 @@ export async function readManagerAiAnalysisTable(
       if (!(error instanceof AppError) || error.status!==403&&error.status!==503) throw error;
       await check();
       const note=error.status===403?'Sursa nu este disponibilă acestui cont.':'Sursa momentan indisponibilă.';
-      return {table,fromMonth:selection.from,toMonth:selection.to,columns:info.columns,rows,coverage:months.map(month=>missing(info.label,month,note))};
+      return finish({table,fromMonth:selection.from,toMonth:selection.to,columns:info.columns,rows,coverage:months.map(month=>missing(info.label,month,note))});
     }
     for (const row of result.rows) push([row.month,row.cui,label(row.partner),row.franchise,row.activations,row.confirmedActivations]);
     await readLegacy.checkSourceScope(await check());
     rememberSim0Access?.(readLegacy.checkSourceScope);
-    return {table,fromMonth:selection.from,toMonth:selection.to,columns:info.columns,rows,coverage:result.coverage};
+    return finish({table,fromMonth:selection.from,toMonth:selection.to,columns:info.columns,rows,coverage:result.coverage});
   }
 
   for (const month of months) {
@@ -176,11 +192,11 @@ export async function readManagerAiAnalysisTable(
     try {
       if (table==='sales_team_monthly') {
         if(!rules) fail(503,'Configurația proiectelor nu este disponibilă.');
-        coverage.push(await readTeamSalesMonth(month,team!,saleScope!,rules,label,reference,push,signal));
+        coverage.push(await readTeamSalesMonth(month,team!,saleScope!,rules,label,reference,push,signal,source));
       } else if (table==='sales_lines') {
         coverage.push(await scanManagerAiAnalysisSales(month,saleScope!.scope,row=>push([month,row.date,
           textValue(row.site),label(row.warehouse),textValue(row.sku),label(row.product),label(row.brand),
-          label(row.category),label(row.subcategory),groupFor(rules,row.sku),row.quantity,row.valueCents,row.source]),signal));
+          label(row.category),label(row.subcategory),groupFor(rules,row.sku),row.quantity,row.valueCents,row.source]),signal,source));
       } else if (table==='sales_partner_lines') {
         const source=await readManagerAiBilling(month,'salesByPoint',billingPoints!,rules,undefined,{allProducts:true,maxRows:remaining()});
         for (const row of source.rows) push([month,row.date,pointRef(row.pointId),franchiseCode(row.franchise),label(row.partner),textValue(row.erpSite),
@@ -217,7 +233,7 @@ export async function readManagerAiAnalysisTable(
       saleScope.revision!==(await managerSalesAnalysisScope(finalUser,scope.params)).revision)) fail(409,'Sursele vânzărilor s-au modificat. Reia analiza.');
   if(team && JSON.stringify(team)!==JSON.stringify(await teamSalesRoster(finalUser,scope))) fail(409,'Componența echipei s-a modificat. Reia analiza.');
   if (pointVersion && pointVersion!==await clientPortfolioVersion()) fail(409,'Portofoliul punctelor s-a modificat. Reia analiza.');
-  return {table,fromMonth:snapshot?current:selection.from,toMonth:snapshot?current:selection.to,columns:info.columns,rows,coverage};
+  return finish({table,fromMonth:snapshot?current:selection.from,toMonth:snapshot?current:selection.to,columns:info.columns,rows,coverage});
 }
 
 async function readActivations(

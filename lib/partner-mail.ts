@@ -1,3 +1,4 @@
+import {sqlQuery} from './sql-database';
 import { Buffer } from 'node:buffer';
 import { db, fail, jsonBody, response, settingsForAgent, textField } from './server';
 import type { ManagerMailSettings, PartnerMail, PartnerRequest, User } from './types';
@@ -19,7 +20,7 @@ function managerAddress(value: Partial<ManagerMailSettings>) {
 }
 
 async function regionalRecipients(agentId: string) {
-  const rows = await db().prepare("SELECT m.id,s.value FROM manager_agents ma JOIN users m ON m.id=ma.manager_id AND m.role='manager' AND m.manager_scope='assigned' AND m.active=1 LEFT JOIN settings s ON s.key='manager-mail:'||m.id WHERE ma.agent_id=? ORDER BY m.username").bind(agentId).all<{id:string;value:string|null}>();
+  const rows = await db().prepare(sqlQuery("read","SELECT m.id,s.value FROM manager_agents ma JOIN users m ON m.id=ma.manager_id AND m.role='manager' AND m.manager_scope='assigned' AND m.active=1 LEFT JOIN settings s ON s.key='manager-mail:'||m.id WHERE ma.agent_id=? ORDER BY m.username","SELECT m.id,s.value FROM \"application\".manager_agents ma JOIN \"application\".users m ON m.id=ma.manager_id AND m.role='manager' AND m.manager_scope='assigned' AND m.active=1 LEFT JOIN \"application\".settings s ON s.key='manager-mail:'||m.id WHERE ma.agent_id=$1 ORDER BY m.username COLLATE \"C\"")).bind(agentId).all<{id:string;value:string|null}>();
   if (!rows.results.length) fail(409, 'Contul tău nu are un manager regional alocat.');
   const recipients: string[] = [];
   for (const row of rows.results) {

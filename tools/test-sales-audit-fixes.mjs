@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 
 const directory = mkdtempSync(resolve(tmpdir(), 'sales-audit-'));
+symlinkSync(resolve('node_modules'),resolve(directory,'node_modules'),'dir');
 process.env.MOBIUP_DATA_DIR = directory;
 try {
   // Bundle only the sales modules, without a global application build.
@@ -17,7 +18,7 @@ try {
   // Exercise the real preview handler with only unrelated HTTP/auth/parser infrastructure stubbed.
   const previewStubs = {
     './server': `export class AppError extends Error { constructor(status,message){ super(message); this.status=status; } }; export const catalog=[]; export const db=()=>({prepare:()=>({bind(){return this},all:async()=>({results:[]}),first:async()=>null})}); export const fail=(code,message)=>{throw new Error(code+': '+message)}; export const requireManager=()=>{}; export const isGlobalManager=()=>true; export const readLimited=async req=>new Uint8Array(await req.arrayBuffer()); export const response=value=>Response.json(value);`,
-    './import-write-authorization': 'export const withImportAuthorization=()=>{throw new Error("unexpected import write in preview test")}; export const withCapturedImportAuthorization=withImportAuthorization;',
+    './import-write-authorization': 'export const withImportAuthorization=()=>{throw new Error("unexpected import write in preview test")}; export const withCapturedImportAuthorization=withImportAuthorization; export const importAuthorization=withImportAuthorization;',
     './distribution-config': 'export const readDistributionRules=async()=>null;',
     './catalog': 'export const readCatalog=async()=>({products:[]});',
     './sales-parser-runtime': 'export const parseSalesFileRuntime=async bytes=>JSON.parse(new TextDecoder().decode(bytes));',

@@ -1,8 +1,9 @@
+import {sqlQuery,safeSqlInteger} from './sql-database';
 import {validBillingPeriod,billingPeriodMatches} from './partner-billing-period';
 import {portfolioSummary} from './partner-portfolio';
 import {createHash} from 'node:crypto';
 import {clientSalesPortfolio,clientPortfolioVersion} from './client-sales-portfolio';
-import {fileGeneration} from './history-source-generation';
+import {businessReportSourceVersion} from './business-report-source';
 import {salesYield,salesSort} from './client-sales-cooperative';
 import {managerFilter} from './manager-scope';
 import {db,fail} from './server';
@@ -16,11 +17,11 @@ const normalize=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').to
 export type PartnerActivityOverview=Awaited<ReturnType<typeof partnerActivityOverview>>;
 /** Request-local fence; neither membership nor authorization is retained between calls. */
 export async function activityReadFence(readUser:User,params:URLSearchParams,authenticatedUser:User=readUser){
-  const directory=process.env.MOBIUP_DATA_DIR||'./work/server-data',source=fileGeneration(directory);
+  const directory=process.env.MOBIUP_DATA_DIR||'./work/server-data',source=await businessReportSourceVersion(directory);
   const access=async()=>{
-    const current=await db().prepare('SELECT role,warehouse_id,manager_scope,active FROM users WHERE id=?').bind(authenticatedUser.id).first<{role:string;warehouse_id:string|null;manager_scope:string|null;active:number}>();
+    const current=await db().prepare(sqlQuery('read','SELECT role,warehouse_id,manager_scope,active FROM users WHERE id=?','SELECT role,warehouse_id,manager_scope,active FROM application.users WHERE id=$1')).bind(authenticatedUser.id).first<{role:string;warehouse_id:string|null;manager_scope:string|null;active:number}>();
     const persistedScope=current?.role==='manager'&&current.manager_scope==='global'?'global':'assigned';
-    if(!current?.active||current.role!==authenticatedUser.role||(current.warehouse_id||'')!==(authenticatedUser.warehouseId||'')||persistedScope!==authenticatedUser.managerScope)fail(403,'Permisiunile s-au modificat. Reîncearcă.');
+    if(!current||safeSqlInteger(current.active)!==1||current.role!==authenticatedUser.role||(current.warehouse_id||'')!==(authenticatedUser.warehouseId||'')||persistedScope!==authenticatedUser.managerScope)fail(403,'Permisiunile s-au modificat. Reîncearcă.');
     const version=await clientPortfolioVersion();
     if(version!==null)return JSON.stringify([version,current]);
     // Legacy adapters have no revision hook. Re-read the actual READ scope while
@@ -32,7 +33,7 @@ export async function activityReadFence(readUser:User,params:URLSearchParams,aut
   const before=await access();
   return async()=>{
     if(before!==await access())fail(503,'Portofoliul sau permisiunile s-au modificat. Reîncearcă.');
-    if(source!==fileGeneration(directory))fail(409,'Istoricul s-a modificat. Reîncearcă.');
+    if(source!==await businessReportSourceVersion(directory))fail(409,'Istoricul s-a modificat. Reîncearcă.');
   };
 }
 export async function partnerActivityOverview(user:User,params:URLSearchParams,authenticatedUser:User=user){
@@ -55,7 +56,7 @@ async function activityOverview(user:User,params:URLSearchParams){
   for(let i=0;i<partners.length;i++){const p=partners[i];if((!county||p.county===county)&&(!q||normalize([p.name,p.cui,p.address,p.city].join(' ')).includes(q)))selected.push(p);if(i%128===0)await salesYield();}
   const snapshot=await readActivitySnapshotAsync(selected,undefined,undefined,{period,scope:'company'});
   if(snapshot.state!=='ready')return snapshot;
-  const agents=(await db().prepare("SELECT id,name,warehouse_id FROM users WHERE role='agent' AND active=1 ORDER BY name,id").all<{id:string;name:string;warehouse_id:string}>()).results;
+  const agents=(await db().prepare(sqlQuery('read',"SELECT id,name,warehouse_id FROM users WHERE role='agent' AND active=1 ORDER BY name,id","SELECT id,name,warehouse_id FROM application.users WHERE role='agent' AND active=1 ORDER BY name,id")).all<{id:string;name:string;warehouse_id:string}>()).results;
   const groups=new Map<string,typeof selected>();
   let work=0;
   for(const partner of selected){

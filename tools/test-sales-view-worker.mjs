@@ -3,6 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import {pathToFileURL} from 'node:url';
+import {build} from './test-node-bundle.mjs';
 
 const data=resolve('work/sales-view-worker-qa');
 rmSync(data,{recursive:true,force:true});mkdirSync(data,{recursive:true});
@@ -19,7 +21,9 @@ db.prepare('INSERT INTO sales_months(month,import_id,imported_at,filename,file_h
 const add=db.prepare('INSERT INTO sales_rows(import_id,row_number,date,month,site_code,item_code,item_name,quantity,brand,price_cents,value_cents,location,company,asm,regional,order_number,category,sub_category,agent) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
 db.exec('BEGIN');for(let i=0;i<30000;i++)add.run(importId,i,`2026-09-${String(i%28+1).padStart(2,'0')}`,'2026-09',`QA${i%19}`,`P${i%500}`,`Produs ${i%500}`,1,'Brand',1000,1000,'TR QA','MobiUp','','',`BON${i}`,'Accesorii','','QA');db.exec('COMMIT');
 const seed=JSON.parse(readFileSync('resources/seed.json','utf8')).products,catalog=seed.map(product=>({code:product.code,name:product.name,category:product.category,kind:product.kind}));
-const {getSalesViewRuntime}=await import('../lib/sales-view-node.ts');
+const runtimeFile=resolve(data,'sales-view-runtime.mjs');
+await build({entryPoints:['lib/sales-view-node.ts'],outfile:runtimeFile,bundle:true,platform:'node',format:'esm',logLevel:'silent'});
+const {getSalesViewRuntime}=await import(pathToFileURL(runtimeFile));
 let ticks=0;const timer=setInterval(()=>ticks++,5),started=performance.now();
 const view=await getSalesViewRuntime('2026-09',undefined,'2026-09','2026-09',catalog),elapsed=performance.now()-started;clearInterval(timer);db.close();
 assert.equal(view.summary.rows,30000);assert.ok(ticks>=2,`Main event loop stalled during sales aggregation; ticks=${ticks}`);

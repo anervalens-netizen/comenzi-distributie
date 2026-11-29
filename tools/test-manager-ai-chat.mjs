@@ -77,6 +77,7 @@ try {
   const bundle=await build({
     stdin:{resolveDir:process.cwd(),contents:"export * from './lib/manager-ai-conversations.ts'; export {managerAi} from './lib/manager-ai-api.ts'; export {requireUser} from './lib/server.ts';"},
     platform:'node',format:'esm',bundle:true,write:false,
+    banner:{js:"import {createRequire as fixtureRequire} from 'node:module'; const require=fixtureRequire(process.cwd()+'/package.json');"},
     plugins:[managerAiTestSdk,{name:'synthetic-authority',setup(build){
       build.onResolve({filter:/^\.\/(runtime|manager-ai-data|manager-ai-sandbox|manager-ai-analysis|server)$|^\.\/lib\/server\.ts$/},args=>({path:args.path==='./lib/server.ts'?'./server':args.path,namespace:'synthetic'}));
       build.onLoad({filter:/.*/,namespace:'synthetic'},args=>({contents:mocks[args.path],resolveDir:process.cwd()}));

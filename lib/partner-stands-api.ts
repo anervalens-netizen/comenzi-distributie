@@ -5,6 +5,8 @@ import {readPartnerSalesAsync} from './partner-sales-store';
 import type {PartnerStand, PartnerStandsReport} from './partner-stands-types';
 import {db, fail, requireUser} from './server';
 import type {User} from './types';
+import {sqlQuery} from './sql-database';
+import {partnerStandSlipQuery} from './partner-stand-query';
 
 const formatDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -18,19 +20,15 @@ type Slip = {
 export async function partnerStands(req: Request, readUser: User, id: string, user: User): Promise<PartnerStandsReport> {
   if (runtimeKind !== 'node') fail(503, 'Istoricul standurilor este disponibil în instanța de producție.');
   const {partner} = await partnerDetail(readUser, id, null, user);
-  const aliasesTable = await db().prepare("SELECT 1 FROM sqlite_schema WHERE name='customer_identity_aliases' AND type='table'").first();
-  const pointIds = aliasesTable ? (await db().prepare('SELECT alias_id id FROM customer_identity_aliases WHERE canonical_id=?').bind(id).all<{id: string}>()).results.map(row => row.id) : [];
-  const rows = (await db().prepare(`
-    SELECT o.id orderId,o.number reference,o.finalized_at finalizedAt,CAST(line.key AS TEXT) lineId,
-      json_extract(line.value,'$.code') code,json_extract(line.value,'$.name') type,
-      json_extract(line.value,'$.quantity') quantity,COALESCE(json_extract(o.payload,'$.client.cui'),'') cui
-    FROM orders o, json_each(o.payload,'$.items') line
-    WHERE o.kind='stand_client' AND o.status='finalized' AND o.finalized_at IS NOT NULL
-      AND json_extract(o.payload,'$.client.id') IN (SELECT value FROM json_each(?))
-      AND json_type(line.value,'$.quantity')='integer' AND json_extract(line.value,'$.quantity')>0
-      AND json_type(line.value,'$.name')='text' AND json_type(line.value,'$.code')='text'
-    ORDER BY o.finalized_at DESC,o.number ASC,line.key
-  `).bind(JSON.stringify([id, ...pointIds])).all<Slip>()).results;
+  const aliasesTable = await db().prepare(sqlQuery('read',
+    "SELECT 1 FROM sqlite_schema WHERE name='customer_identity_aliases' AND type='table'",
+    "SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='application' AND c.relname='customer_identity_aliases' AND c.relkind='r'"
+  )).first();
+  const pointIds = aliasesTable ? (await db().prepare(sqlQuery('read',
+    'SELECT alias_id id FROM customer_identity_aliases WHERE canonical_id=?',
+    'SELECT alias_id AS id FROM application.customer_identity_aliases WHERE canonical_id=$1'
+  )).bind(id).all<{id: string}>()).results.map(row => row.id) : [];
+  const rows = (await db().prepare(partnerStandSlipQuery).bind(JSON.stringify([id, ...pointIds])).all<Slip>()).results;
   const cui = normalizedCui(partner.cui);
   const owned = rows.filter(row => cui && normalizedCui(row.cui) === cui);
   const sales = owned.length ? await readPartnerSalesAsync(id, partner.cui, new URLSearchParams('scope=point')) : null;

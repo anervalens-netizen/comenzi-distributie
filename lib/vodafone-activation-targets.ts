@@ -6,6 +6,7 @@ import { partnerScope } from './partner-portfolio';
 import { db, isGlobalManager } from './server';
 import type { User } from './types';
 import { readVodafoneTopLocations } from './vodafone-top-locations';
+import {sqlQuery} from './sql-database';
 
 function targetMonths(params: URLSearchParams): Set<string> {
   return new Set(params.has('months')
@@ -32,8 +33,17 @@ async function visiblePortfolio(user: User, params: URLSearchParams, rows: Activ
     : '';
   const selectedAgents = filter ? JSON.stringify(filter.agentIds) : null;
   const bind = warehouseFilter ? [selectedAgents, selectedAgents, sites.length, JSON.stringify(sites)] : [];
-  const partners = await db().prepare(`SELECT c.id,c.data FROM customers c
-    WHERE c.active=1 AND c.id IN (SELECT value FROM json_each(?)) AND ${scope.sql}${warehouseFilter}`)
+  const offset=1+scope.args.length;
+  const nativeFilter=warehouseFilter?` AND EXISTS (
+    SELECT 1 FROM application.business_customer_members(c.data,c.warehouse_id) w
+    JOIN application.users a ON a.role='agent' AND a.active=1 AND w.kind='text' AND a.warehouse_id=w.value
+    WHERE ($${offset+1}::text IS NULL OR a.id IN (SELECT value FROM json_array_elements_text($${offset+2}::json)))
+      AND ($${offset+3}::integer=0 OR translate(btrim(a.site_code,' '),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+        IN (SELECT value FROM json_array_elements_text($${offset+4}::json))))`:'';
+  const partners = await db().prepare(sqlQuery('read',`SELECT c.id,c.data FROM customers c
+    WHERE c.active=1 AND c.id IN (SELECT value FROM json_each(?)) AND ${scope.sql}${warehouseFilter}`,
+    `SELECT c.id,c.data FROM application.customers c
+    WHERE c.active=1 AND c.id IN (SELECT value FROM json_array_elements_text($1::json)) AND ${scope.postgresql(1)}${nativeFilter}`))
     .bind(JSON.stringify(ids), ...scope.args, ...bind).all<PortfolioRow>();
   for (const row of partners.results) {
     const p = JSON.parse(row.data) as PortfolioCodes;

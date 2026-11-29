@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const dir=mkdtempSync(join(tmpdir(),'partner-search-')),sql=new DatabaseSync(':memory:');
 let reads=0;
-globalThis.__partnerSearchDb={prepare(query){const statement=sql.prepare(query);return {bind(...args){return {async all(){reads++;return {results:statement.all(...args)};},async first(){return statement.get(...args);}};},async first(){return statement.get();},async all(){reads++;return {results:statement.all()};}};}};
+globalThis.__partnerSearchDb={prepare(query){const statement=sql.prepare(typeof query==='string'?query:query.sqlite);return {bind(...args){return {async all(){reads++;return {results:statement.all(...args)};},async first(){return statement.get(...args);}};},async first(){return statement.get();},async all(){reads++;return {results:statement.all()};}};}};
 try{
  sql.exec(`CREATE TABLE customers(id TEXT PRIMARY KEY,data TEXT,active INTEGER); CREATE TABLE portfolio_revision(id INTEGER PRIMARY KEY,data_revision INTEGER NOT NULL); INSERT INTO portfolio_revision VALUES(1,1);
  CREATE TABLE crm_directory_revision(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL); INSERT INTO crm_directory_revision VALUES(1,1);

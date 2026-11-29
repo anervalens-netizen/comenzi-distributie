@@ -19,6 +19,8 @@ import {
 import { runtimeKind } from './runtime';
 import { AppError, assertOrigin, db, fail, jsonBody, readLimited, requireManager, requireUser, response, sha256 } from './server';
 import type { User } from './types';
+import {getBusinessRuntime,postgresBusinessEnabled} from './business-runtime-node';
+import {sqlIdentifier,sqlQuery,safeSqlInteger} from './sql-database';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const active=new Map<string,AbortController>();
@@ -45,6 +47,15 @@ function effort(value:unknown) {
 }
 
 async function scopeRevision() {
+  if(postgresBusinessEnabled()){
+    const runtime=getBusinessRuntime(),schema=sqlIdentifier(runtime.schemas.application);
+    return runtime.database.read(async tx=>{
+      const rows=(await tx.query(sqlQuery('read',`SELECT scope_revision FROM ${schema}.portfolio_revision WHERE id=1`,
+        `SELECT scope_revision FROM ${schema}.portfolio_revision WHERE id=1`))).rows;
+      if(rows.length!==1)fail(503,'Portofoliul nu este disponibil.');
+      return safeSqlInteger(rows[0].scope_revision);
+    });
+  }
   const row=await db().prepare('SELECT scope_revision FROM portfolio_revision WHERE id=1').first<{scope_revision:number}>();
   if(!row)fail(503,'Portofoliul nu este disponibil.');
   return Number(row.scope_revision);
@@ -105,8 +116,8 @@ function signature(input:Awaited<ReturnType<typeof parseTurn>>,files:readonly Ma
 }
 
 function conversationTxn<T>(account:AiAccount,id:string,write:boolean,action:Parameters<typeof withAiAccount<T>>[2]) {
-  return withAiAccount(account,write,connection=>{
-    readAiConversation(connection,account.owner,id);
+  return withAiAccount(account,write,async connection=>{
+    await readAiConversation(connection,account.owner,id);
     return action(connection);
   });
 }
@@ -127,7 +138,7 @@ function stream(req:Request,original:AiAccount,conversationId:string,submissionI
             continue;
           }
           const {account}=await accountFor(req,undefined,original);
-          const {status,events,terminal}=conversationTxn(account,conversationId,false,connection=>readAiEvents(connection,conversationId,submissionId,cursor));
+          const {status,events,terminal}=await conversationTxn(account,conversationId,false,connection=>readAiEvents(connection,conversationId,submissionId,cursor));
           if(cancelled||req.signal.aborted)break;
           if(events.length) {
             for(const {sequence,event} of events) {
@@ -179,7 +190,7 @@ async function processRun(req:Request,start:AiAccount,scope:AiScope,conversation
     try {
       const {account}=await current();
       if(finishing)return;
-      const renewed=conversationTxn(account,conversationId,true,connection=>renewAiRunLease(connection,conversationId,runId,attemptId));
+      const renewed=await conversationTxn(account,conversationId,true,connection=>renewAiRunLease(connection,conversationId,runId,attemptId));
       renewalFailures=0;
       if(!renewed)leaseLost.abort();
     } catch(error) {
@@ -192,7 +203,7 @@ async function processRun(req:Request,start:AiAccount,scope:AiScope,conversation
       try {
         // Even if reading the scope was unavailable, a generic failure can be
         // recorded only under the original, still-authorized DB transaction.
-        conversationTxn(start,conversationId,true,db=>failAiLeaseRenewal(db,start,conversationId,runId,attemptId));
+        await conversationTxn(start,conversationId,true,db=>failAiLeaseRenewal(db,start,conversationId,runId,attemptId));
       } catch {
         // If storage itself is unavailable, the durable lease expires independently.
       }
@@ -210,7 +221,7 @@ async function processRun(req:Request,start:AiAccount,scope:AiScope,conversation
       const attempt=new AbortController();
       active.set(runId,attempt);
       const {account}=await current();
-      const work=conversationTxn(account,conversationId,false,connection=>aiRunInputs(connection,account.owner,conversationId,runId,!!analysisModule));
+      const work=await conversationTxn(account,conversationId,false,connection=>aiRunInputs(connection,account.owner,conversationId,runId,!!analysisModule));
       if(work.r.state!=='running')return;
       const activity=managerAiActivity(AbortSignal.any([attempt.signal,leaseLost.signal]));
       const {signal,progress}=activity;
@@ -246,7 +257,7 @@ async function processRun(req:Request,start:AiAccount,scope:AiScope,conversation
           async onEvent(event:ManagerAiChatEvent) {
             await authorize();
             const {account}=await current();
-            if(!conversationTxn(account,conversationId,true,connection=>aiRunEvent(connection,runId,work.order,event)))attempt.abort();
+            if(!await conversationTxn(account,conversationId,true,connection=>aiRunEvent(connection,runId,work.order,event)))attempt.abort();
           },
         }));
         text=answer.answer;
@@ -261,12 +272,12 @@ async function processRun(req:Request,start:AiAccount,scope:AiScope,conversation
       const {account:finalAccount}=await current();
       let complete;
       try {
-        complete=conversationTxn(finalAccount,conversationId,true,connection=>endAiRun(connection,finalAccount.owner,conversationId,runId,work.order,{text,files,failed,presentation}));
+        complete=await conversationTxn(finalAccount,conversationId,true,connection=>endAiRun(connection,finalAccount.owner,conversationId,runId,work.order,{text,files,failed,presentation}));
       } catch(error) {
         if(!(error instanceof AppError))throw error;
         const noExportSpace=error.status===413&&!failed&&files.length>0;
         const savedText=noExportSpace?text+'\n\nSpațiul pentru fișiere AI este plin. Eliberează spațiu și cere din nou exportul.':error.message;
-        complete=conversationTxn(finalAccount,conversationId,true,connection=>endAiRun(connection,finalAccount.owner,conversationId,runId,work.order,
+        complete=await conversationTxn(finalAccount,conversationId,true,connection=>endAiRun(connection,finalAccount.owner,conversationId,runId,work.order,
           {text:savedText,files:[],failed:!noExportSpace,presentation}));
       }
       if(complete!=='retry')return;
@@ -297,42 +308,42 @@ export async function managerAiConversations(req:Request,user:User,path:string[]
   if(path[0]!=='conversations')fail(404,'Funcția AI nu a fost găsită.');
   if(path.length===1&&method==='GET') {
     const limit=boundedNumber(params,'limit',30,1,100),offset=boundedNumber(params,'offset',0,0,Number.MAX_SAFE_INTEGER);
-    return response({items:withAiAccount(account,false,db=>listAiConversations(db,account.owner,limit,offset))});
+    return response({items:await withAiAccount(account,false,db=>listAiConversations(db,account.owner,limit,offset))});
   }
   if(path.length===1&&method==='POST') {
     if(!key)fail(503,managerAiNotConfiguredMessage);
     const reasoning=effort((await jsonBody(req)).effort);
     // Commit draft reclamation even if the new conversation exceeds a quota.
-    const created=withAiAccount(account,true,db=>createAiConversation(db,account.owner,reasoning));
-    if(created instanceof AppError)throw created;
+    const created=await withAiAccount(account,true,db=>createAiConversation(db,account.owner,reasoning));
+    if(created instanceof Error)throw created;
     return response(created,201);
   }
   const conversationId=identity(path[1]);
   const transact=<T>(write:boolean,action:Parameters<typeof withAiAccount<T>>[2])=>conversationTxn(account,conversationId,write,action);
-  if(path.length===2&&method==='GET')return response(withAiAccount(account,false,db=>readAiConversation(db,account.owner,conversationId)));
+  if(path.length===2&&method==='GET')return response(await withAiAccount(account,false,db=>readAiConversation(db,account.owner,conversationId)));
   if(path.length===3&&path[2]==='messages'&&method==='GET') {
     const limit=boundedNumber(params,'limit',30,1,200),before=boundedNumber(params,'before_ordinal',Number.MAX_SAFE_INTEGER,1,Number.MAX_SAFE_INTEGER);
-    return response(transact(false,db=>listAiMessages(db,conversationId,limit,before)));
+    return response(await transact(false,db=>listAiMessages(db,conversationId,limit,before)));
   }
   if(path.length===5&&path[2]==='messages'&&path[4]==='presentation'&&method==='GET') {
     const id=identity(path[3]);
     const scopeKey=sha256(JSON.stringify([selectedScope.signature,selectedScope.params.toString()]));
-    return response(transact(false,db=>getAiPresentation(db,account.owner,conversationId,id,scopeKey)));
+    return response(await transact(false,db=>getAiPresentation(db,account.owner,conversationId,id,scopeKey)));
   }
   if(path[2]==='artifacts'&&path[4]==='report-card'&&path.length===5&&method==='GET') {
     const id=identity(path[3]);
     const scopeKey=sha256(JSON.stringify([selectedScope.signature,selectedScope.params.toString()]));
-    const card=transact(false,db=>getAiReportCard(db,account.owner,conversationId,id,scopeKey));
+    const card=await transact(false,db=>getAiReportCard(db,account.owner,conversationId,id,scopeKey));
     return response(reportCardMessages(id,card));
   }
   if(path[2]==='artifacts'&&path.length===4&&(method==='GET'||method==='DELETE')) {
     const artifactId=identity(path[3]);
-    if(method==='DELETE')return response({ok:true,attachment:transact(true,db=>removeAiArtifact(db,account.owner,conversationId,artifactId))});
-    return managerAiArtifactResponse(transact(false,db=>getAiArtifact(db,account.owner,conversationId,artifactId)));
+    if(method==='DELETE')return response({ok:true,attachment:await transact(true,db=>removeAiArtifact(db,account.owner,conversationId,artifactId))});
+    return managerAiArtifactResponse(await transact(false,db=>getAiArtifact(db,account.owner,conversationId,artifactId)));
   }
   if(path.length===3&&method==='POST'&&(path[2]==='turn'||path[2]==='steer')) {
     if(!key)fail(503,managerAiNotConfiguredMessage);
-    transact(false,()=>true);
+    await transact(false,()=>true);
     const mode=path[2];
     const input=await parseTurn(req,mode);
     const prepared=await prepareManagerAiInputs(input.fileUploads);
@@ -340,7 +351,7 @@ export async function managerAiConversations(req:Request,user:User,path:string[]
     if(scope.signature!==selectedScope.signature)fail(409,'Accesul la selecție s-a modificat.');
     const scopeKey=sha256(JSON.stringify([scope.signature,scope.params.toString()]));
     const context=[input.view&&'Pagina din Comenzi la trimiterea mesajului: '+input.view,prepared.context].filter(Boolean).join('\n\n');
-    const result=conversationTxn(validated,conversationId,true,db=>beginAiSubmission(db,validated,conversationId,mode,{
+    const result=await conversationTxn(validated,conversationId,true,db=>beginAiSubmission(db,validated,conversationId,mode,{
       id:input.id,digest:signature(input,prepared.files,scope),text:input.text,context,scopeKey,files:prepared.files,model:input.model,effort:input.effort,
     }));
     if(mode==='steer'){
@@ -351,7 +362,7 @@ export async function managerAiConversations(req:Request,user:User,path:string[]
     return stream(req,validated,conversationId,input.id,0);
   }
   if(path[2]==='submissions'&&(path.length===4||path.length===5&&path[4]==='events')&&method==='GET') {
-    const id=identity(path[3]),status=transact(false,db=>aiSubmissionStatus(db,conversationId,id));
+    const id=identity(path[3]),status=await transact(false,db=>aiSubmissionStatus(db,conversationId,id));
     if(path.length===4)return response(status);
     if(status.state==='unseen')fail(404,'Analiza nu a fost găsită.');
     return stream(req,account,conversationId,id,boundedNumber(params,'after',0,0,Number.MAX_SAFE_INTEGER));
@@ -359,7 +370,7 @@ export async function managerAiConversations(req:Request,user:User,path:string[]
   if(path.length===3&&path[2]==='stop'&&method==='POST') {
     const body=await jsonBody(req),runId=identity(body.run_id),attemptId=identity(body.attempt_id),controlId=identity(body.control_id);
     const {account:validated}=await accountFor(req,undefined,account);
-    const result=conversationTxn(validated,conversationId,true,db=>stopAiRun(db,validated,conversationId,runId,attemptId,controlId));
+    const result=await conversationTxn(validated,conversationId,true,db=>stopAiRun(db,validated,conversationId,runId,attemptId,controlId));
     active.get(runId)?.abort();
     return response({ok:true,...result,run_id:runId,attempt_id:attemptId,control_id:controlId});
   }

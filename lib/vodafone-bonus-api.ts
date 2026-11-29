@@ -12,6 +12,7 @@ import {readVodafoneTopLocations} from './vodafone-top-locations';
 import {firstVodafoneBonusMonth,type VodafoneBonusReport,type VodafoneBonusScope} from './vodafone-bonus-types';
 import {vodafoneBonusWorkbook} from './vodafone-bonus-export';
 import type {User} from './types';
+import {sqlQuery,safeSqlInteger} from './sql-database';
 
 const calendar = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Bucharest',year:'numeric',month:'2-digit',day:'2-digit'});
 export async function authorizedScope(user: User, params: URLSearchParams): Promise<VodafoneBonusScope> {
@@ -20,13 +21,17 @@ export async function authorizedScope(user: User, params: URLSearchParams): Prom
     (isGlobalManager(user) ? null : await managerFilter(user,new URLSearchParams({managerId:user.id})));
   let sites = filter?.siteCodes ?? null;
   if (filter && sites?.length) {
-    const owners=(await db().prepare(`
+    const owners=(await db().prepare(sqlQuery('read',`
       SELECT UPPER(TRIM(site_code)) site,MIN(id) owner,COUNT(*) count
       FROM users WHERE role='agent' AND UPPER(TRIM(site_code)) IN(SELECT value FROM json_each(?))
-      GROUP BY UPPER(TRIM(site_code))`).bind(JSON.stringify(sites.map(salesSiteKey)))
+      GROUP BY UPPER(TRIM(site_code))`,
+      `SELECT translate(btrim(site_code,' '),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ') AS site,MIN(id COLLATE "C") AS owner,COUNT(*) AS count
+       FROM application.users WHERE role='agent' AND translate(btrim(site_code,' '),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+       IN(SELECT value FROM json_array_elements_text($1::json) AS members(value))
+       GROUP BY translate(btrim(site_code,' '),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')`)).bind(JSON.stringify(sites.map(salesSiteKey)))
       .all<{site:string;owner:string;count:number}>()).results;
     const agentIds=new Set(filter.agentIds);
-    sites=owners.filter(row=>Number(row.count)===1 && agentIds.has(row.owner)).map(row=>row.site);
+    sites=owners.filter(row=>safeSqlInteger(row.count)===1 && agentIds.has(row.owner)).map(row=>row.site);
   }
   const selected = params.get('siteCode');
   if (selected!==null) {
@@ -38,7 +43,7 @@ export async function authorizedScope(user: User, params: URLSearchParams): Prom
   return sites===null ? null : [...new Set(sites.map(salesSiteKey))].sort();
 }
 export async function getEvidence() {
-  return (await db().prepare('SELECT value FROM settings WHERE key=?').bind(vodafoneBonusEvidenceSetting).first<{value:string}>())?.value;
+  return (await db().prepare(sqlQuery('read','SELECT value FROM settings WHERE key=?','SELECT value FROM application.settings WHERE key=$1')).bind(vodafoneBonusEvidenceSetting).first<{value:string}>())?.value;
 }
 export async function readVodafoneBonusForManager(
   user: User, params: URLSearchParams, revalidate?: ()=>Promise<User>, progressive=false,

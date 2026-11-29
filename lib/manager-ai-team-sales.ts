@@ -1,3 +1,5 @@
+import {sqlQuery} from './sql-database';
+import type {AnalysisSource} from './manager-ai-analysis-source';
 import {assignmentFor, productGroup, productGroups, type DistributionRules, type ProductGroup} from './distribution-rules';
 import type {AiScope} from './manager-ai-data';
 import {scanManagerAiAnalysisSales} from './manager-ai-analysis-sales';
@@ -15,7 +17,7 @@ export async function teamSalesRoster(user:User, scope:AiScope) {
   const ids=scope.filter ? JSON.stringify(scope.filter.agentIds) : null;
   if(!isGlobalManager(user) && !scope.filter) fail(403,'Portofoliul nu este disponibil.');
   const manager=isGlobalManager(user) ? scope.params.get('managerId') : user.id;
-  const rows=await db().prepare(`SELECT a.id agent_id,a.name agent_name,a.site_code,
+  const rows=await db().prepare(sqlQuery('read',`SELECT a.id agent_id,a.name agent_name,a.site_code,
     membership.manager_id,membership.manager_name
     FROM users a LEFT JOIN (
       SELECT ma.agent_id,m.id manager_id,m.name manager_name FROM manager_agents ma
@@ -23,14 +25,22 @@ export async function teamSalesRoster(user:User, scope:AiScope) {
       WHERE (? IS NULL OR m.id=?)
     ) membership ON membership.agent_id=a.id
     WHERE a.role='agent' AND a.active=1 AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?)))
-    ORDER BY a.id,membership.manager_id`).bind(manager,manager,ids,ids).all<Member>();
+    ORDER BY a.id,membership.manager_id`,
+    `SELECT a.id agent_id,a.name agent_name,a.site_code,membership.manager_id,membership.manager_name
+    FROM "application".users a LEFT JOIN (
+      SELECT ma.agent_id,m.id manager_id,m.name manager_name FROM "application".manager_agents ma
+      JOIN "application".users m ON m.id=ma.manager_id AND m.role='manager' AND m.manager_scope='assigned' AND m.active=1
+      WHERE ($1::text IS NULL OR m.id=$2)
+    ) membership ON membership.agent_id=a.id
+    WHERE a.role='agent' AND a.active=1 AND ($3::text IS NULL OR a.id IN (SELECT value FROM json_array_elements_text($4::json) AS ids(value)))
+    ORDER BY a.id,membership.manager_id`)).bind(manager,manager,ids,ids).all<Member>();
   return rows.results;
 }
 
 export async function readTeamSalesMonth(
   month:string, roster:Member[], scope:SalesScope, rules:DistributionRules,
   label:(text:string|null)=>string|null, ref:(domain:string,id:string)=>string,
-  push:(row:ManagerAiCell[])=>void, signal?:AbortSignal,
+  push:(row:ManagerAiCell[])=>void, signal?:AbortSignal, source?:AnalysisSource|null,
 ) {
   const totals=new Map(roster.map(member=>[member.agent_id,new Map<ProductGroup,Total>()]));
   const sellerCache=new Map<string,string|null>();
@@ -49,7 +59,7 @@ export async function readTeamSalesMonth(
     sum.units+=line.quantity;
     if(line.valueCents===null)sum.missing++;else sum.cents+=line.valueCents;
     groups.set(group,sum);
-  },signal);
+  },signal,source);
   for(const member of roster) {
     const project=assignmentFor(rules,member.agent_id,member.site_code??'')?.projectId??null;
     for(const group of productGroups) {

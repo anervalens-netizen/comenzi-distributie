@@ -9,6 +9,65 @@ wait_ready(){ local port="$1"; for _ in $(seq 1 40); do curl -fsS "http://127.0.
 start_server(){ local data="$1" port="$2" log="$3"; MOBIUP_DATA_DIR="$data" HOST=127.0.0.1 PORT="$port" NODE_ENV=production node dist/standalone/server.js >"$log" 2>&1 & pids+=("$!"); wait_ready "$port"; }
 stop_last(){ local i=$((${#pids[@]}-1)); kill "${pids[$i]}" 2>/dev/null || true; wait "${pids[$i]}" 2>/dev/null || true; unset 'pids[$i]'; pids=("${pids[@]}"); }
 
+node tools/test-sql-adapter.mjs
+node tools/test-sql-postgres-faults.mjs
+
+# Business migration: synthetic/native contracts; external PostgreSQL is qualified separately.
+node tools/sqlite-migration/test_accuracy_codec.mjs
+python3 -W error::ResourceWarning tools/sqlite-migration/test_accuracy_codec.py
+python3 -W error::ResourceWarning tools/sqlite-migration/test_business_manifest.py
+node tools/sqlite-migration/test_business_pg_transfer.mjs
+node tools/sqlite-migration/test_business_pg_wire.mjs
+python3 -W error::ResourceWarning tools/sqlite-migration/test_business_wire.py
+python3 -W error::ResourceWarning tools/sqlite-migration/test_sqlite_migration.py
+node tools/test-application-database.mjs
+node tools/test-application-schema.mjs
+node tools/test-authority-session-sqlite.mjs
+node tools/test-business-cloudflare-boundary.mjs
+node tools/test-business-http-errors.mjs
+node tools/test-business-import-runtime.mjs
+node tools/test-business-import-recovery.mjs
+node tools/test-business-projection.mjs
+python3 -W error::ResourceWarning tools/test-business-runtime-guard.py
+node tools/test-business-runtime-node.mjs
+node tools/test-business-runtime.mjs
+node tools/test-business-sales-native.mjs
+node tools/test-business-storage-codec.mjs
+node tools/test-business-synthetic-schema.mjs
+node tools/test-catalog-customer-sqlite.mjs
+node tools/test-customer-accuracy.mjs
+node tools/test-customer-snapshot-types.mjs
+node tools/test-customer-source-eligibility.mjs
+node tools/test-customer-storage-sqlite.mjs
+node tools/test-customer-writes-sqlite.mjs
+node tools/test-finalization-fixture-guards.mjs
+node tools/test-finalization-shared-inputs.mjs
+node tools/test-leave-repository-async.mjs
+node tools/test-manager-ai-analysis-projection.mjs
+node tools/test-manager-ai-billing-async.mjs
+node tools/test-manager-ai-report-reads.mjs
+node tools/test-manager-ai-chat-repository-async.mjs
+node tools/test-operational-status-postgres.mjs
+node tools/test-order-draft-sqlite.mjs
+node tools/test-order-export-storage.mjs
+node tools/test-order-finalization-sqlite.mjs
+node tools/test-order-list-sqlite.mjs
+node tools/test-partner-stand-query.mjs
+node tools/test-postgres-authority-schema.mjs
+node tools/test-postgres-business-schema.mjs
+node tools/test-postgres-customer-schema.mjs
+node tools/test-postgres-finalization-dependencies.mjs
+node tools/test-postgres-order-schema.mjs
+node tools/test-postgres-reporting-schema.mjs
+node tools/test-postgres-schema-acl.mjs
+node tools/test-postgres-usage-chat-schema.mjs
+node tools/test-read-settings-fixture.mjs
+node tools/test-read-settings-oracles-sqlite.mjs
+node tools/test-settings-sqlite.mjs
+node tools/test-usage-repository-async.mjs
+node tools/test-user-client-counts-sqlite.mjs
+python3 -W error::ResourceWarning tools/test_business_import_delta.py
+
 node tools/test-partner-matching.mjs
 node tools/test-partner-registration.mjs
 node tools/test-push-notifications.mjs

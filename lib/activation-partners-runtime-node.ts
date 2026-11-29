@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
@@ -41,6 +43,7 @@ function start(file:string):Service {
   return entry;
 }
 export async function readCombinedActivationPartners(input:CombinedPartnerRead,page:number):Promise<CombinedActivationPartners>{
+  if(postgresBusinessEnabled())return requestBusinessReport<CombinedActivationPartners>('combined-activations',[input,page]);
   const file=['activation-partners-worker.mjs','dist/standalone/activation-partners-worker.mjs'].map(f=>resolve(f)).find(existsSync);
   if(!file&&process.env.NODE_ENV==='development')return readPartnerPage(input,page);
   if(!file)throw new Error('Partner report worker missing');

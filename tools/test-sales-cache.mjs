@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 import {EventEmitter} from 'node:events';
 import {mkdtempSync,renameSync,rmSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';

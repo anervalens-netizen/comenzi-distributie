@@ -16,7 +16,7 @@ const routeSource=readFileSync(routePath,'utf8'),unrelated=new Map();
 for(const match of routeSource.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](@\/lib\/[^'"]+)['"]/g)){
   if(!['@/lib/server','@/lib/runtime','@/lib/customer-counts'].includes(match[2]))unrelated.set(match[2],match[1].split(',').map(name=>name.trim().split(/\s+as\s+/)[0]));
 }
-function statement(sql,args=[]){return {
+function statement(query,args=[]){const sql=typeof query==='string'?query:query.sqlite;return {
   bind(...values){return statement(sql,values);},
   async first(){return database.prepare(sql).get(...args)||null;},
   async all(){return {results:database.prepare(sql).all(...args)};},
@@ -34,7 +34,8 @@ function beforeWrite(){const action=fixture.beforeWrite;fixture.beforeWrite=null
 globalThis.__agentAccountFixture=fixture;
 try{
   const output=join(temporary,'route.mjs');
-  await build({entryPoints:[routePath],outfile:output,bundle:true,platform:'node',format:'esm',plugins:[{
+  await build({entryPoints:[routePath],outfile:output,bundle:true,platform:'node',format:'esm',
+    banner:{js:"import {createRequire as fixtureCreateRequire} from 'node:module';const require=fixtureCreateRequire(import.meta.url);"},plugins:[{
     name:'synthetic-agent-account-boundary',
     setup(build){
       build.onResolve({filter:/^@\/lib\//},({path})=>['@/lib/request-timing','@/lib/request-authority','@/lib/request-write-context'].includes(path)?{path:resolve(path.slice(2)+'.ts')}:{path,namespace:'agent-account-test'});
@@ -43,7 +44,9 @@ try{
         if(path==='@/lib/runtime')return {loader:'js',contents:`export const runtimeKind='node';export const env={DB:globalThis.__agentAccountFixture};export const operationalStatus=()=>({});`};
         if(path==='@/lib/customer-counts')return {loader:'js',contents:`export const selectUsersWithClientCounts=()=>"SELECT u.*,0 client_count FROM users u";`};
         const names=unrelated.get(path);assert(names,'Unrecognized fixture boundary '+path);
-        return {loader:'js',contents:names.map(name=>`export const ${name}=()=>{throw new Error('Unexpected unrelated service: ${name}');};`).join('\n')};
+        return {loader:'js',contents:names.map(name=>name==='postgresBusinessEnabled'
+          ?'export const postgresBusinessEnabled=()=>false;'
+          :`export const ${name}=()=>{throw new Error('Unexpected unrelated service: ${name}');};`).join('\n')};
       });
     },
   }]});

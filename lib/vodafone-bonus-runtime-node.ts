@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {VodafoneBonusPreparing} from './vodafone-bonus-preparing';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
@@ -129,12 +131,14 @@ async function requestWorker(options:Read):Promise<Result> {
 }
 
 export async function readVodafoneBonusAsync(options: VodafoneBonusRead):Promise<VodafoneBonusReport> {
+  if(postgresBusinessEnabled())return requestBusinessReport<VodafoneBonusReport>('vodafone-bonus',[options]);
   const result=await requestWorker(options);
   if (!('points' in result)) throw new Error('Unexpected Vodafone bonus response');
   return result;
 }
 
 export async function readVodafoneSim0RankingAsync(options: VodafoneSim0RankingRead):Promise<VodafoneSim0Ranking> {
+  if(postgresBusinessEnabled())return requestBusinessReport<VodafoneSim0Ranking>('vodafone-ranking',[options]);
   const result=await requestWorker(options);
   if (!('rows' in result)) throw new Error('Unexpected Vodafone activation ranking response');
   return result;

@@ -1,3 +1,5 @@
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
@@ -5,7 +7,7 @@ import {activationPublicationStamp,activationPublicationVersion} from './activat
 import {createReadProjectionCache} from './read-projection-cache';
 import {historyFileGeneration} from './history-source-generation';
 import {focusSlipRevision} from './vodafone-focus-documents-node';
-import {readActivations} from './activation-store-node';
+import {readActivationsLocal as readActivations} from './activation-store-node';
 import type {ActivationQuery} from './activation-distribution';
 import type {ActivationProvider, ActivationReport} from './activation-types';
 
@@ -98,6 +100,7 @@ function readBusyOverview(month: string, sites: string[] | null, query: Activati
 }
 
 export async function readVodafoneFocus(month: string, sites: string[] | null, query: ActivationQuery, earlyTotals=false): Promise<ActivationReport> {
+  if(postgresBusinessEnabled())return requestBusinessReport<ActivationReport>('activations',[month,sites,'vodafone',earlyTotals?{...query,focusSummaries:[],focusCardsOnly:false,returnFocusCards:false}:query]);
   if (!query.focusSummaries || query.focusCardsOnly) return runFocus(detailQueue, month, sites, query);
   // Both subscribers share the pinned worker. Each HTTP request revalidates
   // its own session and authorized scope before releasing either response.
@@ -151,6 +154,7 @@ export async function readVodafoneFocus(month: string, sites: string[] | null, q
 }
 
 export function readDigiOverview(month: string, sites: string[] | null, query?: ActivationQuery): Promise<ActivationReport> {
+  if(postgresBusinessEnabled())return requestBusinessReport<ActivationReport>('activations',[month,sites,'digi',query]);
   const key = JSON.stringify([month,sites,query,activationPublicationStamp('digi')]);
   const pending = inFlightDigi.get(key);
   if (pending) return pending;

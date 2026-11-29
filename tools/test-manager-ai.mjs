@@ -18,6 +18,7 @@ const {outputFiles} = await build({
     export * from './lib/manager-ai-billing.ts';
   `},
   bundle:true,platform:'node',format:'esm',write:false,
+  banner:{js:"import {createRequire as fixtureRequire} from 'node:module'; const require=fixtureRequire(process.cwd()+'/package.json');"},
   plugins:[managerAiTestSdk,{name:'isolated-app-error',setup(build){
     build.onResolve({filter:/^\.\/server$/},()=>({path:'server',namespace:'test'}));
     build.onResolve({filter:/^#mobiup-import-engine$/},()=>({path:'import-engine',namespace:'test'}));
@@ -76,7 +77,7 @@ const {outputFiles} = await build({
       export class AppError extends Error { constructor(status,message) { super(message); this.status=status; } }
       export function fail(status,message) { throw new AppError(status,message); }
       export const isGlobalManager = user => user.managerScope === 'global';
-      export const db = () => ({prepare:sql=>({bind:(...args)=>({all:async()=>({results:globalThis.syntheticManagerAISqlite.prepare(sql).all(...args)})})})});
+      export const db = () => ({prepare:sql=>({bind:(...args)=>({all:async()=>({results:globalThis.syntheticManagerAISqlite.prepare(typeof sql==='string'?sql:sql.sqlite).all(...args)})})})});
     `}));
   }}],
 });
