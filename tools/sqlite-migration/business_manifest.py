@@ -30,6 +30,49 @@ CONTROL_TABLES = frozenset(("business_runtime_contract", "business_storage_manif
                             "business_import_authority"))
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 require = native.require
+UNDECLARED_COLUMNS = {
+    ("digi_report", "dimension_monthly", "count"): "integer",
+    ("digi_report", "dimension_monthly", "last_date"): "text",
+    ("vodafone_report", "dimension_monthly", "count"): "integer",
+    ("vodafone_report", "dimension_monthly", "last_date"): "text",
+    ("vodafone_focus", "activation_effective_movements", "quantity"): "integer",
+    **{("vodafone_focus", "activation_imports", name): "text" for name in
+       ("operator", "status", "source_kind", "company", "source_at", "period_start", "period_end")},
+}
+
+
+def schema_digest(catalog):
+    # Mutable sequence counters are captured again for the final transfer.
+    body = {k: v for k, v in catalog.items() if k not in ("catalog_sha256", "sqlite_sequences")}
+    return hashlib.sha256(native.json_bytes(body)).hexdigest()
+
+
+def column_contract(document, *, catalog_ref, builder_ref):
+    """Explicit policy for exactly twelve reviewed undeclared reporting columns."""
+    for ref in (catalog_ref, builder_ref):
+        require(set(ref) == {"path", "sha256"} and type(ref["path"]) is str and
+                bool(re.fullmatch(r"[a-f0-9]{64}", ref["sha256"])), "Invalid column contract source reference")
+    observed = {(key, table["name"], column["name"])
+                for key, record in document["databases"].items()
+                for table in record["catalog"]["tables"] for column in table["columns"]
+                if column["declared_type"] == ""}
+    require(observed == set(UNDECLARED_COLUMNS), "Undeclared columns differ from the exact reviewed twelve")
+    return {"format": "comenzi-business-column-contract-v1", "catalog_ref": catalog_ref,
+            "builder_ref": builder_ref, "schema_sha256": {
+                key: schema_digest(document["databases"][key]["catalog"])
+                for key in sorted({entry[0] for entry in UNDECLARED_COLUMNS})},
+            "columns": [{"schema": key, "table": table, "column": column,
+                         "source_declared_type": "", "transfer_affinity": expected}
+                        for (key, table, column), expected in sorted(UNDECLARED_COLUMNS.items())],
+            "requires_all_rows_storage_class_verification": True, "conversion_permitted": False}
+
+
+def validate_column_contract(document, contract):
+    if contract is None:
+        return {}
+    expected = column_contract(document, catalog_ref=contract["catalog_ref"], builder_ref=contract["builder_ref"])
+    require(contract == expected, "Explicit reporting column contract differs")
+    return dict(UNDECLARED_COLUMNS)
 
 
 def identifier(value):
@@ -52,10 +95,11 @@ def affinity(declared):
     raise native.MigrationError("NUMERIC or unknown affinity requires an explicit domain contract")
 
 
-def storage_manifest(document):
+def storage_manifest(document, explicit_columns=None):
     require(document.get("format") == native.FORMAT and
             document.get("kind") in ("snapshot", "catalog_inventory"), "Unsupported catalog envelope")
     require(set(document.get("databases", {})) == set(KEYS), "Storage manifest requires the exact ten schemas")
+    overrides = validate_column_contract(document, explicit_columns)
     schemas = []
     for key in KEYS:
         record = document["databases"][key]
@@ -88,7 +132,8 @@ def storage_manifest(document):
                         "Duplicate, virtual or generated column requires a domain contract")
                 column_names.add(column["name"])
                 alias = rowid_alias and column["primary_key_ordinal"] == 1 and column["declared_type"].upper() == "INTEGER"
-                columns.append({"name": column["name"], "affinity": affinity(column["declared_type"]),
+                selected_affinity = overrides.get((key, name, column["name"]), affinity(column["declared_type"]))
+                columns.append({"name": column["name"], "affinity": selected_affinity,
                                 "nullable": not (column["not_null"] or alias)})
             tables.append({"name": name, "columns": columns, "primaryKey": [name for _, name in pk]})
         require(tables, "Empty schema requires an explicit domain contract")
@@ -201,7 +246,8 @@ class TypedFingerprint:
 
 
 def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_count,
-                     deadline_seconds=1800, chunk_rows=50000, min_free_bytes=native.RESERVE):
+                     deadline_seconds=1800, chunk_rows=50000, min_free_bytes=native.RESERVE,
+                     column_contract_path=None, column_contract_sha256=None):
     require(deadline_seconds > 0 and expected_table_count > 0, "Invalid snapshot profile bound")
     root = Path(snapshot_dir).resolve(strict=True)
     native.local_filesystem(root)
@@ -210,7 +256,18 @@ def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_c
     document = native.read_json(original)
     require(document.get("kind") == "snapshot" and document.get("cross_database_consistency_verified") is True
             and document.get("sources_with_concurrent_commits") == [], "A quiescent full-scope snapshot is required")
-    manifest = storage_manifest(document)
+    require(bool(column_contract_path) == bool(column_contract_sha256), "Both column contract arguments are required")
+    explicit_columns = None
+    if column_contract_path:
+        require(native.digest(column_contract_path) == column_contract_sha256, "Column contract checksum differs")
+        explicit_columns = native.read_json(column_contract_path)
+        for key in ("catalog_ref", "builder_ref"):
+            ref = explicit_columns[key]
+            require(native.digest(ref["path"]) == ref["sha256"], "Column contract source changed")
+    if any(column["declared_type"] == "" for record in document["databases"].values()
+           for table in record["catalog"]["tables"] for column in table["columns"]):
+        require(explicit_columns is not None, "Undeclared storage columns require the explicit reviewed contract")
+    manifest = storage_manifest(document, explicit_columns)
     require(sum(len(schema["tables"]) for schema in manifest["schemas"]) == expected_table_count,
             "Source table inventory differs from the reviewed count")
     deadline = time.monotonic() + deadline_seconds
@@ -254,6 +311,11 @@ def profile_snapshot(snapshot_dir, *, expected_manifest_sha256, expected_table_c
     require(native.digest(original) == expected_manifest_sha256, "Snapshot manifest changed during profile")
     return {"format": "comenzi-business-typed-source-v1", "source_manifest_sha256": expected_manifest_sha256,
             "source_revision": document["source_revision"], "manifest": manifest,
+            "column_contract": ({"ref": {"path": str(column_contract_path), "sha256": column_contract_sha256},
+                                 "value": explicit_columns} if explicit_columns else None),
+            "source_sequences": {key: [{"table": name, "value": str(value)} for name, value in
+                                      record["catalog"]["sqlite_sequences"]]
+                                 for key, record in document["databases"].items()},
             "manifest_sha256": hashlib.sha256(native.json_bytes(manifest)).hexdigest(),
             "encoding": "typed-length-sha256-sorted-v1", "tables": results,
             "table_count": expected_table_count, "type_eligible": not blockers, "blockers": blockers,
@@ -270,10 +332,14 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--deadline-seconds", type=int, default=1800)
     parser.add_argument("--chunk-rows", type=int, default=50000)
+    parser.add_argument("--column-contract")
+    parser.add_argument("--column-contract-sha256")
     args = parser.parse_args()
     result = profile_snapshot(args.snapshot_dir, expected_manifest_sha256=args.snapshot_manifest_sha256,
                               expected_table_count=args.expected_table_count,
-                              deadline_seconds=args.deadline_seconds, chunk_rows=args.chunk_rows)
+                              deadline_seconds=args.deadline_seconds, chunk_rows=args.chunk_rows,
+                              column_contract_path=args.column_contract,
+                              column_contract_sha256=args.column_contract_sha256)
     native.publish_json(args.output, result)
     print(json.dumps({"status": "profiled", "type_eligible": result["type_eligible"],
                       "table_count": result["table_count"], "blocker_count": len(result["blockers"]),

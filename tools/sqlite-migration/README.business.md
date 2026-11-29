@@ -32,6 +32,15 @@ JSON without a final newline. A published JSON evidence file has one final
 newline and therefore a separate file checksum. The owner must store the exact
 canonical string in `application.business_storage_manifest`.
 
+Twelve known reporting columns have no SQLite type declaration. Their explicit
+`comenzi-business-column-contract-v1` maps only the reviewed identifiers to
+integer or text and binds the original catalog and PostgreSQL builder. All-row
+storage-class verification is mandatory, even when a table is empty; a missing
+policy or an added undeclared column refuses. Mixed or incompatible values are
+reported as counts without conversion. The original SQLite DDL remains exact.
+Catalog schema hashes exclude mutable sequence counters; the final source
+profile captures every sequence value separately as a decimal string.
+
 ## Typed pipe
 
 `business_wire.py export` reads only the sealed input and a pinned successful

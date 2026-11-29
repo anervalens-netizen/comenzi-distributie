@@ -109,6 +109,46 @@ class BusinessManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(native.MigrationError, "Missing schema"):
             contract.storage_manifest(document)
 
+    def test_exact_twelve_undeclared_columns_require_policy_and_all_rows_conformance(self):
+        with native.scope(self.data) as (databases, _):
+            paths = {d.key: d.path for d in databases}
+        grouped = {}
+        for (schema, table, column), kind in contract.UNDECLARED_COLUMNS.items():
+            grouped.setdefault((schema, table), []).append((column, kind))
+        for (schema, table), columns in grouped.items():
+            with closing(sqlite3.connect(paths[schema])) as db:
+                db.execute('CREATE TABLE ' + native.sql_identifier(table) + '(' +
+                           ','.join(native.sql_identifier(name) for name, _ in columns) + ')')
+                db.execute('INSERT INTO ' + native.sql_identifier(table) + ' VALUES(' +
+                           ','.join('?' for _ in columns) + ')',
+                           [7 if kind == 'integer' else 'native text' for _, kind in columns])
+                if schema == 'digi_report' and table == 'dimension_monthly':
+                    db.execute('INSERT INTO dimension_monthly VALUES(?,?)', ('not an integer', 'native text'))
+                db.commit()
+        document = self.capture()
+        with self.assertRaisesRegex(native.MigrationError, 'explicit reviewed contract'):
+            self.profile(document)
+        catalog_path = self.root / 'catalog.json'; native.publish_json(catalog_path, document)
+        builder_path = self.root / 'builder.ts'; builder_path.write_text('synthetic reviewed builder')
+        policy = contract.column_contract(document,
+            catalog_ref={'path': str(catalog_path), 'sha256': native.digest(catalog_path)},
+            builder_ref={'path': str(builder_path), 'sha256': native.digest(builder_path)})
+        self.assertEqual(len(policy['columns']), 12)
+        policy_path = self.root / 'column-contract.json'; native.publish_json(policy_path, policy)
+        count = sum(len(row['catalog']['tables']) for row in document['databases'].values())
+        actual = contract.profile_snapshot(self.snapshot,
+            expected_manifest_sha256=native.digest(self.snapshot / 'manifest.json'), expected_table_count=count,
+            min_free_bytes=0, column_contract_path=policy_path, column_contract_sha256=native.digest(policy_path))
+        self.assertFalse(actual['type_eligible'])
+        self.assertEqual(len(actual['blockers']), 1)
+        self.assertEqual(actual['blockers'][0]['counts']['integer'], 1)
+        self.assertEqual(actual['blockers'][0]['counts']['text'], 1)
+        self.assertEqual(actual['blockers'][0]['column'], 'count')
+        self.assertNotIn('not an integer', json.dumps(actual))
+        forged = json.loads(json.dumps(policy)); forged['columns'][0]['transfer_affinity'] = 'blob'
+        with self.assertRaisesRegex(native.MigrationError, 'contract differs'):
+            contract.storage_manifest(document, forged)
+
 
 if __name__ == "__main__":
     unittest.main()

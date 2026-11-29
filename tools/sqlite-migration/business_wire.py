@@ -72,6 +72,12 @@ def profile(path, expected_sha256):
             value.get("encoding") == "typed-length-sha256-sorted-v1" and
             value.get("type_eligible") is True and value.get("blockers") == [],
             "Source type eligibility is not established")
+    if value.get("column_contract"):
+        explicit = value["column_contract"]
+        require(native.digest(explicit["ref"]["path"]) == explicit["ref"]["sha256"] and
+                native.read_json(explicit["ref"]["path"]) == explicit["value"], "Column contract changed")
+        for ref in (explicit["value"]["catalog_ref"], explicit["value"]["builder_ref"]):
+            require(native.digest(ref["path"]) == ref["sha256"], "Column contract source changed")
     require(hashlib.sha256(native.json_bytes(value["manifest"])).hexdigest() == value["manifest_sha256"],
             "Storage manifest checksum differs")
     require([s["key"] for s in value["manifest"]["schemas"]] == list(manifest.KEYS), "Storage scope/order differs")
@@ -125,9 +131,13 @@ def export_snapshot(snapshot_root, profile_path, expected_profile_sha256, output
     path = root / "manifest.json"
     require(native.digest(path) == proof["source_manifest_sha256"], "Source snapshot manifest differs")
     source = native.read_json(path)
+    if any(column["declared_type"] == "" for record in source["databases"].values()
+           for table in record["catalog"]["tables"] for column in table["columns"]):
+        require(proof.get("column_contract") is not None, "Missing explicit storage contract")
     require(source.get("cross_database_consistency_verified") is True and
             source.get("sources_with_concurrent_commits") == [] and
-            manifest.storage_manifest(source) == proof["manifest"], "Unqualified snapshot or schema differs")
+            manifest.storage_manifest(source, proof["column_contract"]["value"] if proof.get("column_contract") else None)
+            == proof["manifest"], "Unqualified snapshot or schema differs")
     require(bool(order_path) == bool(order_sha256), "Both load-order arguments are required")
     if order_path:
         require(native.digest(order_path) == order_sha256, "Load-order checksum differs")
