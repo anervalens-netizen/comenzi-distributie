@@ -39,7 +39,7 @@ try{
   const original=source('app/api/[...path]/route.ts',['nationalReadScope','listOrdersPage','orderScope','ORDER_PAGE_LIMIT','encodeOrderCursor','decodeOrderCursor','orderSearch'])
     +'\n'+source('lib/server.ts',['AppError','fail','isGlobalManager','textField','weekKey','orderView'])
     +'\n'+source('lib/manager-scope.ts',['managerFilter']);
-  await build({stdin:{contents:"import {bucharestDayStartUtc} from './lib/bucharest-month';\nexport function makeOracle(db,now){\n"
+  await build({stdin:{contents:"import {bucharestDayStartUtc} from './lib/bucharest-month';\nconst postgresBusinessEnabled=()=>false;\nexport function makeOracle(db,now){\n"
     +"const Date=class extends globalThis.Date{constructor(value?:string|number){super(value===undefined?now:value);}};\n"
     +original+'\nreturn listOrdersPage;\n}',loader:'ts',resolveDir:resolve('.')},outfile:oracleFile,bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent'});
   const {makeOracle}=await import(pathToFileURL(oracleFile));

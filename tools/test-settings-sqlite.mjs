@@ -56,7 +56,7 @@ try{
   }).join('\n');
   const oracleFile=join(folder,'legacy.mjs');
   await build({stdin:{contents:"import {parseWeeklyLimit,persistWeeklyLimit} from './lib/weekly-order-limit';\n"
-    +"export function makeOracle(db,mailDefaults){\nclass AppError extends Error{constructor(status,message){super(message);this.status=status;this.name='AppError';}}\n"
+    +"const postgresBusinessEnabled=()=>false;\nexport function makeOracle(db,mailDefaults){\nclass AppError extends Error{constructor(status,message){super(message);this.status=status;this.name='AppError';}}\n"
     +"const fail=(status,message)=>{throw new AppError(status,message);};const textField=(value,max=500)=>typeof value==='string'?value.trim().slice(0,max):'';\n"
     +"const isGlobalManager=user=>user.role==='manager'&&user.managerScope==='global';const requireManager=user=>{if(user.role!=='manager')fail(403,'manager');};\n"
     +"const requireGlobalManager=user=>{requireManager(user);if(!isGlobalManager(user))fail(403,'global');};const response=value=>value;\n"
