@@ -15,6 +15,9 @@ try {
  const plan=postgresApplicationSchema(options);
  assert.equal(new Set(plan.tables).size,11);assert(!plan.tables.includes('warehouses'));assert.deepEqual(plan.controlTables,['business_runtime_contract']);
  assert.equal(plan.createStatements.filter(s=>/^CREATE TABLE /.test(s)).length,12);
+ const visits=plan.createStatements.find(s=>s.startsWith('CREATE TABLE "application"."partner_visits"'));
+ assert.match(visits,/created_at text COLLATE "C" NOT NULL,next_step text COLLATE "C" NOT NULL DEFAULT '',follow_up_date text COLLATE "C"/);
+ assert(plan.createStatements.some(s=>s.includes('idx_partner_visits_follow_up')&&s.includes('(follow_up_date,agent_id,customer_id)')));
  assert(!plan.createStatements.some(s=>/\bREFERENCES\b|^CREATE TRIGGER|^INSERT INTO/.test(s)));
  assert.equal(plan.activateStatements.filter(s=>s.includes(' ADD CONSTRAINT ')).length,14);
  assert.equal(plan.activateStatements.filter(s=>s.includes(' VALIDATE CONSTRAINT ')).length,14);
