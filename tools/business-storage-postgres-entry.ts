@@ -3,5 +3,5 @@ export {getBusinessImportRuntime,closeBusinessImportRuntime,withBusinessImport,b
 export {readBusinessSourceState,sourceDigest} from '../lib/business-source-state';
 export {exportProjectionTable} from '../lib/business-projection-node';
 export {applyBusinessDelta,currentStageVersion} from '../lib/business-import-publish';
-export {stageSourceVersion} from '../lib/business-import-stage';
+export {stageSourceVersion,stageDependencyKeys} from '../lib/business-import-stage';
 export {sqlQuery} from '../lib/sql-database';
