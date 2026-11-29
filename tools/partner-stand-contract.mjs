@@ -7,11 +7,11 @@ export function standFixtureOrders(prefix,customerId){
  const payloads=[
   `{"client":${client},"items":[{${item()}},{"code":"S2","name":"Second","quantity":3}]}`,
   `{"client":${client},"client":{"id":"foreign"},"items":[{${item()}}],"items":[]}`,
-  `{"client":${client},"items":{"2":{${item()}},"10":{${item()}},"2":{${item()}}}}`,
+  `{"client":${client},"items":{"2":{${item()}},"10":{${item()}},"2":{"code":"tail","name":"Tail","quantity":9}}}`,
   `{"client":${client},"items":["{\\"code\\":\\"encoded\\",\\"name\\":\\"Encoded\\",\\"quantity\\":4}"]}`,
   `{"client":${client},"items":[{"code":"first","code":"last","name":"first","name":"last","quantity":5,"quantity":6}]}`,
   `{"client":${client},"items":[${[true,false,1,'2',0,-1,null].map(quantity=>JSON.stringify({code:'mixed',name:'Mixed',quantity})).join(',')},`+
-   '{"code":"real","name":"Real","quantity":1.0},{"code":"real-exp","name":"Real","quantity":1e2}]}',
+   '{"code":"real","name":"Real","quantity":1.0},{"code":"real-exp","name":"Real","quantity":1e2},{"code":"huge-exp","name":"Real","quantity":1e1000000}]}',
   '{"client":{"id":42,"cui":"RO100001"},"items":[{'+item()+'}]}',
   `{"client":{"id":"foreign"},"items":[{${item()}}]}`,
   `{"client":${client},"items":null}`,
@@ -35,6 +35,7 @@ export function checkNativeStandCases(query){
  const rows=nativeStandRows(query,standFixtureOrders('stand_fixture','point'),['point','42']);
  assert.equal(rows.length,10);
  assert.deepEqual(rows.filter(row=>row.orderId.endsWith('_stand_2')).map(row=>row.lineId),['10','2','2']);
+ assert.deepEqual(rows.filter(row=>row.orderId.endsWith('_stand_2')).map(row=>row.quantity),[2,2,9]);
  const first=rows.find(row=>row.orderId.endsWith('_stand_4'));
  assert.equal(first.code,'first');assert.equal(first.type,'first');assert.equal(first.quantity,5);
  assert.equal(rows.find(row=>row.orderId.endsWith('_stand_3')).code,'encoded');

@@ -29,22 +29,21 @@ export const partnerStandSlipQuery=sqlQuery('read',`
  FROM application.orders o
  CROSS JOIN LATERAL (SELECT ${items} AS value) item
  CROSS JOIN LATERAL (
-  SELECT (a.position-1)::text AS key,a.value,(a.position-1) AS number_key
+  SELECT (a.position-1)::text AS key,a.value,(a.position-1) AS number_key,a.position
    FROM pg_catalog.json_array_elements(CASE WHEN pg_catalog.json_typeof(item.value)='array' THEN item.value ELSE '[]'::json END)
     WITH ORDINALITY AS a(value,position)
   UNION ALL
-  SELECT member.key,member.value,NULL::bigint FROM pg_catalog.json_each(
-   CASE WHEN pg_catalog.json_typeof(item.value)='object' THEN item.value ELSE '{}'::json END) AS member
+  SELECT member.key,member.value,NULL::bigint,member.position FROM pg_catalog.json_each(
+   CASE WHEN pg_catalog.json_typeof(item.value)='object' THEN item.value ELSE '{}'::json END) WITH ORDINALITY AS member(key,value,position)
   UNION ALL
-  SELECT NULL::text,item.value,NULL::bigint WHERE pg_catalog.json_typeof(item.value) NOT IN ('array','object')
+  SELECT NULL::text,item.value,NULL::bigint,1::bigint WHERE pg_catalog.json_typeof(item.value) NOT IN ('array','object')
  ) entry
  CROSS JOIN LATERAL (SELECT CASE WHEN pg_catalog.json_typeof(entry.value)='string'
   THEN entry.value #>> ARRAY[]::text[] ELSE entry.value::text END AS source) line
  WHERE o.kind='stand_client' AND o.status='finalized' AND o.finalized_at IS NOT NULL
   AND pg_catalog.json_typeof(${clientId})='string'
   AND (${clientId} #>> ARRAY[]::text[]) COLLATE "C" IN (SELECT value COLLATE "C" FROM pg_catalog.json_array_elements_text($1::json))
-  AND pg_catalog.json_typeof(${quantity})='number' AND (${quantity})::text ~ '^-?[0-9]+$'
-  AND CASE WHEN pg_catalog.json_typeof(${quantity})='number' THEN (${quantity})::text::numeric>0 ELSE false END
+  AND pg_catalog.json_typeof(${quantity})='number' AND (${quantity})::text ~ '^[1-9][0-9]*$'
   AND pg_catalog.json_typeof(${name})='string' AND pg_catalog.json_typeof(${code})='string'
- ORDER BY o.finalized_at COLLATE "C" DESC,o.number COLLATE "C" ASC,entry.number_key,entry.key COLLATE "C"
+ ORDER BY o.finalized_at COLLATE "C" DESC,o.number COLLATE "C" ASC,entry.number_key,entry.key COLLATE "C",entry.position
 `);
