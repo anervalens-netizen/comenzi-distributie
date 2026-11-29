@@ -87,8 +87,11 @@ try{
   };
   const cases=await runCatalogCustomerContract(api,{database,other,applicationSchema:'main',concurrentWrite,legacyOracle});
   oracleDatabase=new DatabaseSync(':memory:');
-  const native=oracleDatabase.prepare("SELECT value FROM json_each(COALESCE(json_extract(?,'$.warehouseIds'),json_array(?)))");native.setReadBigInts(true);
-  const membership=runCustomerMembershipOracle(api,(raw,fallback)=>native.all(raw,fallback).map(row=>row.value));
+  // Read text bytes through SQLite itself: older Node SQLite decoders truncate
+  // strings at NUL even though JSON1 retains the entire native value.
+  const native=oracleDatabase.prepare("SELECT value,typeof(value) AS value_type,hex(value) AS value_hex FROM json_each(COALESCE(json_extract(?,'$.warehouseIds'),json_array(?)))");native.setReadBigInts(true);
+  const membership=runCustomerMembershipOracle(api,(raw,fallback)=>native.all(raw,fallback).map(row=>
+    row.value_type==='text'?Buffer.from(row.value_hex,'hex').toString('utf8'):row.value));
   console.log(JSON.stringify({kind:'async-catalog-customer-synthetic-contract',engine:'sqlite',sqlite_version:process.versions.sqlite,passed:true,case_count:cases.length,case_ids:cases,
     legacy_oracle_comparisons:legacyComparisons,independent_wal_commits:independentWrites,membership_case_count:membership.length,
     membership_case_ids:membership,json5_eligibility_limit_count:membership.filter(id=>id.startsWith('unported_json5')).length,

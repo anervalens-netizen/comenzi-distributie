@@ -80,8 +80,10 @@ try{
   };
   const cases=await runUserClientCountsContract(api,{database,other,applicationSchema:'main',legacyOracle,concurrentWrite});
   native=new DatabaseSync(':memory:');
-  const cast=native.prepare("SELECT CAST(value AS TEXT) AS value FROM json_each(COALESCE(json_extract(?,'$.warehouseIds'),json_array(?)))");
-  const castCases=runCustomerCountCastOracle(api,(raw,fallback)=>cast.all(raw,fallback).map(row=>row.value));
+  // Preserve SQLite CAST output bytes, including NUL, across Node versions.
+  const cast=native.prepare("SELECT CASE WHEN value IS NULL THEN NULL ELSE hex(CAST(value AS TEXT)) END AS value_hex FROM json_each(COALESCE(json_extract(?,'$.warehouseIds'),json_array(?)))");
+  const castCases=runCustomerCountCastOracle(api,(raw,fallback)=>cast.all(raw,fallback).map(row=>
+    row.value_hex===null?null:Buffer.from(row.value_hex,'hex').toString('utf8')));
   console.log(JSON.stringify({kind:'async-user-client-counts-synthetic-contract',engine:'sqlite',sqlite_version:process.versions.sqlite,
     passed:true,case_count:cases.length,case_ids:cases,original_source_oracle_comparisons:originalComparisons,
     independent_wal_commits:independentCommits,cast_case_count:castCases.length,cast_case_ids:castCases,

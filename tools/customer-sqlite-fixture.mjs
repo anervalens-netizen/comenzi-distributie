@@ -231,10 +231,18 @@ export function createNativeCustomerStorageFixture() {
       return { changes: Number(result.changes) };
     },
     async rows(sql, values = []) {
-      return db
-        .prepare(sql)
-        .all(...values)
-        .map((x) => ({ ...x }));
+      const statement = db.prepare(sql);
+      if (!/^SELECT\b/i.test(sql)) return statement.all(...values).map((x) => ({ ...x }));
+      // Read exact native text bytes; the Node 22 decoder truncates at NUL.
+      // Keep non-text values in their native representation and leave EXPLAIN alone.
+      const names = statement.columns().map((column) => column.name);
+      assert.equal(new Set(names).size, names.length, 'Fixture column names must be unique');
+      const quote = (name) => '"' + name.replaceAll('"', '""') + '"';
+      const fields = names.flatMap((name, index) => [quote(name),
+        `CASE WHEN typeof(${quote(name)})='text' THEN hex(${quote(name)}) END AS __fixture_hex_${index}`]);
+      return db.prepare(`SELECT ${fields.join(',')} FROM (${sql})`).all(...values).map((row) =>
+        Object.fromEntries(names.map((name, index) => [name, row[`__fixture_hex_${index}`] === null
+          ? row[name] : Buffer.from(row[`__fixture_hex_${index}`], 'hex').toString('utf8')])));
     },
     async atomic(action) {
       const name = `customer_contract_${++savepoint}`;

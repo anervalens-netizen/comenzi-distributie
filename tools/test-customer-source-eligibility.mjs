@@ -24,9 +24,20 @@ const sources = Object.fromEntries(
   ]),
 );
 const sql = `SELECT c.id,c.warehouse_id,c.data,c.active,typeof(c.id) AS id_type,
+  hex(c.id) AS id_hex,hex(c.warehouse_id) AS warehouse_id_hex,hex(c.data) AS data_hex,
   typeof(c.warehouse_id) AS warehouse_id_type,typeof(c.data) AS data_type,typeof(c.active) AS active_type,
   EXISTS(SELECT 1 FROM location_county_overrides o WHERE o.kind='customer' AND o.id=c.id) AS has_county_override
   FROM customers c ORDER BY c.id COLLATE BINARY`;
+// Preserve the native fixture bytes before invoking the pure source inspector.
+// Node 22's SQLite text decoder otherwise truncates an invalid source at NUL.
+function* sourceRows(statement) {
+  for (const row of statement.iterate()) {
+    for (const field of ['id', 'warehouse_id', 'data'])
+      if (row[field + '_type'] === 'text')
+        row[field] = Buffer.from(row[field + '_hex'], 'hex').toString('utf8');
+    yield row;
+  }
+}
 const open = () => {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE customers(id TEXT NOT NULL PRIMARY KEY,warehouse_id TEXT NOT NULL,data TEXT NOT NULL,active INTEGER NOT NULL);
@@ -188,7 +199,7 @@ try {
           .prepare('SELECT hex(data) AS bytes FROM customers')
           .get().bytes;
         const result = await api.inspectCustomerSourceSnapshot(
-          statement.iterate(),
+          sourceRows(statement),
         );
         assert.equal(result.eligible, reason === null);
         assert.equal(result.rowCount, 1);
@@ -257,7 +268,7 @@ try {
         const statement = db.prepare(sql);
         statement.setReadBigInts(true);
         const result = await api.inspectCustomerSourceSnapshot(
-          statement.iterate(),
+          sourceRows(statement),
         );
         assert.deepEqual(result.failures, [{ ordinal: 1, reason }]);
         return result;
@@ -279,7 +290,7 @@ try {
       const iterator = {
         *[Symbol.iterator]() {
           enumerations++;
-          for (const row of native.iterate()) {
+          for (const row of sourceRows(native)) {
             rows++;
             yield row;
           }
