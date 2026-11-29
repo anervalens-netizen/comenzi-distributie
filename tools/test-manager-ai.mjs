@@ -77,7 +77,7 @@ const {outputFiles} = await build({
       export class AppError extends Error { constructor(status,message) { super(message); this.status=status; } }
       export function fail(status,message) { throw new AppError(status,message); }
       export const isGlobalManager = user => user.managerScope === 'global';
-      export const db = () => ({prepare:sql=>({bind:(...args)=>({all:async()=>({results:globalThis.syntheticManagerAISqlite.prepare(sql).all(...args)})})})});
+      export const db = () => ({prepare:sql=>({bind:(...args)=>({all:async()=>({results:globalThis.syntheticManagerAISqlite.prepare(typeof sql==='string'?sql:sql.sqlite).all(...args)})})})});
     `}));
   }}],
 });
