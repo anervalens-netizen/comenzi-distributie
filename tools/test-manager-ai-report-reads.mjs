@@ -34,6 +34,9 @@ const {outputFiles}=await build({stdin:{resolveDir:process.cwd(),contents:`
   export {customerJsonStatements} from './lib/postgres-customer-json';
   export {applicationJsonStatements} from './lib/postgres-application-json';
   export {postgresReportingSchema,reportingDomains} from './lib/postgres-reporting-schema';
+  export {partnerScope} from './lib/partner-portfolio';
+  export {consumerAccountCodes} from './lib/partner-company-identity';
+  export {sqlQuery} from './lib/sql-database';
 `},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'report-boundaries',setup(plugin){
   plugin.onResolve({filter:/^\.\//},args=>Object.hasOwn(stubs,args.path)?{path:args.path,namespace:'fixture'}:undefined);
   plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:stubs[args.path]}));
@@ -77,6 +80,22 @@ for(const [id,warehouse,longitude] of [['p-a','wa',26],['p-b','wb',179],['p-c','
   insert('partner_profiles',[[id,45,longitude,'manual',0,null,'{}',sha256(JSON.stringify([card.address,card.city,card.county])),1,at]]);
   insert('partner_visits',[[id,at]]);
 }
+const reservedCode=api.consumerAccountCodes[0];
+const consumerRows=[
+  ['consumer-exact',JSON.stringify({cui:reservedCode}),false],
+  ['consumer-spaced',JSON.stringify({cui:' '+reservedCode.toLowerCase().split('').join('.')+' '}),false],
+  ['consumer-prefixed',JSON.stringify({cui:'ro'+reservedCode.toLowerCase()}),false],
+  ['consumer-array',JSON.stringify({cui:[reservedCode]}),false],
+  ['consumer-first',`{"cui":${JSON.stringify(reservedCode)},"cui":"1234"}`,false],
+  ['consumer-last',`{"cui":"1234","cui":${JSON.stringify(reservedCode)}}`,true],
+  ['consumer-null',JSON.stringify({cui:null}),true],
+  ['consumer-empty',JSON.stringify({cui:''}),true],
+  ['consumer-number',JSON.stringify({cui:1234}),true],
+  ['consumer-object',JSON.stringify({cui:{extra:reservedCode}}),true],
+  ['consumer-missing','{}',true],
+];
+for(const [id,raw] of consumerRows)insert('customers',[[id,'wa',raw,1]]);
+insert('customers',[['consumer-inactive','wa','{"cui":"1234"}',0]]);
 const selected={params:new URLSearchParams(),filter:{agentIds:['a'],warehouseIds:['wa']},signature:'synthetic'};
 const manager={id:'regional',role:'manager',managerScope:'assigned'};
 const globalManager={id:'global',role:'manager',managerScope:'global'};
@@ -108,6 +127,16 @@ async function readCases(database){
   results.siteTargets=await api.applyVodafoneActivationTargets(globalManager,new URLSearchParams({month:'2026-08',siteCode:'SITE-B'}),report);
   results.foreignTargets=await api.applyVodafoneActivationTargets(manager,new URLSearchParams({month:'2026-08',siteCode:'SITE-B'}),report);
   results.agentTargets=await api.applyVodafoneActivationTargets({id:'a',role:'agent',warehouseId:'wa'},new URLSearchParams({month:'2026-08'}),report);
+  results.consumerScopes={};
+  for(const [label,viewer] of [['global',globalManager],['assigned',manager],['agent',{id:'a',role:'agent',warehouseId:'wa'}]]){
+    const scope=api.partnerScope(viewer);
+    const rows=await database.prepare(api.sqlQuery('read',
+      `SELECT c.id FROM customers c WHERE c.active=1 AND ${scope.sql} ORDER BY c.id`,
+      `SELECT c.id FROM application.customers c WHERE c.active=1 AND ${scope.postgresql()} ORDER BY c.id`)).bind(...scope.args).all();
+    results.consumerScopes[label]=rows.results.map(row=>row.id);
+    assert.deepEqual(results.consumerScopes[label].filter(id=>id.startsWith('consumer-')),
+      consumerRows.filter(([, ,visible])=>visible).map(([id])=>id).sort((a,b)=>a<b?-1:a>b?1:0));
+  }
   assert.equal(results.orders.rows[0].units,1);
   assert(!results.orders.rows.some(row=>row.document==='ORDER-C'||row.document==='OLD'));
   assert.equal(results.transfers.rows[0].destination,null);

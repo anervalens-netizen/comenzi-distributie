@@ -6,6 +6,7 @@ import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {Pool} from 'pg';
+import {DatabaseSync} from 'node:sqlite';
 import {runImportContract} from './sql-adapter-contract.mjs';
 
 const target=process.env.COMENZI_PG_TEST_DATABASE;
@@ -26,7 +27,7 @@ const names={app:'fixture_app_'+suffix,ledger:'fixture_ledger_'+suffix,
 const quote=name=>'"'+name+'"';
 const password=randomBytes(24).toString('hex');
 const createdRoles=[],createdSchemas=[];
-let folder,database,other,timed,alias,receipt,primaryError;
+let folder,database,other,timed,projectionTimed,alias,receipt,primaryError;
 const cleanupErrors=[];
 try {
   const identity=(await bootstrap.query(`SELECT current_database() AS database, current_setting('server_version_num')::integer AS version,
@@ -76,7 +77,7 @@ try {
 
   mkdirSync('work',{recursive:true});folder=mkdtempSync(resolve('work/sql-postgres-fixture-'));
   const moduleFile=join(folder,'adapter.mjs');
-  await build({stdin:{contents:"export * from './lib/sql-database'; export * from './lib/sql-postgres'; export * from './lib/import-write-authorization-async';",loader:'ts',resolveDir:resolve('.')},
+  await build({stdin:{contents:"export * from './lib/sql-database'; export * from './lib/sql-postgres'; export * from './lib/import-write-authorization-async'; export * from './lib/business-projection-budget';",loader:'ts',resolveDir:resolve('.')},
     outfile:moduleFile,bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent'});
   const api=await import(pathToFileURL(moduleFile));
   const runtimeUrl=new URL(url);runtimeUrl.username=names.runtime;runtimeUrl.password=password;
@@ -131,6 +132,37 @@ try {
     assert.equal((await tx.query(api.sqlQuery('read','SELECT 1 AS n','SELECT 1 AS n'))).rows[0].n,1);
   });
   cases.push('await_between_statements_uses_independent_idle_budget');
+  projectionTimed=new api.PostgresDatabase({...config,lockTimeoutMs:50,statementTimeoutMs:100,idleTransactionTimeoutMs:100});
+  const projectionSettings="SELECT current_setting('transaction_read_only') AS read_only,current_setting('transaction_isolation') AS isolation,current_setting('statement_timeout') AS statement_timeout,current_setting('idle_in_transaction_session_timeout') AS idle_timeout,current_setting('transaction_timeout') AS transaction_timeout";
+  const settingsQuery=api.sqlQuery('read',projectionSettings,projectionSettings);
+  const ordinarySettings=(await projectionTimed.read(tx=>tx.query(settingsQuery))).rows[0];
+  const localProjectionWork=()=>{
+    const local=new DatabaseSync(':memory:');
+    try{
+      local.exec('CREATE TABLE projection(n INTEGER); INSERT INTO projection VALUES(1),(2),(3)');
+      // Model a synchronous local finalization phase, with no PostgreSQL traffic.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300);
+      local.exec('CREATE INDEX projection_n ON projection(n)');
+      assert.equal(local.prepare('PRAGMA quick_check').get().quick_check,'ok');
+    }finally{local.close();}
+  };
+  await assert.rejects(projectionTimed.read(async tx=>{
+    localProjectionWork();
+    return tx.query(api.sqlQuery('read','SELECT 1 AS n','SELECT 1 AS n'));
+  }),/idle-in-transaction timeout|SQL transaction is closed/);
+  cases.push('ordinary_read_idle_budget_still_refuses_long_local_work');
+  await projectionTimed.read(async tx=>{
+    await api.prepareProjectionTransaction(tx);
+    const settings=(await tx.query(settingsQuery)).rows[0];
+    assert.deepEqual(settings,{read_only:'on',isolation:'repeatable read',statement_timeout:'100ms',
+      idle_timeout:'30min',transaction_timeout:'30min'});
+    localProjectionWork();
+    assert.equal((await tx.query(api.sqlQuery('read','SELECT 1 AS n','SELECT 1 AS n'))).rows[0].n,1);
+  });
+  assert.deepEqual((await projectionTimed.read(tx=>tx.query(settingsQuery))).rows[0],ordinarySettings,
+    'Projection limits are local to the completed read transaction');
+  cases.push('projection_local_budget_survives_local_work_with_read_only_snapshot_and_total_cap');
+
   const aliasUrl=new URL(runtimeUrl);
   if(aliasUrl.searchParams.has('host'))aliasUrl.searchParams.set('host',aliasUrl.searchParams.get('host')+'/.');
   else aliasUrl.hostname=aliasUrl.hostname==='localhost'?'127.0.0.1':'localhost';
@@ -145,11 +177,11 @@ try {
   assert.deepEqual(poolErrors,[]);
   receipt={kind:'async-sql-adapter-postgresql-fixture',passed:true,engine:'postgresql',
     server_version_num:identity.version,case_count:cases.length,case_ids:cases,
-    shared_contract_case_count:cases.length-6,synthetic_only:true,production_runtime_switched:false,
+    shared_contract_case_count:cases.length-8,synthetic_only:true,production_runtime_switched:false,
     independent_schema_ownership:true,runtime_superuser:false};
 }catch(error){primaryError=error;}
 finally {
-  for(const db of [database,other,timed,alias])try{await db?.close();}catch(error){cleanupErrors.push(error.message);}
+  for(const db of [database,other,timed,projectionTimed,alias])try{await db?.close();}catch(error){cleanupErrors.push(error.message);}
   for(const schema of createdSchemas.reverse())try{await bootstrap.query('DROP SCHEMA '+quote(schema)+' CASCADE');}catch(error){cleanupErrors.push(error.message);}
   for(const role of createdRoles.reverse())try{await bootstrap.query('DROP ROLE '+quote(role));}catch(error){cleanupErrors.push(error.message);}
   try{await bootstrap.end();}catch(error){cleanupErrors.push(error.message);}

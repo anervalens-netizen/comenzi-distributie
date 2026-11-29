@@ -13,6 +13,7 @@ import { readBusinessSourceState, sourceDigest, sourceSchemaVersion, type Busine
 import { BUSINESS_PROJECTION_VERSION, PROJECTION_PATHS, REPORT_SCHEMA_KEYS, REPORT_SETTING_KEYS, REPORT_SETTING_PREFIXES, projectedTable, storageIdentifier,
   type StorageColumn, type StorageSchema, type StorageTable } from './business-projection-contract';
 import { historyFileGeneration, historyLogicalRevision } from './history-source-generation';
+import { prepareProjectionTransaction } from './business-projection-budget';
 import type { BusinessDatabaseKey } from './business-runtime';
 
 const GIB = 1024 ** 3;
@@ -283,6 +284,7 @@ export function getBusinessProjection(): Promise<BusinessProjection> {
 async function buildProjection(): Promise<BusinessProjection> {
   const root = rootPath(), runtime = getBusinessRuntime();
   return runtime.database.read(async transaction => {
+    await prepareProjectionTransaction(transaction);
     const state = await readBusinessSourceState(transaction);
     const historyGeneration = await readHistoryGeneration(transaction, runtime.schemas);
     const version = sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));

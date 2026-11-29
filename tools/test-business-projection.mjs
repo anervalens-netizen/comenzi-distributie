@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,readdirSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {build} from 'esbuild';
 import {pathToFileURL} from 'node:url';
+import {setImmediate as yieldTurn} from 'node:timers/promises';
 
 const directory=mkdtempSync(resolve('work/business-projection-test-'));
 let checks=0;
@@ -19,6 +20,53 @@ try {
     "export * from './tools/sqlite-migration/rebind-business-history.ts';",
   ].join('\n'),resolveDir:process.cwd(),loader:'ts'},outfile:output,bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent'});
   const api=await import(pathToFileURL(output));
+
+  // Exercise the production caller, not only the budget helper. Keep the real
+  // source-state reader and timeout SQL; replace only runtime acquisition so no
+  // live database is reachable. Stop at the first source read, before exports.
+  const callerOutput=join(directory,'projection-caller.mjs');
+  await build({stdin:{contents:[
+    "export {getBusinessProjection} from './lib/business-projection-node.ts';",
+    "export {setFixtureRuntime} from './lib/business-runtime-node';",
+  ].join('\n'),resolveDir:process.cwd(),loader:'ts'},outfile:callerOutput,bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent',
+    plugins:[{name:'synthetic-projection-runtime',setup(plugin){
+      plugin.onResolve({filter:/^\.\/(?:lib\/)?business-runtime-node(?:\.ts)?$/},()=>({path:'runtime',namespace:'fixture'}));
+      plugin.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:
+        'let runtime; export function setFixtureRuntime(value){runtime=value;} export function getBusinessRuntime(){if(!runtime)throw Error("Fixture runtime missing");return runtime;}'}));
+    }}]});
+  const caller=await import(pathToFileURL(callerOutput));
+  const previousProjectionRoot=process.env.MOBIUP_PG_PROJECTION_DIR;
+  const callerRoot=join(directory,'caller-cache'),sourceBoundary=new Error('Synthetic source-read boundary');
+  let snapshotActive=false,snapshots=0,budgetCalls=0,budgetReady=false,sourceReads=0;
+  const callerTransaction={dialect:'postgresql',async query(query,values=[]){
+    assert.equal(snapshotActive,true);assert.equal(query.kind,'read');
+    if(query.postgresql.includes('pg_catalog.set_config(')){
+      assert.equal(++budgetCalls,1);
+      assert.match(query.postgresql,/set_config\('idle_in_transaction_session_timeout',\$1,true\)/);
+      assert.match(query.postgresql,/set_config\('transaction_timeout',\$1,true\)/);
+      assert.deepEqual(values,[String(30*60_000)]);
+      // Removing await at the production call site must fail too.
+      await yieldTurn();budgetReady=true;
+      return {rows:[{}],changes:0};
+    }
+    assert.equal(budgetReady,true,'Projection must await its local budgets before reading sources');
+    assert.match(query.postgresql,/FROM application\.business_runtime_contract /);
+    sourceReads++;throw sourceBoundary;
+  }};
+  caller.setFixtureRuntime({database:{async read(callback){
+    assert.equal(snapshotActive,false);snapshotActive=true;snapshots++;
+    try{return await callback(callerTransaction);}finally{snapshotActive=false;}
+  }}});
+  try{
+    process.env.MOBIUP_PG_PROJECTION_DIR=callerRoot;
+    await assert.rejects(caller.getBusinessProjection(),error=>error===sourceBoundary);
+    assert.equal(snapshots,1);assert.equal(budgetCalls,1);assert.equal(sourceReads,1);
+    assert.equal(snapshotActive,false);assert.deepEqual(readdirSync(callerRoot),[]);checks++;
+  }finally{
+    if(previousProjectionRoot===undefined)delete process.env.MOBIUP_PG_PROJECTION_DIR;
+    else process.env.MOBIUP_PG_PROJECTION_DIR=previousProjectionRoot;
+  }
+
   const integer={name:'number',affinity:'integer',nullable:false};
   assert.equal(api.projectionValue(integer,'9223372036854775807'),9223372036854775807n);
   assert.equal(api.projectionValue(integer,'-9223372036854775808'),-9223372036854775808n);

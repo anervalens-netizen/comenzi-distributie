@@ -43,7 +43,10 @@ const commercialRecord=`c.id NOT IN (
   SELECT id FROM fiscal WHERE rest='' AND code IN (${consumerCodesSql})
 )`;
 function postgresPartnerScope(user:User,offset=0):string {
-  const excluded=`COALESCE(regexp_replace(translate("application"._customer_consumer_key(c.data),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ'),'[^A-Z0-9]','','g'),'') NOT IN (${consumerCodesSql})`;
+  // Select the small reserved-account set through its existing expression index.
+  // The C range admits every nonempty key; NULL/empty keys cannot match a code.
+  // Customer IDs are nonnull, so excluding these IDs preserves the old predicate.
+  const excluded=`c.id NOT IN (SELECT reserved.id FROM "application".customers reserved WHERE "application"._customer_consumer_key(reserved.data) IS NOT NULL AND "application"._customer_consumer_key(reserved.data) COLLATE "C" > '' COLLATE "C" AND regexp_replace(translate("application"._customer_consumer_key(reserved.data),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ'),'[^A-Z0-9]','','g') IN (${consumerCodesSql}))`;
   const member='"application".business_customer_members(c.data,c.warehouse_id) w';
   if(isGlobalManager(user))return excluded;
   if(user.role==='agent')return `${excluded} AND EXISTS (SELECT 1 FROM ${member} WHERE w.kind='text' AND w.value=$${offset+1})`;
