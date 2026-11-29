@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { parameter, pgCell, validatePgFields, events, canonicalJson, identifier } from './business_pg_wire.mjs';
 
-test('explicit int8/real/text/bytea encodings retain all bits and do not change pg parsers', () => {
+await test('explicit int8/real/text/bytea encodings retain all bits and do not change pg parsers', () => {
   const integer = { name: 'counter', affinity: 'integer', nullable: true };
   for (const value of ['0', '-9223372036854775808', '9223372036854775807']) {
     assert.equal(parameter(['i', value], integer), value);
@@ -21,7 +21,7 @@ test('explicit int8/real/text/bytea encodings retain all bits and do not change 
   assert.deepEqual(pgCell(Buffer.from([0, 255]), blob, 17), ['b', 'AP8=']);
 });
 
-test('wrong storage types, noncanonical payloads and unsafe parser values refuse', () => {
+await test('wrong storage types, noncanonical payloads and unsafe parser values refuse', () => {
   const integer = { name: 'n', affinity: 'integer', nullable: false };
   for (const value of ['01', '+1', '-0', '9223372036854775808', '1.0']) assert.throws(() => parameter(['i', value], integer));
   assert.throws(() => pgCell(9007199254740992, integer, 20));
@@ -37,7 +37,7 @@ test('wrong storage types, noncanonical payloads and unsafe parser values refuse
   assert.throws(() => identifier('table; DROP SCHEMA application'));
 });
 
-test('chunk framing is exact and rejects incomplete UTF8/JSON payloads', async () => {
+await test('chunk framing is exact and rejects incomplete UTF8/JSON payloads', async () => {
   const raw = Buffer.from('{"kind":"begin"}\n{"kind":"end"}\n');
   const result = [];
   for await (const event of events(Readable.from([raw.subarray(0, 5), raw.subarray(5, 19), raw.subarray(19)]))) result.push(event);

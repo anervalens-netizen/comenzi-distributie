@@ -10,10 +10,11 @@ import {validateStorageManifest,storageIdentifier,type StorageTable} from './bus
 import {sqlQuery,type SqlReader,type SqlWriter,type SqlValue} from './sql-database';
 import type {BusinessDatabaseKey} from './business-runtime';
 import type {ImportAuthorization} from './import-write-authorization';
-import {assertStageIdentity,fileDigest,prepareStage,publishStageArchives,readStage,runStageProcess,saveStage,
+import {assertStageIdentity,prepareStage,publishStageArchives,readStage,runStageProcess,saveStage,
   stageDirectory,stageSourceVersion,verifySource,type ImportStage,type StagedImportRequest,type StagedImportResult} from './business-import-stage';
 import {withImportStageLock,withAvailableImportStageLock,cleanupPublishedStage} from './business-import-stage';
 import {historyLogicalRevision} from './history-source-generation';
+import {businessRowByteLimit} from './business-resource-bounds';
 
 const read=(text:string)=>sqlQuery('read','SELECT 0 WHERE 0',text);
 const write=(text:string)=>sqlQuery('write','INSERT INTO business_import_unavailable DEFAULT VALUES',text);
@@ -52,7 +53,7 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
   const path=join(directory,'delta.ndjson'),info=lstatSync(path);
   if(!info.isFile()||info.isSymbolicLink()||info.size!==receipt.bytes||!/^[a-f0-9]{64}$/.test(receipt.sha256))throw Error('Invalid sealed delta');
   const digest=createHash('sha256'),stream=createReadStream(path);stream.on('data',part=>digest.update(part));
-  let begun=false,ended=false,table:StorageTable|undefined,tableName='',mode='',tables=0,changes=0;
+  let begun=false,ended=false,table:StorageTable|undefined,tableName='',tableSchema='',mode='',tables=0,changes=0;
   const seen=new Set<string>();
   let rows:SqlValue[][]=[],rowBytes=0,cleared=false;
   const flush=async()=>{
@@ -78,7 +79,7 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
         if(table||!context.changedSchemas.includes(item.schema))throw Error('Invalid delta schema scope');
         table=context.manifest.schemas.find(s=>s.key===item.schema)?.tables.find(t=>t.name===item.table);
         if(!table||item.schema==='history'&&table.name==='history_revision'||!['keyed','replace'].includes(item.mode))throw Error('Invalid import delta table');
-        tableName=storageIdentifier(item.schema)+'.'+storageIdentifier(table.name);mode=item.mode;cleared=false;
+        tableSchema=item.schema;tableName=storageIdentifier(item.schema)+'.'+storageIdentifier(table.name);mode=item.mode;cleared=false;
         if(seen.has(tableName)||mode==='keyed'&&!table.primaryKey.length)throw Error('Repeated import delta table');
         seen.add(tableName);tables++;continue;
       }
@@ -103,10 +104,10 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
         if(mode==='replace'&&!cleared)throw Error('Missing table replacement boundary');
         const row=table.columns.map((column,n)=>parameter(item.cells[n],column)) as SqlValue[];
         const bytes=row.reduce<number>((sum,value)=>sum+(typeof value==='string'?Buffer.byteLength(value):value instanceof Uint8Array?value.byteLength:8)+16,0);
-        if(bytes>32*1024**2)throw Error('Import row exceeded byte bound');
+        if(bytes>businessRowByteLimit(tableSchema,table.name))throw Error('Import row exceeded byte bound');
         if(rowBytes+bytes>2*1024**2)await flush();
         rows.push(row);rowBytes+=bytes;changes++;
-        if(rows.length>=Math.min(200,Math.floor(60000/table.columns.length)))await flush();
+        if(rowBytes>=2*1024**2||rows.length>=Math.min(200,Math.floor(60000/table.columns.length)))await flush();
       }else throw Error('Invalid typed import event');
     }
     if(!begun||!ended||digest.digest('hex')!==receipt.sha256)throw Error('Import delta changed or is incomplete');

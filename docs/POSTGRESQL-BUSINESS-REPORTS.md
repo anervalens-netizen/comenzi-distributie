@@ -25,7 +25,9 @@ stored as business identifiers, cache keys or migration receipts. This preserves
 duplicate and NULL rows without OFFSET scans or an artificial row-count limit.
 Before fetching row bodies, the server measures logical column byte lengths in
 the same snapshot. Fetches use at most 512 rows and a 2 MiB target byte budget.
-A single row over 32 MiB is refused before the driver reads its body.
+A single row over 32 MiB is refused before the driver reads its body. The exact
+`history.history_references` table has a 64 MiB bound because each row contains
+an aggregated historical reference. Its large rows are fetched one at a time.
 
 Application projections omit sessions, password verifiers and account secrets.
 Users have an explicit column allowlist. Settings have a fixed business-key and

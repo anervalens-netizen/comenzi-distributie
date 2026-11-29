@@ -38,7 +38,10 @@ are verified before use.
 The typed delta preserves int64, binary values, exact text and finite real values.
 Tables without a usable non-null identity retain duplicate and NULL multiplicity.
 Publication checks the sealed stream hash and counts. Batches are limited by both
-rows and bytes; a row above 32 MiB is refused. The importer applies the delta,
+rows and bytes; a row above 32 MiB is refused. Only
+`history.history_references` permits up to 64 MiB per row. Its base64 wire frame
+has a 96 MiB ceiling; ordinary table frames keep 48 MiB. A large row is flushed
+immediately as a single-row statement. The importer applies the delta,
 adopts independently checked derived-history metadata, publishes source archives
 and inserts the action receipt in one authorized PostgreSQL transaction. Both
 authorization and source-version checks use the same client. The application

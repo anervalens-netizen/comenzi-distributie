@@ -19,6 +19,7 @@ import time
 
 FORMAT = 'comenzi-business-import-delta-v1'
 MAX_LINE = 48 * 1024**2
+HISTORY_REFERENCE_LINE = 96 * 1024**2
 MAX_BYTES = 16 * 1024**3
 RESERVE = 40 * 1024**3
 
@@ -77,11 +78,12 @@ def build(context_path, *, reserve=RESERVE):
     deadline = time.monotonic() + 3600
     with output.open('xb') as stream:
         os.chmod(output, 0o600)
+        line_limit = MAX_LINE
         def emit(value):
             nonlocal size
             line = raw(value) + b'\n'
             size += len(line)
-            if len(line) > MAX_LINE or size > MAX_BYTES or time.monotonic() > deadline:
+            if len(line) > line_limit or size > MAX_BYTES or time.monotonic() > deadline:
                 raise ValueError('Import delta exceeded its resource bound')
             if shutil.disk_usage(root).free < reserve: raise ValueError('Import disk reserve exhausted')
             stream.write(line); digest.update(line)
@@ -97,6 +99,9 @@ def build(context_path, *, reserve=RESERVE):
             try:
                 for table in schema['tables']:
                     name = table['name']
+                    line_limit = HISTORY_REFERENCE_LINE if key == 'history' and name == 'history_references' else MAX_LINE
+                    row_limit = (64 if key == 'history' and name == 'history_references' else 32) * 1024**2
+                    for db in (before, after): db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, row_limit)
                     if key == 'history' and name == 'history_revision': continue
                     columns = table['columns']; names = ','.join(identifier(c['name']) for c in columns)
                     select = 'SELECT ' + names + ' FROM ' + identifier(name)

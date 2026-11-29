@@ -1,3 +1,4 @@
+from contextlib import closing
 import importlib.util
 import json
 import os
@@ -77,6 +78,34 @@ class ImportDeltaTest(unittest.TestCase):
         original = root / 'baseline' / 'history.sqlite'; original.rename(original.with_suffix('.kept'))
         original.symlink_to('history.kept')
         with self.assertRaises(ValueError): self.events(root)
+
+    def test_large_reference_is_exact_and_other_tables_keep_the_small_bound(self):
+        columns = [{'name': name, 'affinity': 'text', 'nullable': name == 'id'}
+                   for name in ['id', 'created_at', 'rule_version', 'partners_json', 'master_json']]
+        create = 'CREATE TABLE facts(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,rule_version TEXT NOT NULL,partners_json TEXT NOT NULL,master_json TEXT NOT NULL)'
+        body = '{"payload":"' + 'x' * (50 * 1024**2) + '"}'
+        before = [('reference', '2030-01-01', 'synthetic', '[]', '[]')]
+        after = [('reference', '2030-01-01', 'synthetic', body, '[]')]
+        root = self.stage(create, columns, before, after, ['id'])
+        for folder in ['baseline', 'data']:
+            with closing(sqlite3.connect(root / folder / 'history.sqlite')) as db:
+                db.execute('ALTER TABLE facts RENAME TO history_references')
+                db.commit()
+        context_path = root / 'context.json'
+        context = json.loads(context_path.read_text())
+        context['manifest']['schemas'][0]['tables'][0]['name'] = 'history_references'
+        context_path.write_text(json.dumps(context))
+        receipt = delta.build(context_path, reserve=0)
+        self.assertEqual((receipt['changes'], receipt['tables']), (1, 1))
+        self.assertGreater(receipt['bytes'], 48 * 1024**2)
+        with (root / 'delta.ndjson').open() as stream:
+            rows = [json.loads(line) for line in stream]
+        self.assertEqual(rows[2]['kind'], 'upsert')
+        self.assertEqual(delta.base64.b64decode(rows[2]['cells'][3][1]), body.encode())
+        ordinary = self.stage(create, columns, before, after, ['id'])
+        with self.assertRaises(sqlite3.DataError):
+            delta.build(ordinary / 'context.json', reserve=0)
+        self.assertFalse((ordinary / 'delta-receipt.json').exists())
 
 
 if __name__ == '__main__': unittest.main()

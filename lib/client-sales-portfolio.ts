@@ -1,4 +1,4 @@
-import {sqlQuery,safeSqlInteger} from './sql-database';
+import {sqlQuery} from './sql-database';
 import {postgresBusinessEnabled} from './business-runtime-node';
 import {businessReportingVersion} from './business-projection-node';
 import {statSync} from 'node:fs';

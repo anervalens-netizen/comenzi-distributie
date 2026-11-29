@@ -1,5 +1,5 @@
 import {businessStatement,businessTextMembers} from './business-sql';
-import {sqlQuery,safeSqlInteger} from './sql-database';
+import {safeSqlInteger} from './sql-database';
 import {resolve} from 'node:path';
 import {businessReportSourceVersion} from './business-report-source';
 import {paginationRevision} from './pagination-revision';

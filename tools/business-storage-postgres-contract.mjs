@@ -97,6 +97,32 @@ export async function runBusinessStorageContract({owner,api,fixture}){
     }finally{target.close();}
     checks.push('Actual PostgreSQL large text uses bounded fetches and survives the SQLite read projection exactly');
 
+    const referenceTable=schema.tables.find(t=>t.name==='history_references');
+    const referenceId=prefix+'_reference',largeJson='{"payload":"'+'r'.repeat(50*1024**2)+'"}';
+    const referenceValues={id:referenceId,created_at:'2030-01-01T00:00:00.000Z',rule_version:'synthetic-reference',partners_json:largeJson,master_json:'[]'};
+    assert.ok(referenceTable&&referenceTable.columns.length===5);
+    const referenceRecords=[{kind:'begin',format:'comenzi-business-import-delta-v1',sourceVersion:context.sourceVersion,actionId:context.actionId},
+      {kind:'table',schema:'history',table:'history_references',mode:'keyed'},
+      {kind:'upsert',cells:referenceTable.columns.map(column=>text(referenceValues[column.name]))},
+      {kind:'end_table'},{kind:'end',changes:1,tables:1}];
+    const referenceRaw=referenceRecords.map(row=>JSON.stringify(row)+'\n').join('');
+    writeFileSync(join(directory,'delta.ndjson'),referenceRaw,{mode:0o600});
+    writeFileSync(join(directory,'delta-receipt.json'),JSON.stringify({sha256:hash(referenceRaw),bytes:Buffer.byteLength(referenceRaw),changes:1,tables:1}),{mode:0o600});
+    assert.deepEqual(await api.withBusinessImport(importer,auth,tx=>api.applyBusinessDelta(tx,directory,context)),{changes:1,tables:1});
+    const referenceTarget=new DatabaseSync(':memory:');
+    try{
+      referenceTarget.exec(schema.objects.find(object=>object.type==='table'&&object.name==='history_references').sql);
+      let maximumFetched=0;
+      await app.database.read(tx=>api.exportProjectionTable({dialect:tx.dialect,async query(statement,args){
+        const result=await tx.query(statement,args);
+        if(statement.postgresql.includes('ctid::text')||statement.postgresql.includes('ORDER BY "id"'))maximumFetched=Math.max(maximumFetched,result.rows.length);
+        return result;
+      }},schema,referenceTable,referenceTarget));
+      assert.equal(referenceTarget.prepare('SELECT partners_json FROM history_references WHERE id=?').get(referenceId).partners_json,largeJson);
+      assert.equal(maximumFetched,1);
+    }finally{referenceTarget.close();}
+    checks.push('A 50 MiB historical reference survives typed publication and one-row PostgreSQL projection exactly');
+
     const heapSchema=state.manifest.schemas.find(s=>s.key==='digi_report'),heapTable=heapSchema.tables.find(t=>t.name==='monthly');
     const max='9223372036854775807',min='-9223372036854775808';
     for(const value of [max,max,min])await query(owner,
@@ -114,6 +140,7 @@ export async function runBusinessStorageContract({owner,api,fixture}){
     checks.push('Actual PostgreSQL heap projection preserves duplicate NULL rows and both int64 extremes');
     return {passed:true,checks,productionEffects:false};
   }finally{
+    await query(owner,'DELETE FROM history.history_references WHERE id=$1',[prefix+'_reference']);
     await query(owner,'DELETE FROM digi_report.monthly WHERE site=$1',[prefix]);
     await query(owner,'DELETE FROM history.history_meta WHERE key LIKE $1',[prefix+'_%']);
     rmSync(directory,{recursive:true,force:true});

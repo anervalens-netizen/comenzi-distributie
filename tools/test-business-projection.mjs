@@ -95,6 +95,31 @@ try {
     assert.equal(reads,0);assert.equal(bounded.prepare('SELECT COUNT(*) n FROM facts').get().n,1);checks++;
   }finally{bounded.close();}
 
+  // Historical reference JSON has one explicit larger envelope. Preserve a
+  // large value byte-for-byte, with the server bound still preceding body reads.
+  const reference=new DatabaseSync(':memory:');
+  try{
+    reference.exec('CREATE TABLE history_references(id TEXT PRIMARY KEY,partners_json TEXT NOT NULL)');
+    const body='{"payload":"'+'x'.repeat(50*1024**2)+'"}',table={name:'history_references',primaryKey:['id'],columns:[
+      {name:'id',affinity:'text',nullable:true},{name:'partners_json',affinity:'text',nullable:false}]};
+    let maximum=Buffer.byteLength(body)+64,reads=0;
+    const tx={dialect:'postgresql',async query(q,values=[]){
+      if(q.postgresql.includes('maximum_row_bytes'))return {rows:[{maximum_row_bytes:String(maximum)}],changes:0};
+      if(q.postgresql.includes('WHERE FALSE'))return {rows:[],changes:0};
+      if(q.postgresql.includes('pg_relation_size'))return {rows:[{pages:'1'}],changes:0};
+      assert.match(q.postgresql,/LIMIT 1$/);reads++;
+      return {rows:values[0]==='(0,0)'?[{id:'synthetic-reference',partners_json:body,__comenzi_projection_ctid:'(0,1)'}]:[],changes:0};
+    }};
+    assert.equal(await api.exportProjectionTable(tx,{key:'history'},table,reference),1);
+    assert.equal(reads,2);assert.equal(reference.prepare('SELECT partners_json FROM history_references').get().partners_json,body);
+    reads=0;
+    await assert.rejects(api.exportProjectionTable(tx,{key:'history'},{...table,name:'history_meta'},reference),/byte bound/);
+    await assert.rejects(api.exportProjectionTable(tx,{key:'application'},table,reference),/byte bound/);
+    maximum=65*1024**2;
+    await assert.rejects(api.exportProjectionTable(tx,{key:'history'},table,reference),/byte bound/);
+    assert.equal(reads,0);checks++;
+  }finally{reference.close();}
+
   const keys=['application','sales','usage','history','vodafone_ledger','vodafone_report','digi_ledger','digi_report','partner_activity','vodafone_focus'];
   const manifest={version:'comenzi-business-storage-v1',schemas:keys.map(key=>({key,tables:[{name:'fixture',columns:[{name:'id',affinity:'integer',nullable:false}],primaryKey:['id']}],objects:[{type:'table',name:'fixture',table:'fixture',sql:'CREATE TABLE fixture(id INTEGER PRIMARY KEY)'}]}))};
   assert.equal(api.validateStorageManifest(manifest),manifest);

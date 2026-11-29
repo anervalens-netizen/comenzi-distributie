@@ -51,8 +51,7 @@ export function customerSnapshotRows(api, table, rows) {
 export async function runCustomerWriteContract(api, fixture) {
   const { database, other, applicationSchema } = fixture;
   const a = api.sqlIdentifier(applicationSchema),
-    q = api.sqlQuery,
-    n = api.safeSqlInteger;
+    q = api.sqlQuery;
   let now = 1000;
   const warehouses = [
     { id: 'warehouse-a', name: 'Synthetic A' },

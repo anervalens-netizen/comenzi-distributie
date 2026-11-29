@@ -37,7 +37,7 @@ function calculate<T>(operation: BusinessReportOperation, args: unknown[], proje
         if (settled) return;
         settled = true; clearTimeout(timer);
         const stopped = worker ? worker.terminate() : Promise.resolve();
-        void stopped.then(() => { release(); error ? reject(error) : accept(result!); }, error => { release(); reject(error); });
+        void stopped.then(() => { release(); if(error)reject(error);else accept(result!); }, error => { release(); reject(error); });
       };
       try {
         // Workers receive only the disposable projection. No PostgreSQL or AI

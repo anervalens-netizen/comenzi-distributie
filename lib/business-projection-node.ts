@@ -7,6 +7,7 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { getBusinessRuntime } from './business-runtime-node';
 import { safeSqlInteger, sqlQuery, type SqlReader, type SqlValue } from './sql-database';
 import { businessStatement } from './business-sql';
+import { businessRowByteLimit } from './business-resource-bounds';
 import { readHistoryGeneration } from './business-history';
 import { readBusinessSourceState, sourceDigest, sourceSchemaVersion, type BusinessSourceState } from './business-source-state';
 import { BUSINESS_PROJECTION_VERSION, PROJECTION_PATHS, REPORT_SCHEMA_KEYS, REPORT_SETTING_KEYS, REPORT_SETTING_PREFIXES, projectedTable, storageIdentifier,
@@ -19,7 +20,6 @@ const reserveBytes = 40 * GIB;
 const byteLimit = 64 * GIB;
 const batchRows = 512;
 const batchBytes = 2 * 1024 ** 2;
-const maximumRowBytes = 32 * 1024 ** 2;
 type Component = {key: BusinessDatabaseKey; version: string; path: string; bytes: number; sha256:string};
 export type BusinessProjection = Readonly<{directory: string; version: string; state: BusinessSourceState;
   components: readonly Component[]; historyGeneration: string}>;
@@ -119,7 +119,7 @@ export async function exportProjectionTable(transaction: SqlReader, schema: Stor
   const bound=await transaction.query(sqlQuery('read','SELECT 0 WHERE 0',
     `SELECT COALESCE(MAX(${rowSize}),0)::text AS maximum_row_bytes FROM ${schemaTable(schema,table)}${filter?' WHERE '+filter:''}`));
   const maximum=safeSqlInteger(bound.rows[0]?.maximum_row_bytes);
-  if(maximum<0||maximum>maximumRowBytes)throw Error('Reporting row exceeded its byte bound');
+  if(maximum<0||maximum>businessRowByteLimit(schema.key,table.name))throw Error('Reporting row exceeded its byte bound');
   const perFetch=Math.max(1,Math.min(batchRows,Math.floor(batchBytes/Math.max(1,maximum))));
   const insert = target.prepare(`INSERT INTO ${storageIdentifier(table.name)}(${names}) VALUES(${columns.map(() => '?').join(',')})`);
   const hasKey = table.primaryKey.length > 0 && table.primaryKey.every(key => !table.columns.find(column => column.name === key)!.nullable);
