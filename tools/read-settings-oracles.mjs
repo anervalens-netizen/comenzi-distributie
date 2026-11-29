@@ -56,7 +56,7 @@ export async function prepareReadSettingsOracles({api,database,applicationSchema
     'settingsForAgent','regionalOperationalSettings','managerMailSettings','settingsForOrder']);
   const source="import {createHash} from 'node:crypto';import {validEan} from './lib/barcodes';"
     +"import {stockCode} from './lib/stock-types';import {productPhotoMime} from './lib/product-photo';"
-    +"import {canViewActivations} from './lib/activation-access';"
+    +"import {canViewActivations} from './lib/activation-access';import {sqlQuery} from './lib/sql-database';const postgresBusinessEnabled=()=>false;"
     +"import {parseWeeklyLimit,persistWeeklyLimit} from './lib/weekly-order-limit';\n"
     +"export function catalogOracle(db,seed){const warehouses=seed.warehouses;const sha256=value=>createHash('sha256').update(value).digest('hex');const response=value=>value;\n"
     +catalogCode+'\nasync function customers(user,warehouseId){const readUser=nationalReadScope(user);const url=new URL("https://fixture.invalid/clients");'
@@ -110,7 +110,7 @@ export async function prepareReadSettingsOracles({api,database,applicationSchema
         execute:()=>{const rows=native.prepare(sql).all(...values);return{results:rows.map(row=>normalize({...row})),
           meta:{changes:Number(native.prepare('SELECT changes() n').get().n)}};},
         run:async()=>transaction(()=>statement(sql,values).execute())});
-      const db=()=>({prepare:sql=>statement(sql),batch:async statements=>transaction(()=>statements.map(item=>item.execute()))});
+      const db=()=>({prepare:query=>statement(typeof query==='string'?query:query.sqlite),batch:async statements=>transaction(()=>statements.map(item=>item.execute()))});
       return await action({snapshot,native,db});
     }finally{native.close();}
   }

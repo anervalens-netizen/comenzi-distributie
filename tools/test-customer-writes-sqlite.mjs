@@ -191,7 +191,7 @@ try {
       original_source_hashes: sourceHashes,
       evidence: error.customerWriterEvidence ?? null,
       error: { name: error.name, message: error.message },
-    }),
+    }, (_key, value) => typeof value === 'bigint' ? { bigint: value.toString() } : value),
   );
   throw error;
 } finally {

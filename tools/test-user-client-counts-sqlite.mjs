@@ -43,7 +43,7 @@ try{
   const oracleCode=source(originals[0],['selectUsersWithClientCounts'])+'\n'+source(originals[1],['userView'])+'\n'
     +source(originals[2],['getUsers']);
   const oracleFile=join(folder,'original.mjs');
-  await build({stdin:{contents:"import {canViewActivations} from './lib/activation-access'; export function makeOracle(db,warehouses){\n"
+  await build({stdin:{contents:"import {canViewActivations} from './lib/activation-access'; const postgresBusinessEnabled=()=>false; export function makeOracle(db,warehouses){\n"
     +oracleCode+'\nreturn getUsers;}',loader:'ts',resolveDir:resolve('.')},outfile:oracleFile,bundle:true,
     platform:'node',format:'esm',packages:'external',logLevel:'silent'});
   const {makeOracle}=await import(pathToFileURL(oracleFile));

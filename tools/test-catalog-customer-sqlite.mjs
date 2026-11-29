@@ -47,7 +47,7 @@ try{
     +source('lib/server.ts',['AppError','fail','isGlobalManager','canAccessWarehouse','requireWarehouseAccess']);
   const oracleFile=join(folder,'legacy.mjs');
   await build({stdin:{contents:"import {createHash} from 'node:crypto'; import {validEan} from './lib/barcodes'; "
-    +"import {stockCode} from './lib/stock-types'; import {productPhotoMime} from './lib/product-photo';\n"
+    +"import {stockCode} from './lib/stock-types'; import {productPhotoMime} from './lib/product-photo'; import {sqlQuery} from './lib/sql-database';\nconst postgresBusinessEnabled=()=>false;\n"
     +"export function makeOracle(db,seed){const warehouses=seed.warehouses;const sha256=value=>createHash('sha256').update(value).digest('hex');const response=value=>value;\n"
     +original+'\nasync function customers(user,warehouseId){const readUser=nationalReadScope(user);const url=new URL("https://fixture.invalid/clients");'
     +'if(warehouseId!==null)url.searchParams.set("warehouseId",warehouseId);const req=new Request(url);'+clientBody+'}\n'
@@ -56,7 +56,8 @@ try{
   const {makeOracle}=await import(pathToFileURL(oracleFile));
   const normal=value=>typeof value==='bigint'?api.safeSqlInteger(value):Array.isArray(value)?value.map(normal):
     value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,normal(item)])):value;
-  const db=()=>({prepare:sql=>{
+  const db=()=>({prepare:query=>{
+    const sql=typeof query==='string'?query:query.sqlite;
     const statement=values=>({bind:(...next)=>statement(next),first:async()=>normal((await database.read(tx=>tx.query(api.sqlQuery('read',sql,sql),values))).rows[0]??null),
       all:async()=>({results:normal((await database.read(tx=>tx.query(api.sqlQuery('read',sql,sql),values))).rows)})});return statement([]);
   }});

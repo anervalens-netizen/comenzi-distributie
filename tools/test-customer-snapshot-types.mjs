@@ -28,6 +28,14 @@ const passed = [];
       assert.equal(actual.real, row.real);
     }
     passed.push('actual-sqlite-affinity-reproduction-and-seven-explicit-fields');
+    const typed = db.prepare('SELECT * FROM users');
+    typed.setReadBigInts(true);
+    const bigintRows = typed.all().map(row => ({ ...row }));
+    assert.equal(typeof bigintRows[0].active, 'bigint');
+    assert.deepEqual(customerSnapshotRows(api, 'users', bigintRows), native);
+    assert.equal(typeof bigintRows[0].active, 'bigint');
+    assert.throws(() => customerSnapshotRows(api, 'users', [{ ...bigintRows[0], active: 9007199254740992n }]));
+    passed.push('native-sqlite-bigint-carrier-safe-and-original-rows-unchanged');
   } finally { db.close(); }
 }
 {

@@ -39,7 +39,11 @@ export function customerSnapshotRows(api, table, rows) {
   assert(Array.isArray(rows), 'Snapshot rows must be an array');
   return rows.map((row) => {
     assert(row && typeof row === 'object' && !Array.isArray(row), 'Invalid snapshot row');
-    const value = { ...row };
+    // SQLite's qualified adapter returns INTEGER values as bigint. Decode that
+    // typed carrier with the same safe bound as the native number-mode oracle;
+    // PostgreSQL text/int8 handling below remains restricted to its seven fields.
+    const value = Object.fromEntries(Object.entries(row).map(([column, item]) =>
+      [column, typeof item === 'bigint' ? api.safeSqlInteger(item) : item]));
     for (const column of customerSnapshotInt8Columns[table]) {
       assert(Object.hasOwn(row, column), 'Missing snapshot integer column');
       value[column] = api.safeSqlInteger(row[column]);
