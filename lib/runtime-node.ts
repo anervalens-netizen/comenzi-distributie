@@ -23,7 +23,9 @@ import partnerMapIndex from '@/drizzle/0008_partner_map_index.sql?raw';
 import orderListRevisionSchema from '@/drizzle/0010_order_list_revision.sql?raw';
 
 export const runtimeKind = 'node';
-export { operationalStatus } from './operational-status-node';
+import {operationalStatus as sqliteOperationalStatus} from './operational-status-node';
+import {postgresOperationalStatus} from './operational-status-postgres';
+export const operationalStatus=()=>postgresBusinessEnabled()?postgresOperationalStatus():sqliteOperationalStatus();
 const dataDirectory = resolve(process.env.MOBIUP_DATA_DIR || './work/server-data');
 let connection: DatabaseSync | undefined;
 function verifyDatabase(candidate:DatabaseSync){

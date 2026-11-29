@@ -324,7 +324,7 @@ async function dispatch(req: Request) {
   if(path.join('/')==='health' && req.method==='GET') return response({status:'ok',service:'comenzi-distributie'});
   if(path.join('/')==='admin/status' && req.method==='GET') {
     requireGlobalManager(await requireUser(req));
-    return response(operationalStatus());
+    return response(await operationalStatus());
   }
   await seedDatabase();
   if(path.join('/')==='auth/login' && req.method==='POST') {
