@@ -50,7 +50,8 @@ function checks(operation, args, actual) {
   for (const row of rows) {
     if (row.date <= asOf) totals.set(row.date, (totals.get(row.date) ?? 0n) + BigInt(row.valueCents));
   }
-  const positive = [...totals].filter(([,value]) => value > 0n).map(([date]) => date).sort();
+  const positive = [...totals].filter(([,value]) => value > 0n).map(([date]) => date)
+    .sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
   const staleAfter = overrides.staleAfterDays ?? 3;
   return {
     sourceClockBound: result.asOf === asOf && result.sourceLagDays === lag,
@@ -102,7 +103,7 @@ async function main() {
     });
     modules.set(name, mod);
   }
-  const link = specifier => {
+  const link = _specifier => {
     // Runtime imports are not part of the two-file pure source closure.
     denied = true;
     fail();
