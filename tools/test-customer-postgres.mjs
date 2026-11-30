@@ -506,8 +506,8 @@ try {
     legacyOracle,
   });
   assert.equal(writes.caseIds.length, 69);
-  assert.equal(writes.oracleCount, 54);
-  assert.equal(oracleCount, 54);
+  assert.equal(writes.oracleCount, 57);
+  assert.equal(oracleCount, 57);
   assert(seedTransactions >= 69);
   for (const sql of [
     plan.activateStatements[0],

@@ -136,7 +136,8 @@ export async function networkApi<T=Record<string,unknown>>(path: string,method='
   const isPrivate=!publicRequest(path,method);
   const controller=new AbortController();
   const cancel=()=>controller.abort(signal?.reason);signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
-  const budget=method==='GET'&&/^vodafone\/bonuses(?:\?|$)/.test(path)?50000:20000;
+  const customerCommit=method==='POST'&&path==='admin/import-clients'&&record(body)&&body.preview!==true&&body.verifyCurrent!==true;
+  const budget=customerCommit?110000:method==='GET'&&/^vodafone\/bonuses(?:\?|$)/.test(path)?50000:20000;
   const timer=setTimeout(()=>controller.abort(new DOMException('Cererea a depășit timpul de așteptare.','TimeoutError')),budget);
   const headers:Record<string,string>={};if(isPrivate&&requestOwner)headers['X-Operation-User']=requestOwner;
   const options:RequestInit={method,credentials:'same-origin',signal:controller.signal,headers};

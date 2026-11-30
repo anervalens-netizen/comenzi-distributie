@@ -11,7 +11,7 @@ import { writePermissions } from '@/lib/types';
 import { AgentPortfolio } from './agent-portfolio';
 import { ManagerAccess } from './manager-access';
 import { ImportsJournal } from './imports-journal';
-import { api, errorMessage, normalize } from '@/lib/client-api';
+import { api, ApiError, errorMessage, normalize } from '@/lib/client-api';
 import { readClients, type ImportClient } from '@/lib/import-clients';
 import type { ClientImportPreview } from '@/lib/client-import-server';
 import type { User, Warehouse, Settings, OperationalMailSettings, ManagerMailSettings } from '@/lib/types';
@@ -21,14 +21,45 @@ export function Team({user,users,warehouses,onUsers,warnings,canCreateAgents}:{u
   const [dialog,setDialog]=useState<'new'|'import'|'reset'|null>(null),[target,setTarget]=useState<User|null>(null),[warehouse,setWarehouse]=useState('g-5'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[query,setQuery]=useState('');
   const [preview,setPreview]=useState<{clients:ImportClient[];warnings:string[];sheet:string}|null>(null),[filename,setFilename]=useState('');
   const [impact,setImpact]=useState<ClientImportPreview|null>(null),[impactBusy,setImpactBusy]=useState(false),[confirmed,setConfirmed]=useState(false),[warningsAccepted,setWarningsAccepted]=useState(false),[previewRevision,setPreviewRevision]=useState(0);
+  const [unconfirmed,setUnconfirmed]=useState(false);
   const parseSequence=useRef(0),parseController=useRef<AbortController|null>(null),[parsing,setParsing]=useState(false);
   function cancelParse(){parseSequence.current++;if(parseController.current){parseController.current.abort();parseController.current=null;setParsing(false);setBusy(false);}}
   useEffect(()=>()=>{parseSequence.current++;parseController.current?.abort();},[]);
-  function resetImpact(){setImpact(null);setConfirmed(false);setWarningsAccepted(false);setImpactBusy(true);}
+  function resetImpact(){setUnconfirmed(false);setImpact(null);setConfirmed(false);setWarningsAccepted(false);setImpactBusy(true);}
   useEffect(()=>{let current=true;if(dialog!=='import'||!preview)return;const controller=new AbortController();void api<{preview:ClientImportPreview}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,preview:true},controller.signal).then(r=>{if(current)setImpact(r.preview);}).catch(e=>{if(current&&!controller.signal.aborted)setError(errorMessage(e));}).finally(()=>{if(current)setImpactBusy(false);});return()=>{current=false;controller.abort();};},[dialog,preview,warehouse,previewRevision]);
   async function action(body:unknown) {setBusy(true);setError('');try{const r=await api<{users:User[]}>('admin/users','POST',body);onUsers(r.users);setDialog(null);toast.success('Contul a fost actualizat.');}catch(e){setError(errorMessage(e));}finally{setBusy(false);}}
   async function importFile(file?:File) {if(!file)return;cancelParse();const sequence=++parseSequence.current,controller=new AbortController();parseController.current=controller;resetImpact();setBusy(true);setParsing(true);setError('');setPreview(null);setFilename(file.name);try{const result=await readClients(file,controller.signal);if(sequence===parseSequence.current&&!controller.signal.aborted)setPreview(result);}catch(e){if(sequence===parseSequence.current&&!controller.signal.aborted){setError(errorMessage(e));setImpactBusy(false);}}finally{if(sequence===parseSequence.current){parseController.current=null;setParsing(false);setBusy(false);}}}
-  async function commitImport() {if(!preview||!impact||impactBusy||impact.blocked.length||impact.removed.length&&!confirmed||preview.warnings.length&&!warningsAccepted)return;setBusy(true);setError('');try{const r=await api<{count:number;users:User[]}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,snapshot:impact.snapshot,confirmRemovals:confirmed?impact.snapshot:undefined});onUsers(r.users);setDialog(null);setPreview(null);toast.success(`${r.count} clienți importați.`);}catch(e){setError(errorMessage(e));}finally{setBusy(false);}}
+  function showVerifiedImport(result:{count:number;users:User[]}) {
+    onUsers(result.users);setUnconfirmed(false);setDialog(null);setPreview(null);
+    toast.success(`Portofoliul curent corespunde fișierului verificat (${result.count} clienți).`);
+  }
+  async function commitImport() {
+    if(!preview||!impact||busy||impactBusy||unconfirmed||impact.blocked.length||impact.removed.length&&!confirmed||preview.warnings.length&&!warningsAccepted)return;
+    setBusy(true);setError('');
+    try {
+      const result=await api<{count:number;users:User[];verifiedCurrent?:true}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,snapshot:impact.snapshot,skipIfCurrent:true,confirmRemovals:confirmed?impact.snapshot:undefined});
+      if(result.verifiedCurrent){showVerifiedImport(result);return;}
+      onUsers(result.users);setDialog(null);setPreview(null);toast.success(`${result.count} clienți importați.`);
+    } catch(error) {
+      if(error instanceof ApiError&&error.status<500&&error.status!==408&&error.status!==409){setError(errorMessage(error));}
+      else {
+        setUnconfirmed(true);setImpact(null);setConfirmed(false);
+        setError('Importul nu are confirmare sau portofoliul s-a modificat. Verifică dacă portofoliul corespunde fișierului.');
+      }
+    } finally {setBusy(false);}
+  }
+  async function verifyImport() {
+    if(!preview||busy||!unconfirmed)return;
+    setBusy(true);
+    try {
+      const result=await api<{verifiedCurrent:true;count:number;users:User[]}|{preview:ClientImportPreview}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,preview:true,verifyCurrent:true});
+      if('verifiedCurrent' in result&&result.verifiedCurrent===true){
+        showVerifiedImport(result);
+      } else {
+        setError('Portofoliul nu corespunde încă fișierului. Verifică din nou sau reîncarcă previzualizarea.');
+      }
+    } catch(error){setError(errorMessage(error));} finally {setBusy(false);}
+  }
   const filtered=users.filter(u=>u.role==='agent'&&normalize(u.name+' '+u.username+' '+u.warehouseName+' '+u.siteCode).includes(normalize(query)));
   if(portfolioAgent) return <AgentPortfolio canStartInventory={writePermissions(user,users).startInventory((users.find(u=>u.id===portfolioAgent.id)||portfolioAgent).warehouseId)} key={portfolioAgent.id} agent={users.find(u=>u.id===portfolioAgent.id)||portfolioAgent} users={users} onUsers={onUsers} onBack={()=>setPortfolioAgent(null)} canEditSiteCode={canCreateAgents}/>;
   return <><div className="page-heading"><div><span className="eyebrow">ADMINISTRARE</span><h1>Parolele agenților</h1><p>Schimbă parola unui agent din butonul cu cheie de pe rândul său.</p></div>{canCreateAgents&&<button className="primary" onClick={()=>{setDialog('new');setError('');}}><Plus size={19}/> Agent nou</button>}</div>
@@ -46,6 +77,7 @@ export function Team({user,users,warehouses,onUsers,warnings,canCreateAgents}:{u
           {impactBusy&&<output>Se verifică portofoliul curent…</output>}
           {impact&&<>{([['removed','Puncte lipsă — vor fi dezactivate'],['added','Puncte noi'],['unchanged','Identități păstrate (datele din Excel se actualizează)'],['ambiguous','Identități ambigue — import blocat']] as const).map(([key,label])=><details key={key}><summary>{label}: {impact[key].length}</summary><ul>{impact[key].map((c,i)=><li key={i}>{c.name} · CUI {c.cui} · {c.city} · {c.address||'fără adresă'} · ID {c.id}</li>)}</ul></details>)}{impact.blocked.map((message,i)=><p key={i} className="error-banner" role="alert">{message}</p>)}{impact.removed.length>0&&<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Confirm dezactivarea celor {impact.removed.length} puncte lipsă enumerate mai sus.</label>}</>}
           {preview.warnings.length>0&&<label><input type="checkbox" checked={warningsAccepted} onChange={e=>setWarningsAccepted(e.target.checked)}/> Am verificat rândurile incomplete omise și impactul lor asupra punctelor lipsă.</label>}
+          {unconfirmed&&<button className="secondary" disabled={busy} onClick={()=>void verifyImport()}>Verifică rezultatul importului</button>}
           <button className="secondary" disabled={busy||impactBusy} onClick={()=>{setError('');resetImpact();setPreviewRevision(v=>v+1);}}>Reîncarcă previzualizarea</button>
           <button className="primary" disabled={busy||impactBusy||!impact||!!impact.blocked.length||!!impact.removed.length&&!confirmed||!!preview.warnings.length&&!warningsAccepted} onClick={()=>void commitImport()}>{busy?<LoaderCircle size={18} className="spin"/>:<Upload size={18}/>} Importă {preview.clients.length} clienți</button></>}
       </div>}

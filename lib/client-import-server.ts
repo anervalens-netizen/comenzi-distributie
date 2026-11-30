@@ -1,3 +1,4 @@
+import { matchesClientImport } from './client-import-current';
 import {db,fail,sha256,textField} from './server';
 import {normalizeCui,partnerPointKey} from './partner-identity';
 import type {Client} from './types';
@@ -53,6 +54,11 @@ export async function importClients(warehouseId:string,body:Record<string,unknow
   const retained=new Set(records.map(c=>c.id));
   preview.removed=owned.filter(r=>r.active===1&&!retained.has(r.id)).map(r=>({...parsed.get(r.id)!,id:r.id}));
   if(preview.ambiguous.length)preview.blocked.push(editInstruction);
+  if (body.verifyCurrent === true || (body.skipIfCurrent === true && body.preview !== true)) {
+    if (matchesClientImport(records, rows, parsed, warehouseId, preview))
+      return { count: records.length, verifiedCurrent: true as const };
+    if (body.verifyCurrent === true) return { preview };
+  }
   if(body.preview===true)return {preview};
   if(preview.blocked.length)fail(409,preview.blocked.join(' '));
   // An empty, genuinely new portfolio remains compatible with simple imports.

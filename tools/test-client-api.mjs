@@ -10,6 +10,16 @@ try {
   // Private requests now require the same validated binding as the application.
   const authenticate=async()=>{globalThis.fetch=async()=>Response.json({user:{id:'user-a'}});await api('auth/session');};
   await authenticate();
+  const realSetTimeout=globalThis.setTimeout;
+  const budgets=[];
+  try {
+    globalThis.setTimeout=(callback,budget,...args)=>{budgets.push(budget);return realSetTimeout(callback,budget,...args);};
+    globalThis.fetch=async()=>Response.json({ok:true});
+    for(const body of [{clients:[]},{preview:true},{preview:true,verifyCurrent:true}])
+      await api('admin/import-clients','POST',body);
+    await api('x','POST',{});
+    assert.deepEqual(budgets,[110000,20000,20000,20000]);
+  } finally {globalThis.setTimeout=realSetTimeout;}
   globalThis.fetch=async()=>new Response(JSON.stringify({error:'Conflict test'}),{status:409,headers:{'Content-Type':'application/json'}});
   await assert.rejects(()=>api('orders/o1','PUT',{}),error=>error instanceof ApiError && error.status===409 && error.message==='Conflict test');
 
@@ -31,7 +41,7 @@ try {
   assert.equal(orderEffectiveDate(finalized),finalized.finalizedAt);
   assert.equal(orderDateKey(finalized),'2026-09-16');
   assert.equal(orderDateKey({createdAt:'2026-09-14T10:00:00Z',finalizedAt:null}),'2026-09-14');
-  console.log('7 client-api tests passed');
+  console.log('8 client-api tests passed');
 } finally {
   globalThis.fetch=originalFetch;
   if(originalWindow===undefined)delete globalThis.window;else globalThis.window=originalWindow;

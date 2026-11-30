@@ -5,6 +5,8 @@ import {join} from 'node:path';
 export function createClientSalesFixture(root,existingApp=false){
   mkdirSync(join(root,'client-history'),{recursive:true});
   const app=new DatabaseSync(join(root,'mobiup.sqlite'));
+  // The HTTP fixture shares this file with the isolated server's projection writer.
+  app.exec('PRAGMA busy_timeout=5000');
   if(!existingApp)app.exec('CREATE TABLE customers(id TEXT PRIMARY KEY,warehouse_id TEXT,data TEXT,active INTEGER)');
   const partners=[];
   const add=(id,cui,warehouses=['g-5'])=>{const p={id,name:'Client sintetic '+id,cui,city:'Oraș test',county:'Județ test',address:'Adresă sintetică',warehouseId:warehouses[0],warehouseIds:warehouses,route:'',latitude:null,longitude:null,positionSource:'',positionQuality:'',lastVisitedAt:null};partners.push(p);app.prepare('INSERT INTO customers(id,warehouse_id,data,active) VALUES(?,?,?,1)').run(id,warehouses[0],JSON.stringify(p));};

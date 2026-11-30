@@ -117,7 +117,7 @@ Additional target cases execute county affinity, owner/reader/writer/excluded-ro
 ACLs, excessive grants and altered trigger rejection, all-row activation refusal,
 PID/xid8 guard separation, failure after guard insertion, nested rollback and
 subsequent successful writes. The target fixture uses the full authority schema.
-It runs the existing 69 closed edit/import cases and 54 original implementation
+It runs the existing 69 closed edit/import cases and 57 original implementation
 comparisons using two restricted writer adapters. Both SQLite and PostgreSQL
 runners compile the same original route/import oracle from source.
 

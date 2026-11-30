@@ -93,7 +93,7 @@ export async function buildCustomerOriginalOracle(folder, sourceHashes = {}) {
   await build({
     stdin: {
       contents:
-        "import {createHash} from 'node:crypto'; import {normalizeCui,partnerPointKey} from './lib/partner-identity'; import {sqlQuery} from './lib/sql-database';\nexport function makeOracle(sourceDb,warehouses){\n" +
+        "import {createHash} from 'node:crypto'; import {normalizeCui,partnerPointKey} from './lib/partner-identity'; import {sqlQuery} from './lib/sql-database'; import {matchesClientImport} from './lib/client-import-current';\nexport function makeOracle(sourceDb,warehouses){\n" +
         "const db=()=>{const native=sourceDb();return {...native,prepare:query=>native.prepare(typeof query==='string'?query:query.sqlite)};};\n" +
         shared +
         '\n' +

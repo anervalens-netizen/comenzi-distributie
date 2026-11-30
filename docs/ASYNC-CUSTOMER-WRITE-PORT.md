@@ -95,7 +95,7 @@ Run the closed flow contract with:
 node tools/test-customer-writes-sqlite.mjs
 ```
 
-The contract has 69 cases and 54 original-code comparisons. It extracts the
+The contract has 69 cases and 57 original-code comparisons. It extracts the
 original client edit branch and import function, executes them on an exact copy
 of the synthetic SQLite fixture, and compares the resulting business values,
 errors and all relevant stored rows. The legacy edit comparison projects the
