@@ -48,6 +48,7 @@ function checks(operation, args, actual) {
   const lag = Math.max(0, (Date.parse(today) - Date.parse(sourceThrough)) / 86400000);
   const totals = new Map();
   for (const row of rows) {
+    if (!Number.isSafeInteger(row.valueCents)) return {integerBillingAmounts: false};
     if (row.date <= asOf) totals.set(row.date, (totals.get(row.date) ?? 0n) + BigInt(row.valueCents));
   }
   const positive = [...totals].filter(([,value]) => value > 0n).map(([date]) => date)
@@ -173,7 +174,14 @@ async function main() {
     strict(value);
     // Undefined object keys have the same omitted-key semantics as HTTP JSON.
     const actual = value.actual;
-    actual.checks = {...checks(entry.operation, entry.args, actual), inputUnchanged: value.inputUnchanged};
+    let independentChecks;
+    try {
+      independentChecks = checks(entry.operation, entry.args, actual);
+    } catch {
+      // A malformed candidate result must not discard the other case results.
+      independentChecks = {checkerCompleted: false};
+    }
+    actual.checks = {...independentChecks, inputUnchanged: value.inputUnchanged};
     output.push({id: entry.id, actual});
   }
   if (denied) fail();

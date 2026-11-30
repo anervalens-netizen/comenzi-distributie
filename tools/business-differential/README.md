@@ -56,7 +56,7 @@ differences or invariant failures. Exit 2 means incomplete/invalid execution.
 Reports retain source, corpus and controller hashes, case IDs and payload-free
 difference fingerprints. File output is atomic with mode 0600.
 
-Fourteen harness regressions cover equal-but-wrong revisions, independent net
+Twenty harness regressions cover equal-but-wrong revisions, independent net
 billing checks, forbidden imports, non-finite/undefined values, timeouts, invalid
 source/corpus, candidate verifier substitution and exact Git identities.
 
@@ -73,11 +73,23 @@ The controller snapshots and hashes regular, bounded source files and checks
 their identities again afterward. Candidate adapter/corpus files are never
 loaded by the trusted comparator.
 
-## Future CI integration
+## CI integration
 
 The proposed hosted workflow runs candidate harness regressions separately,
 then extracts the controller/corpus from the exact base commit. `ci.py` verifies
 those bytes and reads exact baseline/candidate Git blobs.
+
+These are two distinct checks. Candidate harness tests exercise proposed tooling;
+the parity job uses the previously merged controller so a candidate cannot
+redefine its own oracle or reduce its own corpus. A parity pass alone does not
+qualify proposed controller or corpus changes. Those changes need their own
+reviewed harness tests and exact-commit qualification. After they merge, later
+pull requests use the updated base controller. The report records which
+controller, corpus and source identities actually ran.
+
+A candidate that accepts fractional cents fails the integer-amount invariant
+without aborting the other cases. Unexpected checker shape errors become a
+failed per-case check; they do not erase the remaining comparison results.
 
 Only introduction from
 `c2e1795c3c56e391a961ddfaf290c3cf74703b9b` permits

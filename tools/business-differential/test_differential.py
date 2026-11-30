@@ -81,6 +81,28 @@ class ComenziDifferentialTests(unittest.TestCase):
         self.assertEqual(report["invariants"]["baseline"]["status"], "fail")
         self.assertEqual(report["invariants"]["candidate"]["status"], "fail")
 
+    def test_fractional_acceptance_reports_all_cases(self):
+        self.replace(self.candidate, "partner-sales-health.ts",
+                     "if(!Number.isSafeInteger(row.valueCents)) throw new Error('Invalid billing amount');",
+                     "// Synthetic candidate incorrectly accepts fractional cents.")
+        report = self.compare()
+        self.assertEqual(report["status"], "differences")
+        self.assertEqual(report["compatibility"]["casesCompared"], 46)
+        self.assertEqual(report["invariants"]["baseline"]["status"], "pass")
+        self.assertEqual(report["invariants"]["candidate"]["status"], "fail")
+        self.assertEqual(report["errors"], [])
+        self.assertTrue(any(row["caseId"] == "fractional-cent-rejected"
+                            for row in report["invariants"]["candidate"]["failures"]))
+
+    def test_checker_shape_error_reports_all_cases(self):
+        self.replace(self.candidate, "partner-billing-period.ts",
+                     "return partners.filter(", "return null; return partners.filter(")
+        report = self.compare()
+        self.assertEqual(report["status"], "differences")
+        self.assertEqual(report["compatibility"]["casesCompared"], 46)
+        self.assertEqual(report["invariants"]["candidate"]["status"], "fail")
+        self.assertEqual(report["errors"], [])
+
     def test_net_billing_oracle_is_independent_of_candidate_claims(self):
         for root in (self.baseline, self.candidate):
             self.replace(root, "partner-sales-health.ts", "billingDays:dates.length",
