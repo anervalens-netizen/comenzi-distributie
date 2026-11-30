@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -94,6 +95,25 @@ def run(repo, baseline, candidate):
     return report
 
 
+def write_report(path, text):
+    """Write privately and atomically without importing rejected control code."""
+    destination = Path(path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
+                                     prefix=".comenzi-differential-", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
@@ -106,12 +126,8 @@ def main():
     except (OSError, ValueError, subprocess.SubprocessError):
         report = {"schemaVersion": 1, "status": "error", "scope": "comenzi-business-fixture-replay",
                   "errors": [{"stage": "ci", "code": "git_or_control_identity_invalid"}]}
-    # Reuse the shared atomic, private report writer without importing the app.
-    spec = importlib.util.spec_from_file_location("_comenzi_business_report", HERE / "run.py")
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
     try:
-        runner.load_runner()._write_report(args.output, json.dumps(report, indent=2, sort_keys=True) + "\n")
+        write_report(args.output, json.dumps(report, indent=2, sort_keys=True) + "\n")
     except (OSError, ValueError):
         return 2
     print(json.dumps({"status": report["status"], "scope": report["scope"]}))

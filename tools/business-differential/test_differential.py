@@ -213,6 +213,22 @@ class ComenziDifferentialTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.run(repository, baseline, candidate)
 
+    def test_ci_error_report_never_imports_rejected_controller(self):
+        _, repository, _, candidate, trusted = self.bootstrap_fixture()
+        marker = self.root / "rejected-controller-executed"
+        (trusted / "run.py").write_text(
+            "from pathlib import Path\nPath(" + repr(str(marker))
+            + ").write_text('executed')\nraise SystemExit(0)\n")
+        output = self.root / "rejected-controller-report.json"
+        result = subprocess.run([sys.executable, "-I", "-B", str(trusted / "ci.py"),
+            "--repository", str(repository), "--baseline", candidate,
+            "--candidate", candidate, "--output", str(output)],
+            capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(marker.exists(), "Rejected control must never execute")
+        self.assertEqual(json.loads(output.read_text())["status"], "error")
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+
     def test_pinned_git_controller_ignores_candidate_verifier(self):
         repository = self.candidate
         control = repository / "tools/business-differential"
