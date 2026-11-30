@@ -1,0 +1,1796 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "period-all",
+      "operation": "validBillingPeriod",
+      "args": [
+        ""
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-90",
+      "operation": "validBillingPeriod",
+      "args": [
+        "recent90"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-365",
+      "operation": "validBillingPeriod",
+      "args": [
+        "recent365"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-older",
+      "operation": "validBillingPeriod",
+      "args": [
+        "older365"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-unknown",
+      "operation": "validBillingPeriod",
+      "args": [
+        "unknown"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-year-start",
+      "operation": "validBillingPeriod",
+      "args": [
+        "year:2020"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-year-end",
+      "operation": "validBillingPeriod",
+      "args": [
+        "year:2099"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-year-old",
+      "operation": "validBillingPeriod",
+      "args": [
+        "year:2019"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-year-future",
+      "operation": "validBillingPeriod",
+      "args": [
+        "year:2100"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "period-injection",
+      "operation": "validBillingPeriod",
+      "args": [
+        "year:2026 OR 1=1"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "year-known",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2026-07-06"
+          }
+        },
+        "year:2025",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "year-absent",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2026-07-06"
+          }
+        },
+        "year:2024",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "missing-unknown",
+      "operation": "billingPeriodMatches",
+      "args": [
+        null,
+        "unknown",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "missing-positive",
+      "operation": "billingPeriodMatches",
+      "args": [
+        null,
+        "recent90",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "all-includes-missing",
+      "operation": "billingPeriodMatches",
+      "args": [
+        null,
+        "",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "partial-unknown",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": false,
+          "activity": {
+            "lastBilling": "2026-07-06"
+          }
+        },
+        "unknown",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "partial-cannot-prove-old",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": false,
+          "activity": {
+            "lastBilling": "2025-01-01"
+          }
+        },
+        "older365",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "ninety-excluded",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2026-07-02"
+          }
+        },
+        "recent90",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "eighty-nine-included",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2026-07-03"
+          }
+        },
+        "recent90",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "year-boundary-recent-excluded",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2025-09-30"
+          }
+        },
+        "recent365",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "year-boundary-old-included",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2025-09-30"
+          }
+        },
+        "older365",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "future-excluded",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2026-10-01"
+          }
+        },
+        "recent90",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": false,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "recent-movement",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2025-01-01"
+          },
+          "lastMovement": "2026-09-29"
+        },
+        "recent90",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "old-uses-billing",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2025-01-01"
+          },
+          "lastMovement": "2026-09-29"
+        },
+        "older365",
+        "2026-09-30"
+      ],
+      "expected": {
+        "result": true,
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "selection-preserves-order",
+      "operation": "selectBillingPeriod",
+      "args": [
+        [
+          {
+            "id": "p3",
+            "label": "third"
+          },
+          {
+            "id": "p1",
+            "label": "first"
+          },
+          {
+            "id": "p2",
+            "label": "second"
+          }
+        ],
+        {
+          "state": "ready",
+          "asOf": "2026-09-30",
+          "rows": [
+            [
+              "p1",
+              {
+                "billingYears": [
+                  "2025",
+                  "2026"
+                ],
+                "coverageComplete": true,
+                "activity": {
+                  "lastBilling": "2026-07-06"
+                }
+              }
+            ],
+            [
+              "p3",
+              {
+                "billingYears": [
+                  "2025",
+                  "2026"
+                ],
+                "coverageComplete": true,
+                "activity": {
+                  "lastBilling": "2026-07-06"
+                }
+              }
+            ]
+          ]
+        },
+        "recent90"
+      ],
+      "expected": {
+        "result": [
+          {
+            "id": "p3",
+            "label": "third"
+          },
+          {
+            "id": "p1",
+            "label": "first"
+          }
+        ],
+        "checks": {
+          "sourceRowsPreserved": true,
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "no-billing",
+      "operation": "partnerActivity",
+      "args": [
+        [],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "no_billing"
+        },
+        {
+          "path": "/result/lastBilling",
+          "equals": null
+        },
+        {
+          "path": "/result/billingDays",
+          "equals": 0
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "id": "unknown-no-billing",
+      "operation": "partnerActivity",
+      "args": [
+        [],
+        "2026-09-30",
+        "2026-09-30",
+        false,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "insufficient_history"
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "id": "weekly-regular",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-07-10",
+        "2026-07-10",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "regular"
+        },
+        {
+          "path": "/result/cadenceDays",
+          "equals": 7
+        },
+        {
+          "path": "/result/daysSinceBilling",
+          "equals": 4
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "id": "overdue-threshold-inclusive",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-07-20",
+        "2026-07-20",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "regular"
+        },
+        {
+          "path": "/result/daysSinceBilling",
+          "equals": 14
+        }
+      ]
+    },
+    {
+      "id": "overdue-after-threshold",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-07-21",
+        "2026-07-21",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "overdue"
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": true
+        },
+        {
+          "path": "/result/daysSinceBilling",
+          "equals": 15
+        }
+      ]
+    },
+    {
+      "id": "inactive-threshold-inclusive",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-04",
+        "2026-09-04",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "overdue"
+        },
+        {
+          "path": "/result/daysSinceBilling",
+          "equals": 60
+        }
+      ]
+    },
+    {
+      "id": "inactive-after-threshold",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-05",
+        "2026-09-05",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "inactive"
+        },
+        {
+          "path": "/result/daysSinceBilling",
+          "equals": 61
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "stale-source-suspends-alert",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-07-22",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "overdue"
+        },
+        {
+          "path": "/result/stale",
+          "equals": true
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        },
+        {
+          "path": "/result/asOf",
+          "equals": "2026-07-22"
+        }
+      ]
+    },
+    {
+      "id": "incomplete-history-conservative",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        false,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "insufficient_history"
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        },
+        {
+          "path": "/result/isNew",
+          "equals": false
+        },
+        {
+          "path": "/result/reactivated",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "id": "duplicate-days-not-orders",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-07-10",
+        "2026-07-10",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "regular"
+        },
+        {
+          "path": "/result/billingDays",
+          "equals": 6
+        },
+        {
+          "path": "/result/cadenceDays",
+          "equals": 7
+        }
+      ]
+    },
+    {
+      "id": "same-day-cancellation",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-09-30",
+            "valueCents": 500
+          },
+          {
+            "date": "2026-09-30",
+            "valueCents": -500
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "no_billing"
+        },
+        {
+          "path": "/result/billingDays",
+          "equals": 0
+        },
+        {
+          "path": "/result/lastBilling",
+          "equals": null
+        }
+      ]
+    },
+    {
+      "id": "future-row-excluded",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-10-01",
+            "valueCents": 500
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "no_billing"
+        },
+        {
+          "path": "/result/billingDays",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "id": "source-beyond-today",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-12-31",
+        "2026-07-10",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "regular"
+        },
+        {
+          "path": "/result/asOf",
+          "equals": "2026-07-10"
+        },
+        {
+          "path": "/result/sourceLagDays",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "id": "reactivation-positive",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-09-29",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/reactivated",
+          "equals": true
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "id": "reactivation-incomplete",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-09-29",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        false,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/reactivated",
+          "equals": false
+        },
+        {
+          "path": "/result/status",
+          "equals": "insufficient_history"
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "id": "seasonal-suppresses-alert",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          },
+          {
+            "date": "2025-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2025-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2025-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2025-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2025-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2025-07-06",
+            "valueCents": 10000
+          },
+          {
+            "date": "2024-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2024-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2024-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2024-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2024-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2024-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "assertions": [
+        {
+          "path": "/checks/sourceClockBound",
+          "equals": true
+        },
+        {
+          "path": "/checks/netBillingDays",
+          "equals": true
+        },
+        {
+          "path": "/checks/incompleteCoverageConservative",
+          "equals": true
+        },
+        {
+          "path": "/checks/alertEvidenceSafe",
+          "equals": true
+        },
+        {
+          "path": "/checks/inputUnchanged",
+          "equals": true
+        },
+        {
+          "path": "/result/status",
+          "equals": "inactive"
+        },
+        {
+          "path": "/result/seasonalPossible",
+          "equals": true
+        },
+        {
+          "path": "/result/alertEligible",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "id": "invalid-period",
+      "operation": "billingPeriodMatches",
+      "args": [
+        {
+          "billingYears": [
+            "2025",
+            "2026"
+          ],
+          "coverageComplete": true,
+          "activity": {
+            "lastBilling": "2026-07-06"
+          }
+        },
+        "not-a-period",
+        "2026-09-30"
+      ],
+      "expected": {
+        "error": {
+          "type": "Error",
+          "code": "invalid_billing_period"
+        },
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "invalid-calendar-date",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-02-30",
+            "valueCents": 1
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "expected": {
+        "error": {
+          "type": "Error",
+          "code": "invalid_date"
+        },
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "fractional-cent-rejected",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-09-30",
+            "valueCents": 1.5
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {}
+      ],
+      "expected": {
+        "error": {
+          "type": "Error",
+          "code": "invalid_billing_amount"
+        },
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "negative-rule-rejected",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {
+          "overdueFactor": -1
+        }
+      ],
+      "expected": {
+        "error": {
+          "type": "Error",
+          "code": "invalid_activity_rule"
+        },
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "invalid-sample-rules",
+      "operation": "partnerActivity",
+      "args": [
+        [
+          {
+            "date": "2026-06-01",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-08",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-15",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-22",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-06-29",
+            "valueCents": 10000
+          },
+          {
+            "date": "2026-07-06",
+            "valueCents": 10000
+          }
+        ],
+        "2026-09-30",
+        "2026-09-30",
+        true,
+        {
+          "minimumDays": 1
+        }
+      ],
+      "expected": {
+        "error": {
+          "type": "Error",
+          "code": "invalid_sample_rules"
+        },
+        "checks": {
+          "inputUnchanged": true
+        }
+      }
+    }
+  ]
+}

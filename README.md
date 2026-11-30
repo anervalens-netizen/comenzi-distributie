@@ -43,6 +43,13 @@ same-user cache trust boundary; it is not a signature against a compromised
 cache owner. It does not cache authorization, source revisions or report results.
 Database snapshot and live access-scope checks remain unchanged.
 
+## Pure business differential checks
+
+The [isolated fixture adapter](tools/business-differential/README.md) compares
+billing-period and partner-activity helpers at exact source revisions. Its
+synthetic invariants cover boundaries, net billing days and incomplete/stale
+history. It does not qualify database migration or authenticated report parity.
+
 ## Interactive manager reports
 
 Manager AI report exports include a read-only A2UI 1.0 preview. Open the report rows in the conversation to view up to ten rows, the export size and source coverage. Downloads and conversation text also work independently. The authenticated preview requires the scope that produced the report. The Digi activation import journal supplies one row per operation to global managers without portfolio filters. Earlier imports may have only the source row count; absent reconciliation measures remain unknown.

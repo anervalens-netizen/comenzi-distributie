@@ -1,0 +1,70 @@
+name: Business differential
+
+on:
+  pull_request:
+    paths:
+      - 'lib/partner-billing-period.ts'
+      - 'lib/partner-sales-health.ts'
+      - 'tools/business-differential/**'
+      - '.github/workflows/business-differential.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'lib/partner-billing-period.ts'
+      - 'lib/partner-sales-health.ts'
+      - 'tools/business-differential/**'
+      - '.github/workflows/business-differential.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: business-differential-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  business-differential:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+      - name: Adapter failure and invariant regressions
+        run: python3 -I -B -m unittest discover -s tools/business-differential -p 'test_*.py' -v
+      - name: Compare exact commits with the baseline controller
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          control="${RUNNER_TEMP}/comenzi-business-control"
+          mkdir -p "${control}"
+          if git cat-file -e "${BASE_SHA}:tools/business-differential/run.py" 2>/dev/null; then
+            git archive "${BASE_SHA}" tools/business-differential | tar -x -C "${control}"
+          elif [[ "${BASE_SHA}" == "c2e1795c3c56e391a961ddfaf290c3cf74703b9b" ]]; then
+            mkdir -p "${control}/tools"
+            cp -R tools/business-differential "${control}/tools/"
+          else
+            echo "Baseline controller missing outside the qualified introduction."
+            exit 2
+          fi
+          python3 -I -B "${control}/tools/business-differential/ci.py" \
+            --repository "${GITHUB_WORKSPACE}" --baseline "${BASE_SHA}" --candidate "${HEAD_SHA}" \
+            --output "${RUNNER_TEMP}/comenzi-business-differential.json"
+      - name: Retain payload-free comparison evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: comenzi-business-differential-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/comenzi-business-differential.json
+          if-no-files-found: warn
+          retention-days: 14
