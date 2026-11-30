@@ -272,6 +272,53 @@ class ComenziDifferentialTests(unittest.TestCase):
         self.assertEqual(report["ci"]["revisions"]["candidate"]["commit"], candidate)
         self.assertEqual(report["status"], "differences")
 
+    def test_direct_cli_replaces_stale_report_after_rejected_manifest(self):
+        for index, manifest in enumerate(({}, [])):
+            with self.subTest(manifest=manifest):
+                control = self.root / ("rejected-control-" + str(index))
+                shutil.copytree(HERE, control, ignore=shutil.ignore_patterns("__pycache__"))
+                (control / "vendor/manifest.json").write_text(json.dumps(manifest))
+                marker = self.root / ("rejected-code-" + str(index))
+                (control / "vendor/review-differential.py").write_text(
+                    "from pathlib import Path\nPath(" + repr(str(marker))
+                    + ").write_text('executed')\nraise SystemExit(0)\n")
+                output = self.root / ("stale-direct-" + str(index) + ".json")
+                output.write_text('{"status":"pass","stale":true}')
+                output.chmod(0o644)
+                result = subprocess.run([sys.executable, "-I", "-B", str(control / "run.py"),
+                    "--baseline", str(self.baseline), "--candidate", str(self.candidate),
+                    "--output", str(output)], capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(marker.exists(), "Rejected comparator must never execute")
+                report = json.loads(output.read_text())
+                self.assertEqual(report["status"], "error")
+                self.assertNotIn("stale", report)
+                self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+
+    def test_ci_unexpected_error_replaces_stale_report_without_details(self):
+        output = self.root / "stale-ci.json"
+        output.write_text('{"status":"pass","stale":true}')
+        output.chmod(0o644)
+        script = (
+            "import importlib.util,sys\n"
+            "spec=importlib.util.spec_from_file_location('qualified_ci',sys.argv[1])\n"
+            "ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)\n"
+            "def fail(*args): raise RuntimeError('synthetic-private-exception')\n"
+            "ci.run=fail\n"
+            "sys.argv=['ci.py','--repository',sys.argv[2],'--baseline','0'*40,"
+            "'--candidate','1'*40,'--output',sys.argv[3]]\n"
+            "raise SystemExit(ci.main())\n")
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", script,
+            str(HERE / "ci.py"), str(self.candidate), str(output)],
+            capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        report = json.loads(output.read_text())
+        self.assertEqual(report["status"], "error")
+        self.assertNotIn("stale", report)
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"synthetic-private-exception", result.stdout + result.stderr)
+        self.assertNotIn("synthetic-private-exception", output.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
