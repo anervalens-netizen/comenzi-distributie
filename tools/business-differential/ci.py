@@ -123,7 +123,8 @@ def main():
     args = parser.parse_args()
     try:
         report = run(args.repository, args.baseline, args.candidate)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except Exception:
+        # Keep unexpected ordinary failures payload-free and replace stale reports.
         report = {"schemaVersion": 1, "status": "error", "scope": "comenzi-business-fixture-replay",
                   "errors": [{"stage": "ci", "code": "git_or_control_identity_invalid"}]}
     try:

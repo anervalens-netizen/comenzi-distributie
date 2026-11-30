@@ -56,7 +56,13 @@ differences or invariant failures. Exit 2 means incomplete/invalid execution.
 Reports retain source, corpus and controller hashes, case IDs and payload-free
 difference fingerprints. File output is atomic with mode 0600.
 
-Twenty harness regressions cover equal-but-wrong revisions, independent net
+For a writable report destination, both CLIs replace an existing report with a
+payload-free error document when a manifest is invalid or an ordinary controller
+exception occurs. Report writing uses only the standard library and never
+reloads rejected code. Check the exit status as well as the report: a filesystem
+write failure can prevent replacement.
+
+Twenty-two harness regressions cover equal-but-wrong revisions, independent net
 billing checks, forbidden imports, non-finite/undefined values, timeouts, invalid
 source/corpus, candidate verifier substitution and exact Git identities.
 

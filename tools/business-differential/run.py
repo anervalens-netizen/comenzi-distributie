@@ -111,10 +111,30 @@ def run_comparison(baseline, candidate, corpus=None, *, timeout=20):
         if controller_hashes() != hashes:
             report["status"] = "error"
             report["errors"].append({"stage": "controller", "code": "controller_changed_during_run"})
-    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError, subprocess.SubprocessError):
+    except Exception:
+        # Ordinary controller failures must not leave a previous successful report.
         report["status"] = "error"
         report["errors"].append({"stage": "controller", "code": "controller_or_source_invalid"})
     return report
+
+
+def write_report(path, text):
+    """Write privately and atomically without importing rejected control code."""
+    destination = Path(path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
+                                     prefix=".comenzi-differential-", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main():
@@ -129,7 +149,7 @@ def main():
     encoded = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
     try:
         if args.output:
-            load_runner()._write_report(args.output, encoded)
+            write_report(args.output, encoded)
         else:
             print(encoded, end="")
     except (OSError, ValueError, subprocess.SubprocessError):
