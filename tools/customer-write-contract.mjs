@@ -362,7 +362,9 @@ export async function runCustomerWriteContract(api, fixture) {
           ? { client: value.client }
           : 'preview' in value
             ? value
-            : { count: value.count };
+            : value.verifiedCurrent
+              ? { count: value.count, verifiedCurrent: true }
+              : { count: value.count };
       assert.deepEqual(actual, legacy.value);
     }
     assert.deepEqual(
@@ -498,14 +500,14 @@ export async function runCustomerWriteContract(api, fixture) {
     assert.match((await snapshot()).customers[0].id, /^imp-[0-9a-f]{32}$/);
     assert.equal(value.users.find((x) => x.id === 'agent-a').clientCount, 1);
     const before = await snapshot();
-    const verify = async (body) => repo().importClients(await actor(), {
+    const verify = async (body) => oracle('import', {
       ...body, preview: true, verifyCurrent: true,
     });
     const current = await verify(importBody());
     assert.equal(current.verifiedCurrent, true);
     assert.equal(current.count, 1);
     assert.equal(current.users.find((x) => x.id === 'agent-a').clientCount, 1);
-    const repeated = await repo().importClients(await actor(), {
+    const repeated = await oracle('import', {
       ...importBody(), snapshot: 'old-preview', skipIfCurrent: true,
     });
     assert.deepEqual(repeated, current);
