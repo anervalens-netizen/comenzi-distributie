@@ -1,15 +1,17 @@
+import {z} from 'zod';
 import {cardRecord,cardText,cardTextList} from './manager-ai-card-bounds';
 import type { ManagerAiReport } from './manager-ai';
 
 export const reportCatalogId = 'urn:comenzi:manager-report:1';
-export type ReportCardData = {
-  title: string;
-  columns: string[];
-  rows: string[][];
-  exported: number;
-  total: number;
-  sources: string[];
-};
+export const reportCardSchema = z.object({
+  title: z.string(),
+  columns: z.array(z.string()),
+  rows: z.array(z.array(z.string())),
+  exported: z.number(),
+  total: z.number(),
+  sources: z.array(z.string()),
+});
+export type ReportCardData = z.infer<typeof reportCardSchema>;
 
 const labels:Record<string,string> = {
   digiImports:'Verificare importuri Digi', operation:'ID import', declaredFrom:'De la', declaredTo:'Până la',
@@ -40,8 +42,8 @@ export function reportCardMessages(id:string, data:ReportCardData) {
   ];
 }
 
-/** Accept only this application's bounded literal report envelope before A2UI. */
-export function boundedReportCardMessages(wire:unknown,id:string):unknown[]|undefined {
+/** Read the literal root of this application's A2UI 1.0 report catalog. */
+export function parseReportCardMessages(wire:unknown,id:string):ReportCardData|undefined {
   if(!cardText(id,128)||!id.length||!Array.isArray(wire)||wire.length!==2)return undefined;
   const [create,update]=wire;
   if(!cardRecord(create,['version','createSurface'])||create.version!=='1.0'||
@@ -57,5 +59,5 @@ export function boundedReportCardMessages(wire:unknown,id:string):unknown[]|unde
     typeof data.exported!=='number'||!Number.isSafeInteger(data.exported)||data.exported<data.rows.length||
     typeof data.total!=='number'||!Number.isSafeInteger(data.total)||data.total<data.exported)return undefined;
   for(const row of data.rows)if(!cardTextList(row,64,120)||row.length!==data.columns.length)return undefined;
-  return wire;
+  return reportCardSchema.safeParse(data).data;
 }

@@ -38,8 +38,6 @@
     "test:sql-adapter:postgres": "node tools/test-sql-postgres.mjs"
   },
   "dependencies": {
-    "@a2ui/react": "0.16.1",
-    "@a2ui/web_core": "0.16.1",
     "@base-ui/react": "1.7.0",
     "@mmmike/web-push": "1.3.0",
     "@openai/agents": "https://github.com/openai/openai-agents-js/releases/download/v0.22.0-alpha.3/openai-agents-0.22.0-alpha.3-linux-x64.tgz",
@@ -82,8 +80,7 @@
     "utf-8-validate": "6.1.0",
     "vinext": "1.1.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
-    "zod": "4.6.7",
-    "zod-a2ui": "npm:zod@3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.54.9",
@@ -119,9 +116,6 @@
     },
     "satori": {
       "fflate": "0.7.5"
-    },
-    "@a2ui/markdown-it": {
-      "dompurify": "3.4.18"
     },
     "@openai/agents": "$@openai/agents",
     "@openai/agents-codex": "$@openai/agents-codex",
