@@ -69,13 +69,15 @@ function assertDirectory(directory: Directory) {
 function openFile(path: string, maximum: bigint, minimum = BigInt(1)): OpenFile {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = fstatSync(fd, {bigint: true});
-    if (!stat.isFile() || stat.nlink !== BigInt(1) || stat.uid !== owner()
-      || (stat.mode & BigInt(0o7777)) !== BigInt(0o400) || stat.size < minimum || stat.size > maximum) {
-      throw Error('Invalid reporting component file');
-    }
-    return {fd, identity: identity(stat)};
+    return {fd, identity: checkedFileIdentity(fstatSync(fd, {bigint: true}), maximum, minimum)};
   } catch (error) { closeSync(fd); throw error; }
+}
+function checkedFileIdentity(stat: BigIntStats, maximum: bigint, minimum = BigInt(1), links = BigInt(1)): Identity {
+  if (!stat.isFile() || stat.nlink !== links || stat.uid !== owner()
+    || (stat.mode & BigInt(0o7777)) !== BigInt(0o400) || stat.size < minimum || stat.size > maximum) {
+    throw Error('Invalid reporting component file');
+  }
+  return identity(stat);
 }
 function assertFile(file: OpenFile, path: string) {
   if (!sameIdentity(file.identity, identity(fstatSync(file.fd, {bigint: true})))
@@ -143,19 +145,32 @@ function bootIdentity(): string | null {
 const boot = bootIdentity();
 function memoMatches(pair: Pair): boolean {
   if (!boot) return false;
-  let file: OpenFile;
+  let fd: number;
   const path = join(pair.directory.anchor, memoName);
-  try { file = openFile(path, BigInt(metadataLimit), BigInt(0)); }
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
   try {
-    const bytes = boundedBytes(file);
-    assertFile(file, path);
+    const opened = fstatSync(fd, {bigint: true});
+    // Atomic republishing can unlink the opened memo before this first fstat.
+    // Only that optional descriptor may have zero links; its shape stays strict.
+    const unlinked = opened.nlink === BigInt(0);
+    const file = {fd, identity: checkedFileIdentity(opened, BigInt(metadataLimit), BigInt(0),
+      unlinked ? BigInt(0) : BigInt(1))};
+    const bytes = unlinked ? undefined : boundedBytes(file);
+    let entry: BigIntStats;
+    try { entry = lstatSync(path, {bigint: true}); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+    const current = checkedFileIdentity(entry, BigInt(metadataLimit), BigInt(0));
+    // A second verifier can atomically republish or remove this optional memo.
+    // Discard a raced memo and fully verify; the data/receipt fences stay strict.
+    if (bytes === undefined || !sameIdentity(file.identity, identity(fstatSync(file.fd, {bigint: true})))
+      || !sameIdentity(file.identity, current)) return false;
     let value;
     try { value = JSON.parse(new TextDecoder().decode(bytes)); } catch { return false; }
     return value?.format === memoFormat && value.validator === validatorVersion && value.boot === boot
       && value.receiptSha256 === pair.receiptSha256
       && sameIdentity(pair.data.identity, value.data) && sameIdentity(pair.receipt.identity, value.receipt);
-  } finally { closeSync(file.fd); }
+  } finally { closeSync(fd); }
 }
 async function fullVerification(data: OpenFile, directory: Directory): Promise<string> {
   const path = join(directory.anchor, 'data.sqlite');

@@ -25,11 +25,26 @@ import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 const input=JSON.parse(process.argv[2]),counts={hash:0,quick:0};
 let raced=false;
-const oldStream=fs.createReadStream,oldPrepare=DatabaseSync.prototype.prepare,oldRead=fs.readSync,oldReadFile=fs.readFileSync;
+const oldStream=fs.createReadStream,oldPrepare=DatabaseSync.prototype.prepare,oldRead=fs.readSync,oldReadFile=fs.readFileSync,oldOpen=fs.openSync;
 function replaceFile(path){const temp=path+'.replacement';fs.copyFileSync(path,temp);fs.chmodSync(temp,0o400);fs.renameSync(temp,path);}
-function race(phase){
+function race(phase,fd){
   if(raced||input.race!==phase)return;raced=true;
   if(phase==='receipt-after-hash')replaceFile(join(dirname(input.path),'receipt.json'));
+  else if(phase==='memo-during-read')replaceFile(join(dirname(input.path),'verification.json'));
+  else if(phase==='memo-removed-during-read')fs.rmSync(join(dirname(input.path),'verification.json'));
+  else if(phase==='memo-writable-during-read')fs.chmodSync(join(dirname(input.path),'verification.json'),0o600);
+  else if(phase==='memo-symlink-during-read'){
+    const memo=join(dirname(input.path),'verification.json');fs.renameSync(memo,memo+'.original');fs.symlinkSync(memo+'.original',memo);
+  }else if(phase==='memo-and-data-during-read'){replaceFile(join(dirname(input.path),'verification.json'));replaceFile(input.path);}
+  else if(phase==='memo-and-receipt-during-read'){replaceFile(join(dirname(input.path),'verification.json'));replaceFile(join(dirname(input.path),'receipt.json'));}
+  else if(phase==='memo-during-open')replaceFile(join(dirname(input.path),'verification.json'));
+  else if(phase==='memo-removed-during-open')fs.rmSync(join(dirname(input.path),'verification.json'));
+  else if(phase==='memo-unlinked-writable-during-open'){fs.fchmodSync(fd,0o600);fs.rmSync(join(dirname(input.path),'verification.json'));}
+  else if(phase==='memo-hardlink-during-open'){const path=join(dirname(input.path),'verification.json');fs.linkSync(path,path+'.alias');}
+  else if(phase==='memo-unlinked-symlink-during-open'){
+    const path=join(dirname(input.path),'verification.json');fs.rmSync(path);fs.symlinkSync(input.path,path);
+  }else if(phase==='memo-and-data-during-open'){replaceFile(join(dirname(input.path),'verification.json'));replaceFile(input.path);}
+  else if(phase==='memo-and-receipt-during-open'){replaceFile(join(dirname(input.path),'verification.json'));replaceFile(join(dirname(input.path),'receipt.json'));}
   else if(phase==='directory-during-quick'){
     fs.renameSync(dirname(input.path),dirname(input.path)+'.moved');
     fs.mkdirSync(dirname(input.path),{mode:0o700});
@@ -42,8 +57,17 @@ DatabaseSync.prototype.prepare=function(sql,...args){
   return oldPrepare.call(this,sql,...args);
 };
 fs.readSync=function(...args){const count=oldRead.apply(this,args);
-  if(input.race==='data-during-memo'&&fs.readlinkSync('/proc/self/fd/'+args[0]).endsWith('/verification.json'))race('data-during-memo');
+  if(fs.readlinkSync('/proc/self/fd/'+args[0]).endsWith('/verification.json')){
+    for(const phase of ['data-during-memo','memo-during-read','memo-removed-during-read','memo-writable-during-read',
+      'memo-symlink-during-read','memo-and-data-during-read','memo-and-receipt-during-read'])race(phase);
+  }
   return count;};
+fs.openSync=function(path,...args){const fd=oldOpen.call(this,path,...args);
+  if(String(path).endsWith('/verification.json')){
+    for(const phase of ['memo-during-open','memo-removed-during-open','memo-unlinked-writable-during-open',
+      'memo-hardlink-during-open','memo-unlinked-symlink-during-open','memo-and-data-during-open','memo-and-receipt-during-open'])race(phase,fd);
+  }
+  return fd;};
 if(input.noBoot)fs.readFileSync=function(path,...args){if(path==='/proc/sys/kernel/random/boot_id')throw Error('Synthetic boot identity unavailable');return oldReadFile.call(this,path,...args);};
 syncBuiltinESMExports();
 const api=await import(pathToFileURL(input.bundle));
@@ -92,6 +116,25 @@ try{
   function atomicFile(path,bytes){const tmp=path+'.tmp';writeFileSync(tmp,bytes,{mode:0o400,flag:'wx'});renameSync(tmp,path);}
 
   const fresh=producer();consumer(fresh);consumer(fresh);
+  // A legitimate concurrent publisher can atomically replace the optional memo.
+  // Discard that memo and fully verify the same immutable data/receipt pair.
+  for(const race of ['memo-during-read','memo-removed-during-read']){
+    const result=consumer(fresh,{hash:1,quick:1},{race});assert.equal(result.raced,true);consumer(fresh);
+  }
+  for(const race of ['memo-writable-during-read','memo-symlink-during-read','memo-and-data-during-read','memo-and-receipt-during-read']){
+    const path=producer(),result=invoke({path,race});assert.equal(result.raced,true);assert.equal(result.passed,false,race);
+    assert.deepEqual(result.counts,race==='memo-and-receipt-during-read'?{hash:1,quick:1}:{hash:0,quick:0},race);
+  }
+  // Reproduce real unlink/rename after openSync and before the first fstat.
+  // An unlinked safe memo is a miss; unsafe metadata and pair changes refuse.
+  for(const race of ['memo-during-open','memo-removed-during-open']){
+    const result=consumer(fresh,{hash:1,quick:1},{race});assert.equal(result.raced,true);consumer(fresh);
+  }
+  for(const race of ['memo-unlinked-writable-during-open','memo-hardlink-during-open','memo-unlinked-symlink-during-open',
+    'memo-and-data-during-open','memo-and-receipt-during-open']){
+    const path=producer(),result=invoke({path,race});assert.equal(result.raced,true);assert.equal(result.passed,false,race);
+    assert.deepEqual(result.counts,race==='memo-and-receipt-during-open'?{hash:1,quick:1}:{hash:0,quick:0},race);
+  }
   const initial=JSON.parse(readFileSync(memo(fresh),'utf8'));
   for(const file of ['data','receipt'])for(const field of ['dev','ino','mode','nlink','uid','gid','size','mtimeNs','ctimeNs']){
     assert.match(initial[file][field],/^\d+$/);assert.equal(typeof initial[file][field],'string');
