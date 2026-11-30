@@ -45,7 +45,7 @@ Database snapshot and live access-scope checks remain unchanged.
 
 ## Interactive manager reports
 
-Manager AI report exports include a read-only A2UI 1.0 preview. The application renders its InformationCard and ReportTable catalogs in React and validates literal card data with Zod 4. Open the report rows in the conversation to view up to ten rows, the export size and source coverage. Downloads and conversation text also work independently. The authenticated preview requires the scope that produced the report. The Digi activation import journal supplies one row per operation to global managers without portfolio filters. Earlier imports may have only the source row count; absent reconciliation measures remain unknown.
+Manager AI report exports include a read-only A2UI 1.0 preview. Open the report rows in the conversation to view up to ten rows, the export size and source coverage. Downloads and conversation text also work independently. The authenticated preview requires the scope that produced the report. The Digi activation import journal supplies one row per operation to global managers without portfolio filters. Earlier imports may have only the source row count; absent reconciliation measures remain unknown.
 
 In manager chat the agent can also display a table, an ordered set of steps, or labelled facts whenever the structure helps. These cards can appear without reading a report or creating a file. Each answer can carry one card, which the agent can revise before finishing. The conversation keeps the text and displays the card in its original portfolio selection.
 
@@ -663,12 +663,11 @@ most ten rows, 64 columns and eight source labels. Invalid or oversized cards us
 the existing fallback text; authorized exports and conversation text remain
 available. Unknown components, data bindings and extra messages are rejected.
 
-These entry-point guards mitigate excessive validation allocations in the
-Zod 3 compatibility dependency required by A2UI 0.15. They do not patch upstream
-Zod 3 or establish that GHSA-mrhx-c7xc-m3w5 is resolved. Keep the advisory open
-until a compatible upstream correction or a separately tested migration removes
-the affected code. A version-only replacement with Zod 4's legacy v3 entry point
-does not prove remediation.
+The React views render the InformationCard and ReportTable catalogs using Zod 4
+for literal data validation. Previously stored presentations and A2UI 1.0 report
+messages use the same schema and scope checks as new cards. To verify the
+installed validator after dependency changes, run `npm ls zod --all` and
+`npm audit --omit=dev` after a clean install.
 
 ## PostgreSQL diagnostic evidence
 
