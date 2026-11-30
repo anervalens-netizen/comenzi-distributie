@@ -505,6 +505,10 @@ export async function runCustomerWriteContract(api, fixture) {
     assert.equal(current.verifiedCurrent, true);
     assert.equal(current.count, 1);
     assert.equal(current.users.find((x) => x.id === 'agent-a').clientCount, 1);
+    const repeated = await repo().importClients(await actor(), {
+      ...importBody(), snapshot: 'old-preview', skipIfCurrent: true,
+    });
+    assert.deepEqual(repeated, current);
     const different = await verify(importBody([client('customer', { name: 'Changed name' })]));
     assert.equal(different.verifiedCurrent, undefined);
     assert.equal(different.preview.unchanged.length, 1);

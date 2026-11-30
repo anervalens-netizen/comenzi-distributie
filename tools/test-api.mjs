@@ -345,6 +345,8 @@ ok(acc.status==='finalized'&&!!acc.finalizedAt,'Finalization persisted');
   ok(importResult.count===1,'Portfolio import committed');
   const observed=(await call('admin/import-clients','POST',{...importPayload,preview:true,verifyCurrent:true},manager)).data;
   ok(observed.verifiedCurrent===true&&observed.count===1&&Array.isArray(observed.users),'Current portfolio matches imported spreadsheet');
+  const replay=(await call('admin/import-clients','POST',{...importPayload,snapshot:'stale-preview',skipIfCurrent:true},manager)).data;
+  ok(replay.verifiedCurrent===true&&replay.count===1,'Retransmitted commit reports current portfolio');
   const modified={...importPayload.clients[0],name:'Changed name'};
   const differing=(await call('admin/import-clients','POST',{...importPayload,clients:[modified],preview:true,verifyCurrent:true},manager)).data;
   ok(!differing.verifiedCurrent&&differing.preview.unchanged.length===1,'Matching identity with a different name is not verified');

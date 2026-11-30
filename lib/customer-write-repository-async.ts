@@ -482,10 +482,10 @@ export class CustomerWriteRepository {
       .filter((row) => row.active === 1 && !retained.has(row.id))
       .map((row) => ({ ...parsed.get(row.id)!, id: row.id }));
     if (preview.ambiguous.length) preview.blocked.push(editInstruction);
-    if (body.verifyCurrent === true) {
-      return matchesClientImport(records, rows, parsed, warehouseId, preview)
-        ? { count: records.length, verifiedCurrent: true as const }
-        : { preview };
+    if (body.verifyCurrent === true || (body.skipIfCurrent === true && body.preview !== true)) {
+      if (matchesClientImport(records, rows, parsed, warehouseId, preview))
+        return { count: records.length, verifiedCurrent: true as const };
+      if (body.verifyCurrent === true) return { preview };
     }
     if (body.preview === true) return { preview };
     if (preview.blocked.length) fail(409, preview.blocked.join(' '));

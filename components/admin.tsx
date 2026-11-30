@@ -29,17 +29,22 @@ export function Team({user,users,warehouses,onUsers,warnings,canCreateAgents}:{u
   useEffect(()=>{let current=true;if(dialog!=='import'||!preview)return;const controller=new AbortController();void api<{preview:ClientImportPreview}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,preview:true},controller.signal).then(r=>{if(current)setImpact(r.preview);}).catch(e=>{if(current&&!controller.signal.aborted)setError(errorMessage(e));}).finally(()=>{if(current)setImpactBusy(false);});return()=>{current=false;controller.abort();};},[dialog,preview,warehouse,previewRevision]);
   async function action(body:unknown) {setBusy(true);setError('');try{const r=await api<{users:User[]}>('admin/users','POST',body);onUsers(r.users);setDialog(null);toast.success('Contul a fost actualizat.');}catch(e){setError(errorMessage(e));}finally{setBusy(false);}}
   async function importFile(file?:File) {if(!file)return;cancelParse();const sequence=++parseSequence.current,controller=new AbortController();parseController.current=controller;resetImpact();setBusy(true);setParsing(true);setError('');setPreview(null);setFilename(file.name);try{const result=await readClients(file,controller.signal);if(sequence===parseSequence.current&&!controller.signal.aborted)setPreview(result);}catch(e){if(sequence===parseSequence.current&&!controller.signal.aborted){setError(errorMessage(e));setImpactBusy(false);}}finally{if(sequence===parseSequence.current){parseController.current=null;setParsing(false);setBusy(false);}}}
+  function showVerifiedImport(result:{count:number;users:User[]}) {
+    onUsers(result.users);setUnconfirmed(false);setDialog(null);setPreview(null);
+    toast.success(`Portofoliul curent corespunde fișierului verificat (${result.count} clienți).`);
+  }
   async function commitImport() {
     if(!preview||!impact||busy||impactBusy||unconfirmed||impact.blocked.length||impact.removed.length&&!confirmed||preview.warnings.length&&!warningsAccepted)return;
     setBusy(true);setError('');
     try {
-      const result=await api<{count:number;users:User[]}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,snapshot:impact.snapshot,confirmRemovals:confirmed?impact.snapshot:undefined});
+      const result=await api<{count:number;users:User[];verifiedCurrent?:true}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,snapshot:impact.snapshot,skipIfCurrent:true,confirmRemovals:confirmed?impact.snapshot:undefined});
+      if(result.verifiedCurrent){showVerifiedImport(result);return;}
       onUsers(result.users);setDialog(null);setPreview(null);toast.success(`${result.count} clienți importați.`);
     } catch(error) {
-      if(error instanceof ApiError&&error.status<500&&error.status!==408){setError(errorMessage(error));}
+      if(error instanceof ApiError&&error.status<500&&error.status!==408&&error.status!==409){setError(errorMessage(error));}
       else {
         setUnconfirmed(true);setImpact(null);setConfirmed(false);
-        setError('Confirmarea importului nu a ajuns. Verifică dacă portofoliul corespunde fișierului.');
+        setError('Importul nu are confirmare sau portofoliul s-a modificat. Verifică dacă portofoliul corespunde fișierului.');
       }
     } finally {setBusy(false);}
   }
@@ -49,8 +54,7 @@ export function Team({user,users,warehouses,onUsers,warnings,canCreateAgents}:{u
     try {
       const result=await api<{verifiedCurrent:true;count:number;users:User[]}|{preview:ClientImportPreview}>('admin/import-clients','POST',{warehouseId:warehouse,clients:preview.clients,preview:true,verifyCurrent:true});
       if('verifiedCurrent' in result&&result.verifiedCurrent===true){
-        onUsers(result.users);setUnconfirmed(false);setDialog(null);setPreview(null);
-        toast.success(`Portofoliul curent corespunde fișierului verificat (${result.count} clienți).`);
+        showVerifiedImport(result);
       } else {
         setError('Portofoliul nu corespunde încă fișierului. Verifică din nou sau reîncarcă previzualizarea.');
       }
