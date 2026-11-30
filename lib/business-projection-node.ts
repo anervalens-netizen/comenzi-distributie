@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
-import { constants, chmodSync, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
+import { constants, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
   statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { getBusinessRuntime } from './business-runtime-node';
 import { safeSqlInteger, sqlQuery, type SqlReader, type SqlValue } from './sql-database';
@@ -14,14 +14,14 @@ import { BUSINESS_PROJECTION_VERSION, PROJECTION_PATHS, REPORT_SCHEMA_KEYS, REPO
   type StorageColumn, type StorageSchema, type StorageTable } from './business-projection-contract';
 import { historyFileGeneration, historyLogicalRevision } from './history-source-generation';
 import { prepareProjectionTransaction } from './business-projection-budget';
-import type { BusinessDatabaseKey } from './business-runtime';
+import { prepareProjectionComponent, readVerifiedProjectionComponent, type ProjectionComponent } from './business-projection-verification';
 
 const GIB = 1024 ** 3;
 const reserveBytes = 40 * GIB;
 const byteLimit = 64 * GIB;
 const batchRows = 512;
 const batchBytes = 2 * 1024 ** 2;
-type Component = {key: BusinessDatabaseKey; version: string; path: string; bytes: number; sha256:string};
+type Component = ProjectionComponent;
 export type BusinessProjection = Readonly<{directory: string; version: string; state: BusinessSourceState;
   components: readonly Component[]; historyGeneration: string}>;
 
@@ -49,7 +49,6 @@ function capacity(directory: string, extra = 0) {
   const disk = statfsSync(directory, {bigint: true});
   if (disk.bavail * disk.bsize < BigInt(reserveBytes + extra)) throw new Error('Reporting projection disk reserve would be exceeded');
 }
-async function hashFile(path:string){const digest=createHash('sha256');for await(const part of createReadStream(path))digest.update(part);return digest.digest('hex');}
 function managedBytes(root:string){
   let total=0,entries=0;const inodes=new Set<string>();
   const scan=(path:string,depth:number)=>{
@@ -176,33 +175,11 @@ export async function exportProjectionTable(transaction: SqlReader, schema: Stor
   return count;
 }
 
-const checkedComponents = new Map<string, {size: number; mtime: number}>();
-async function existingComponent(path: string, version: string): Promise<Component | undefined> {
-  try {
-    const receipt = JSON.parse(readFileSync(join(dirname(path), 'receipt.json'), 'utf8')) as Component & {format: string};
-    const stat = statSync(path);
-    if (receipt.format !== BUSINESS_PROJECTION_VERSION || receipt.version !== version || receipt.bytes !== stat.size
-      || (stat.mode & 0o222) !== 0 || !/^[a-f0-9]{64}$/.test(receipt.sha256)) throw new Error('Invalid reporting component');
-    const checked = checkedComponents.get(path);
-    if (!checked || checked.size !== stat.size || checked.mtime !== stat.mtimeMs) {
-      if(await hashFile(path)!==receipt.sha256)throw new Error('Reporting component checksum differs');
-      const database = new DatabaseSync(path, {readOnly: true});
-      try { if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Reporting component integrity failed'); }
-      finally { database.close(); }
-      checkedComponents.set(path, {size: stat.size, mtime: stat.mtimeMs});
-    }
-    return {...receipt, path};
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-}
-
 async function component(transaction: SqlReader, root: string, state: BusinessSourceState, schema: StorageSchema): Promise<Component> {
   const version = sourceSchemaVersion(state, schema.key);
   const finalDirectory = join(root, 'components', schema.key + '-' + version);
   const finalPath = join(finalDirectory, 'data.sqlite');
-  const existing = await existingComponent(finalPath, version);
+  const existing = await readVerifiedProjectionComponent(finalPath, schema.key, version);
   if (existing) return existing;
   const directory = join(root, 'building', randomUUID());
   mkdirSync(directory, {recursive: true, mode: 0o700});
@@ -233,20 +210,19 @@ async function component(transaction: SqlReader, root: string, state: BusinessSo
       database.exec(object.sql);
     }
     database.exec('COMMIT');
-    if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Exported reporting component is invalid');
     database.close();
-    const receipt: Component = {key: schema.key, version, path: finalPath, bytes: statSync(path).size,sha256:await hashFile(path)};
     chmodSync(path, 0o400);
-    writeFileSync(join(directory, 'receipt.json'), JSON.stringify({format: BUSINESS_PROJECTION_VERSION, ...receipt}), {mode: 0o400, flag: 'wx'});
+    const verified = await prepareProjectionComponent(path, {key: schema.key, version, path: finalPath});
     mkdirSync(dirname(finalDirectory), {recursive: true, mode: 0o700});
     try { renameSync(directory, finalDirectory); published = true; }
     catch (error) {
       if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
-      const raced = await existingComponent(finalPath, version);
+      const raced = await readVerifiedProjectionComponent(finalPath, schema.key, version);
       if (!raced) throw error;
       return raced;
     }
-    return receipt;
+    verified.publishVerification();
+    return verified.component;
   } finally {
     try { database.close(); } catch { /* already closed before atomic publication */ }
     if (!published) rmSync(directory, {recursive: true, force: true});
@@ -296,7 +272,7 @@ async function buildProjection(): Promise<BusinessProjection> {
       if (ready.version !== version || ready.historyGeneration !== historyGeneration||!Array.isArray(ready.components)||ready.components.length!==REPORT_SCHEMA_KEYS.length) throw new Error('Invalid reporting collection');
       for(const key of REPORT_SCHEMA_KEYS){
         const expected=sourceSchemaVersion(state,key),path=join(root,'components',key+'-'+expected,'data.sqlite');
-        const item=await existingComponent(path,expected);if(!item||item.key!==key)throw new Error('Reporting collection component missing');components.push(item);
+        const item=await readVerifiedProjectionComponent(path,key,expected);if(!item||item.key!==key)throw new Error('Reporting collection component missing');components.push(item);
       }
       const now=new Date();utimesSync(final,now,now);return result;
     }

@@ -27,6 +27,22 @@ npm run check
 
 Tests use isolated temporary data. Never point CI at a production database or import real account, customer or employee data. Run application-specific regression checks before publishing changes.
 
+## PostgreSQL reporting cache verification
+
+Published reporting components are private, read-only SQLite files. Their builder
+checks SQLite integrity and hashes the complete data before publication. A small
+verification record lets a later warmup or application process reuse that work in
+the same system boot. It binds the verifier version, exact receipt bytes, and
+bigint file identities for both data and receipt, including inode, mode, ownership,
+link count, size and nanosecond modification/change times.
+
+A missing or older record, a new boot, or a changed identity requires the full
+hash and integrity checks again. Unsafe links, writable files, corrupt content
+and changes during verification are refused. This uses the existing private,
+same-user cache trust boundary; it is not a signature against a compromised
+cache owner. It does not cache authorization, source revisions or report results.
+Database snapshot and live access-scope checks remain unchanged.
+
 ## Interactive manager reports
 
 Manager AI report exports include a read-only A2UI 1.0 preview. Open the report rows in the conversation to view up to ten rows, the export size and source coverage. Downloads and conversation text also work independently. The authenticated preview requires the scope that produced the report. The Digi activation import journal supplies one row per operation to global managers without portfolio filters. Earlier imports may have only the source row count; absent reconciliation measures remain unknown.
