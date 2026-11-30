@@ -9,25 +9,16 @@ const {outputFiles}=await build({stdin:{resolveDir:process.cwd(),contents:`
  export * from './lib/manager-ai-report-card.ts';
  export {default as PresentationSurface} from './components/ai-assistant/PresentationSurface.tsx';
  export {default as ReportSurface} from './components/ai-assistant/ReportSurface.tsx';
-`},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'observe-parser-entry',setup(b){
+`},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'use-shared-react',setup(b){
  b.onResolve({filter:/^react(?:\/jsx-runtime)?$/},args=>({path:import.meta.resolve(args.path),external:true}));
- b.onResolve({filter:/^@a2ui\//},args=>({path:args.path,namespace:'observe'}));
- b.onLoad({filter:/.*/,namespace:'observe'},()=>({contents:`
-  import React from 'react';
-  export const createComponentImplementation=definition=>definition;
-  export const A2uiSurface=()=>React.createElement('output',null,'Valid bounded card');
-  export class Catalog {}
-  export class MessageProcessor {
-   model={surfacesMap:new Map()};
-   processMessagesWithErrors(wire){globalThis.cardProcessorCalls++;this.model.surfacesMap.set(wire[0].createSurface.surfaceId,{});return [];}
-  }
- `}));
 }}]});
-const {parsePresentation,parsePresentationData,presentationSchema,boundedReportCardMessages,reportCardData,reportCardMessages,PresentationSurface,ReportSurface}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+const {parsePresentation,parsePresentationData,presentationSchema,reportCardSchema,parseReportCardMessages,reportCardData,reportCardMessages,PresentationSurface,ReportSurface}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
 const valid={title:' Example ',layout:'table',columns:['Column'],rows:[['Value']]};
 const card={title:'Report',columns:['Column'],rows:[['Value']],exported:1,total:1,sources:['Synthetic']};
 let schemaCalls=0,tests=0;
-globalThis.cardProcessorCalls=0;
+let reportSchemaCalls=0;
+const originalReportParse=reportCardSchema.safeParse;
+reportCardSchema.safeParse=function(...args){reportSchemaCalls++;return originalReportParse.apply(this,args);};
 const original=presentationSchema.safeParse;
 presentationSchema.safeParse=function(...args){schemaCalls++;return original.apply(this,args);};
 const test=(label,fn)=>{fn();tests++;console.log('PASS '+label);};
@@ -35,8 +26,9 @@ const markup=(Component,props)=>renderToStaticMarkup(React.createElement(Compone
 try{
  test('valid server and frontend presentation preserve normalization',()=>{
   assert.equal(parsePresentation(JSON.stringify(valid)).title,'Example');
-  assert.match(markup(PresentationSurface,{data:valid,id:'example'}),/Valid bounded card/);
-  assert.equal(globalThis.cardProcessorCalls,1);
+  assert.match(markup(PresentationSurface,{data:valid,id:'example'}),/<td[^>]*>Value<\/td>/);
+  assert.match(markup(PresentationSurface,{data:{...valid,layout:'facts',columns:['Item','Count'],rows:[['Example','2']]},id:'old-message'}),/<dd[^>]*>2<\/dd>/);
+  assert.match(markup(PresentationSurface,{data:{...valid,layout:'steps',columns:['Step','Detail'],rows:[['First','Read']]},id:'old-message'}),/<strong>First<\/strong>/);
  });
  test('oversized collection is rejected before Zod allocates element issues',()=>{
   const oversized={...valid,rows:Array(5000).fill(0)};
@@ -44,9 +36,8 @@ try{
   const before=schemaCalls;
   assert.equal(parsePresentation(raw),undefined);
   assert.equal(schemaCalls,before);
-  const processed=globalThis.cardProcessorCalls;
   assert.match(markup(PresentationSurface,{data:oversized,id:'example'}),/Fișa nu poate fi afișată/);
-  assert.equal(schemaCalls,before);assert.equal(globalThis.cardProcessorCalls,processed);
+  assert.equal(schemaCalls,before);
  });
  test('array bounds are checked before reading an invalid first element',()=>{
   const rows=Array(10000);Object.defineProperty(rows,0,{get(){throw Error('must not inspect oversized elements');}});
@@ -63,33 +54,37 @@ try{
   for(const data of [null,[],{...valid,rows:[[{}]]},{...valid,columns:Array(10000).fill('x')},{...valid,rows:[Array(10000).fill('x')]},{...valid,rows:Array(2)},{...valid,rows:[Array(1)]},{...valid,extra:'untrusted'},{...valid,layout:{toString(){throw Error('no coercion');}}}])assert.equal(parsePresentationData(data),undefined);
   assert.equal(schemaCalls,before);
  });
- test('valid report envelope passes unchanged to the existing processor',()=>{
-  const wire=reportCardMessages('example',card);
-  assert.equal(boundedReportCardMessages(wire,'example'),wire);
-  assert.match(markup(ReportSurface,{wire,id:'example'}),/Valid bounded card/);
+ test('stored A2UI 1.0 report round-trips through the report renderer',()=>{
+  const wire=[
+   {version:'1.0',createSurface:{surfaceId:'example',catalogId:'urn:comenzi:manager-report:1'}},
+   {version:'1.0',updateComponents:{surfaceId:'example',components:[{id:'root',component:'ReportTable',...card}]}},
+  ];
+  assert.deepEqual(reportCardMessages('example',card),wire);
+  assert.deepEqual(parseReportCardMessages(wire,'example'),card);
+  assert.match(markup(ReportSurface,{wire,id:'example'}),/<td[^>]*>Value<\/td>/);
  });
  test('normal generated report data fits the bounded envelope',()=>{
   const data=reportCardData({id:'R1',dataset:'digiImports',columns:['sourceRows','matchingTR'],rows:[[7,null]],totalRows:1,coverage:[]});
-  const wire=reportCardMessages('report',data);assert.equal(boundedReportCardMessages(wire,'report'),wire);
+  const wire=reportCardMessages('report',data);assert.deepEqual(parseReportCardMessages(wire,'report'),data);
  });
  test('empty reports and the bounded maximum column shape remain valid',()=>{
-  const empty=reportCardMessages('empty',{...card,rows:[],exported:0,total:0});assert.ok(boundedReportCardMessages(empty,'empty'));
+  const empty=reportCardMessages('empty',{...card,rows:[],exported:0,total:0});assert.ok(parseReportCardMessages(empty,'empty'));
   const columns=Array.from({length:64},(_,i)=>'Column '+i),rows=Array.from({length:10},()=>Array(64).fill('Value'));
-  const wire=reportCardMessages('wide',{...card,columns,rows,exported:10,total:20});assert.ok(boundedReportCardMessages(wire,'wide'));
+  const wire=reportCardMessages('wide',{...card,columns,rows,exported:10,total:20});assert.ok(parseReportCardMessages(wire,'wide'));
  });
  test('oversized report envelopes never enter A2UI parsing',()=>{
-  const before=globalThis.cardProcessorCalls;
+  const before=reportSchemaCalls;
   for(const wire of [Array(10000).fill(null),reportCardMessages('example',{...card,rows:Array(10000).fill(0)}),reportCardMessages('example',{...card,columns:Array(10000).fill('x')}),reportCardMessages('example',{...card,rows:[Array(10000).fill('x')]}),reportCardMessages('example',{...card,sources:Array(10000).fill('x')})]){
-   assert.equal(boundedReportCardMessages(wire,'example'),undefined);
+   assert.equal(parseReportCardMessages(wire,'example'),undefined);
    assert.match(markup(ReportSurface,{wire,id:'example'}),/Fișa nu poate fi afișată/);
   }
-  assert.equal(globalThis.cardProcessorCalls,before);
+  assert.equal(reportSchemaCalls,before);
  });
  test('report component, surface identity and literal fields are fenced',()=>{
   const mutations=[wire=>wire[0].createSurface.catalogId='other',wire=>wire[1].updateComponents.surfaceId='other',wire=>wire[1].updateComponents.components.push({}),wire=>wire[1].updateComponents.components[0].component='Other',wire=>wire[1].updateComponents.components[0].rows=[[{path:'/private'}]],wire=>wire[1].updateComponents.components[0].rows=[Array(1)],wire=>wire[1].updateComponents.components[0].total=-1,wire=>wire[1].updateComponents.components[0].exported=Infinity,wire=>wire[1].updateComponents.components[0].unknown=[]];
-  const before=globalThis.cardProcessorCalls;
-  for(const mutate of mutations){const wire=reportCardMessages('example',structuredClone(card));mutate(wire);assert.equal(boundedReportCardMessages(wire,'example'),undefined);assert.match(markup(ReportSurface,{wire,id:'example'}),/Fișa nu poate fi afișată/);}
-  assert.equal(globalThis.cardProcessorCalls,before);
+  const before=reportSchemaCalls;
+  for(const mutate of mutations){const wire=reportCardMessages('example',structuredClone(card));mutate(wire);assert.equal(parseReportCardMessages(wire,'example'),undefined);assert.match(markup(ReportSurface,{wire,id:'example'}),/Fișa nu poate fi afișată/);}
+  assert.equal(reportSchemaCalls,before);
  });
- console.log(JSON.stringify({passed:tests,failed:0,upstream_advisory:'open; compatibility dependency unchanged',external_requests:0}));
-}finally{presentationSchema.safeParse=original;delete globalThis.cardProcessorCalls;}
+ console.log(JSON.stringify({passed:tests,failed:0,external_requests:0}));
+}finally{presentationSchema.safeParse=original;reportCardSchema.safeParse=originalReportParse;}

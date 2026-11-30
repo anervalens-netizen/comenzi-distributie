@@ -663,12 +663,11 @@ most ten rows, 64 columns and eight source labels. Invalid or oversized cards us
 the existing fallback text; authorized exports and conversation text remain
 available. Unknown components, data bindings and extra messages are rejected.
 
-These entry-point guards mitigate excessive validation allocations in the
-Zod 3 compatibility dependency required by A2UI 0.15. They do not patch upstream
-Zod 3 or establish that GHSA-mrhx-c7xc-m3w5 is resolved. Keep the advisory open
-until a compatible upstream correction or a separately tested migration removes
-the affected code. A version-only replacement with Zod 4's legacy v3 entry point
-does not prove remediation.
+The React views render the InformationCard and ReportTable catalogs using Zod 4
+for literal data validation. Previously stored presentations and A2UI 1.0 report
+messages use the same schema and scope checks as new cards. To verify the
+installed validator after dependency changes, run `npm ls zod --all` and
+`npm audit --omit=dev` after a clean install.
 
 ## PostgreSQL diagnostic evidence
 

@@ -1,4 +1,4 @@
-import {z} from 'zod-a2ui';
+import {z} from 'zod';
 import {boundedPresentationInput} from './manager-ai-card-bounds';
 
 const label = z.string().trim().min(1).max(96);

@@ -111,7 +111,7 @@ try {
   await wait("fixture.chat?.runStatus === 'idle'", 'initial conversation');
   await wait("document.querySelector('section ol li strong')?.textContent === 'Citește'", 'automatic contextual A2UI steps without export');
   await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Vezi rândurile raportului').click()");
-  await wait("document.querySelector('tbody td')?.textContent === '7'", 'A2UI 1.0 report table through official React renderer');
+  await wait("document.querySelector('tbody td')?.textContent === '7'", 'A2UI 1.0 report table through the report catalog renderer');
   assert.equal(await evaluate("document.querySelectorAll('tbody td')[1].textContent"),'—');
   await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Ascunde fișa').click()");
   await wait("!document.querySelector('tbody')", 'report table collapsed');
