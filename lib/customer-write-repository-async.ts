@@ -1,3 +1,4 @@
+import { matchesClientImport } from './client-import-current';
 import { createHash } from 'node:crypto';
 import type { RequestActorSnapshot } from './authority-repository-async';
 import type { ClientImportPreview } from './client-import-server';
@@ -28,7 +29,7 @@ type CustomerRow = {
 };
 type ImportResult =
   | { preview: ClientImportPreview }
-  | { count: number; users: User[] };
+  | { count: number; users: User[]; verifiedCurrent?: true };
 type EditResult = { client: Client & { version: string }; users: User[] };
 
 export class CustomerWriteError extends Error {
@@ -369,7 +370,7 @@ export class CustomerWriteRepository {
     tx: SqlWriter,
     warehouseId: string,
     body: Record<string, unknown>,
-  ): Promise<{ preview: ClientImportPreview } | { count: number }> {
+  ): Promise<{ preview: ClientImportPreview } | { count: number; verifiedCurrent?: true }> {
     if (
       !Array.isArray(body.clients) ||
       !body.clients.length ||
@@ -481,6 +482,11 @@ export class CustomerWriteRepository {
       .filter((row) => row.active === 1 && !retained.has(row.id))
       .map((row) => ({ ...parsed.get(row.id)!, id: row.id }));
     if (preview.ambiguous.length) preview.blocked.push(editInstruction);
+    if (body.verifyCurrent === true) {
+      return matchesClientImport(records, rows, parsed, warehouseId, preview)
+        ? { count: records.length, verifiedCurrent: true as const }
+        : { preview };
+    }
     if (body.preview === true) return { preview };
     if (preview.blocked.length) fail(409, preview.blocked.join(' '));
     if (
