@@ -42,19 +42,27 @@ def read_blob(repo, revision, path):
     return data, oid
 
 
-def control_origin(repo, baseline):
+def control_origin(repo, baseline, candidate):
+    origin, revision = "pinned_baseline", baseline
     try:
         read_blob(repo, baseline, PREFIX + "run.py")
     except FileNotFoundError:
-        if baseline == BOOTSTRAP_BASE:
-            return "candidate_bootstrap"
-        raise ValueError("Baseline controller missing")
+        if baseline != BOOTSTRAP_BASE:
+            raise ValueError("Baseline controller missing")
+        # A qualified introduction starts from no controller, not a partial one.
+        for name in CONTROL:
+            try:
+                read_blob(repo, baseline, PREFIX + name)
+            except FileNotFoundError:
+                continue
+            raise ValueError("Incomplete bootstrap baseline controller")
+        origin, revision = "candidate_bootstrap", candidate
     for name in CONTROL:
-        expected, _ = read_blob(repo, baseline, PREFIX + name)
+        expected, _ = read_blob(repo, revision, PREFIX + name)
         actual = HERE / name
         if actual.is_symlink() or actual.read_bytes() != expected:
-            raise ValueError("Controller differs from pinned baseline")
-    return "pinned_baseline"
+            raise ValueError("Controller differs from pinned " + origin)
+    return origin
 
 
 def run(repo, baseline, candidate):
@@ -64,7 +72,7 @@ def run(repo, baseline, candidate):
             raise ValueError("Full Git commit required")
         if git(repo, "rev-parse", revision + "^{commit}").decode().strip() != revision:
             raise ValueError("Commit identity mismatch")
-    origin = control_origin(repo, baseline)
+    origin = control_origin(repo, baseline, candidate)
     spec = importlib.util.spec_from_file_location("_comenzi_business_ci_runner", HERE / "run.py")
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)

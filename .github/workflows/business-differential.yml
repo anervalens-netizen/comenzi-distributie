@@ -51,8 +51,7 @@ jobs:
           if git cat-file -e "${BASE_SHA}:tools/business-differential/run.py" 2>/dev/null; then
             git archive "${BASE_SHA}" tools/business-differential | tar -x -C "${control}"
           elif [[ "${BASE_SHA}" == "c2e1795c3c56e391a961ddfaf290c3cf74703b9b" ]]; then
-            mkdir -p "${control}/tools"
-            cp -R tools/business-differential "${control}/tools/"
+            git archive "${HEAD_SHA}" tools/business-differential | tar -x -C "${control}"
           else
             echo "Baseline controller missing outside the qualified introduction."
             exit 2

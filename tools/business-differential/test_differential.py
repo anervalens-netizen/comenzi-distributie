@@ -166,6 +166,53 @@ class ComenziDifferentialTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ci.run(self.candidate, head, head)
 
+    def bootstrap_fixture(self, partial_baseline=False):
+        repository = self.candidate
+        control = repository / "tools/business-differential"
+        if partial_baseline:
+            control.mkdir(parents=True)
+            shutil.copyfile(HERE / "cases.json", control / "cases.json")
+        self.git(repository, "init", "-q")
+        self.git(repository, "config", "user.name", "Fixture")
+        self.git(repository, "config", "user.email", "fixture@users.noreply.github.com")
+        self.git(repository, "add", ".")
+        self.git(repository, "commit", "-qm", "Synthetic bootstrap baseline")
+        baseline = self.git(repository, "rev-parse", "HEAD")
+        shutil.copytree(HERE, control, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.git(repository, "add", ".")
+        self.git(repository, "commit", "-qm", "Synthetic adapter introduction")
+        candidate = self.git(repository, "rev-parse", "HEAD")
+        trusted = self.root / "bootstrap-control"
+        shutil.copytree(control, trusted)
+        ci = module(trusted / "ci.py", "_comenzi_bootstrap_ci")
+        ci.BOOTSTRAP_BASE = baseline
+        return ci, repository, baseline, candidate, trusted
+
+    def test_bootstrap_corpus_is_bound_to_candidate_commit(self):
+        ci, repository, baseline, candidate, trusted = self.bootstrap_fixture()
+        report = ci.run(repository, baseline, candidate)
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["compatibility"]["casesCompared"], 46)
+        self.assertEqual(report["ci"]["controlSource"], "candidate_bootstrap")
+        document = json.loads((trusted / "cases.json").read_text())
+        document["cases"] = document["cases"][:1]
+        (trusted / "cases.json").write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            ci.run(repository, baseline, candidate)
+
+    def test_bootstrap_rejects_modified_controller(self):
+        ci, repository, baseline, candidate, trusted = self.bootstrap_fixture()
+        adapter = trusted / "adapter.mjs"
+        adapter.write_text(adapter.read_text() + "\n// uncommitted controller change\n")
+        with self.assertRaises(ValueError):
+            ci.run(repository, baseline, candidate)
+
+    def test_bootstrap_rejects_partial_baseline_bundle(self):
+        ci, repository, baseline, candidate, _ = self.bootstrap_fixture(partial_baseline=True)
+        with self.assertRaises(ValueError):
+            ci.run(repository, baseline, candidate)
+
     def test_pinned_git_controller_ignores_candidate_verifier(self):
         repository = self.candidate
         control = repository / "tools/business-differential"

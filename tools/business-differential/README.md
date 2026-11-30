@@ -81,9 +81,13 @@ those bytes and reads exact baseline/candidate Git blobs.
 
 Only introduction from
 `c2e1795c3c56e391a961ddfaf290c3cf74703b9b` permits
-`candidate_bootstrap`; later missing baseline controllers fail. If the
-integration base advances before introduction, explicitly review and qualify
-that new bootstrap identity. No automatic difference acceptance exists.
+`candidate_bootstrap`; the controller and corpus must still match the exact
+candidate Git blobs. Partial baseline bundles and uncommitted control changes
+are errors. Both workflow branches extract immutable Git content, including
+bootstrap, so candidate tests cannot substitute a reduced working-tree corpus.
+Later missing baseline controllers fail. If the integration base advances before
+introduction, explicitly review and qualify that new bootstrap identity.
+No automatic difference acceptance exists.
 
 Integrate this tooling only through the normal source review and CI process,
 coordinated with any active business-storage migration. The adapter itself
