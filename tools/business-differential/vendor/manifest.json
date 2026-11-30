@@ -1,0 +1,14 @@
+{
+  "repository": "anervalens-netizen/astancu-website",
+  "commit": "b72a41e148992bd831b49b2fe2305e8c29df4dcd",
+  "files": {
+    "review-differential.py": {
+      "sha256": "6c8c3b74b25cc65154ad1083d8c30048c2a66b711b6538561e489c8efc226749",
+      "gitBlob": "014ee13fe52a869631146a31477cb0657726c268"
+    },
+    "review_differential_adapter.py": {
+      "sha256": "e1079df6e8c7009cdc03539dd7d30237c8ee64aa37da4f05ee9dccac13a3f9d6",
+      "gitBlob": "f5e7503914338b0cfd8aba1ab86892014b410811"
+    }
+  }
+}
