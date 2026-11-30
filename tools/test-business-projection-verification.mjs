@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import {chmodSync,copyFileSync,existsSync,linkSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,
+  renameSync,rmSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {join,resolve} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
+import {build} from './test-node-bundle.mjs';
+
+// Every consumer is a fresh Node process. Fixtures contain only a tiny synthetic
+// SQLite table; counters observe real hash streams and real SQLite quick_check.
+mkdirSync(resolve('work'),{recursive:true});
+const root=mkdtempSync(resolve('work/projection-verification-test-'));
+const version='a'.repeat(64),key='sales';
+let checks=0;
+try {
+  const bundle=join(root,'api.mjs'),child=join(root,'child.mjs');
+  await build({entryPoints:['lib/business-projection-verification.ts'],outfile:bundle,
+    bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent'});
+  writeFileSync(child,String.raw`
+import fs from 'node:fs';
+import {dirname,join} from 'node:path';
+import {syncBuiltinESMExports} from 'node:module';
+import {DatabaseSync} from 'node:sqlite';
+import {pathToFileURL} from 'node:url';
+const input=JSON.parse(process.argv[2]),counts={hash:0,quick:0};
+let raced=false;
+const oldStream=fs.createReadStream,oldPrepare=DatabaseSync.prototype.prepare,oldRead=fs.readSync,oldReadFile=fs.readFileSync;
+function replaceFile(path){const temp=path+'.replacement';fs.copyFileSync(path,temp);fs.chmodSync(temp,0o400);fs.renameSync(temp,path);}
+function race(phase){
+  if(raced||input.race!==phase)return;raced=true;
+  if(phase==='receipt-after-hash')replaceFile(join(dirname(input.path),'receipt.json'));
+  else if(phase==='directory-during-quick'){
+    fs.renameSync(dirname(input.path),dirname(input.path)+'.moved');
+    fs.mkdirSync(dirname(input.path),{mode:0o700});
+  }else replaceFile(input.path);
+}
+fs.createReadStream=function(...args){counts.hash++;const stream=oldStream.apply(this,args);
+  stream.once('end',()=>{race('data-after-hash');race('receipt-after-hash');});return stream;};
+DatabaseSync.prototype.prepare=function(sql,...args){
+  if(sql==='PRAGMA quick_check'){counts.quick++;race('data-during-quick');race('directory-during-quick');}
+  return oldPrepare.call(this,sql,...args);
+};
+fs.readSync=function(...args){const count=oldRead.apply(this,args);
+  if(input.race==='data-during-memo'&&fs.readlinkSync('/proc/self/fd/'+args[0]).endsWith('/verification.json'))race('data-during-memo');
+  return count;};
+if(input.noBoot)fs.readFileSync=function(path,...args){if(path==='/proc/sys/kernel/random/boot_id')throw Error('Synthetic boot identity unavailable');return oldReadFile.call(this,path,...args);};
+syncBuiltinESMExports();
+const api=await import(pathToFileURL(input.bundle));
+try{
+  let component;
+  if(input.action==='prepare'){
+    const proof=await api.prepareProjectionComponent(input.path,{key:input.key,version:input.version,path:input.finalPath});
+    if(input.loser){
+      const other=await api.prepareProjectionComponent(input.otherPath,{key:input.key,version:input.version,path:input.finalPath});
+      fs.renameSync(dirname(input.path),dirname(input.finalPath));proof.publishVerification();
+      other.publishVerification();
+    }else{
+      fs.renameSync(dirname(input.path),dirname(input.finalPath));proof.publishVerification();component=proof.component;
+    }
+  }else if(input.concurrent){
+    const values=await Promise.all([api.readVerifiedProjectionComponent(input.path,input.key,input.version),
+      api.readVerifiedProjectionComponent(input.path,input.key,input.version)]);
+    if(JSON.stringify(values[0])!==JSON.stringify(values[1]))throw Error('Concurrent verification disagrees');
+    component=values[0];
+  }else component=await api.readVerifiedProjectionComponent(input.path,input.key,input.version);
+  console.log(JSON.stringify({passed:true,counts,component,raced}));
+}catch(error){console.log(JSON.stringify({passed:false,counts,error:String(error.message),raced}));}
+`);
+  function invoke(input){
+    const result=spawnSync(process.execPath,[child,JSON.stringify({bundle,key,version,...input})],
+      {encoding:'utf8',timeout:20_000,maxBuffer:256*1024});
+    assert.equal(result.error,undefined);assert.equal(result.status,0,result.stderr);
+    const value=JSON.parse(result.stdout.trim());checks++;return value;
+  }
+  function database(directory){
+    mkdirSync(directory,{recursive:true,mode:0o700});const path=join(directory,'data.sqlite');
+    const db=new DatabaseSync(path);db.exec("CREATE TABLE fixture(id INTEGER PRIMARY KEY,value TEXT NOT NULL); INSERT INTO fixture VALUES(1,'synthetic')");db.close();
+    chmodSync(path,0o400);return path;
+  }
+  let serial=0;
+  function producer(){
+    const path=database(join(root,'build-'+(++serial))),finalPath=join(root,'component-'+serial,'data.sqlite');
+    const made=invoke({action:'prepare',path,finalPath});assert.equal(made.passed,true,JSON.stringify(made));
+    assert.deepEqual(made.counts,{hash:1,quick:1});return finalPath;
+  }
+  function consumer(path,counts={hash:0,quick:0},extra={}){
+    const result=invoke({path,...extra});assert.equal(result.passed,true,JSON.stringify(result));assert.deepEqual(result.counts,counts);return result;
+  }
+  function memo(path){return join(resolve(path,'..'),'verification.json');}
+  function receipt(path){return join(resolve(path,'..'),'receipt.json');}
+  function atomicFile(path,bytes){const tmp=path+'.tmp';writeFileSync(tmp,bytes,{mode:0o400,flag:'wx'});renameSync(tmp,path);}
+
+  const fresh=producer();consumer(fresh);consumer(fresh);
+  const initial=JSON.parse(readFileSync(memo(fresh),'utf8'));
+  for(const file of ['data','receipt'])for(const field of ['dev','ino','mode','nlink','uid','gid','size','mtimeNs','ctimeNs']){
+    assert.match(initial[file][field],/^\d+$/);assert.equal(typeof initial[file][field],'string');
+  }
+  assert.equal(initial.receiptSha256,createHash('sha256').update(readFileSync(receipt(fresh))).digest('hex'));
+
+  // Existing warmup components have no memo. One fresh warmup process performs
+  // the full checks; the next app process reuses that exact pair in this boot.
+  rmSync(memo(fresh));consumer(fresh,{hash:1,quick:1});consumer(fresh);
+  rmSync(memo(fresh));consumer(fresh,{hash:2,quick:2},{concurrent:true});consumer(fresh);
+  for(const mutation of [value=>({...value,validator:'old-validator'}),value=>({...value,boot:'00000000-0000-0000-0000-000000000000'}),
+    value=>({...value,data:{...value.data,ino:Number(value.data.ino)}}),value=>({...value,receiptSha256:'0'.repeat(64)})]){
+    atomicFile(memo(fresh),JSON.stringify(mutation(JSON.parse(readFileSync(memo(fresh),'utf8')))));
+    consumer(fresh,{hash:1,quick:1});consumer(fresh);
+  }
+  for(const malformed of ['', '{']){atomicFile(memo(fresh),malformed);consumer(fresh,{hash:1,quick:1});consumer(fresh);}
+  rmSync(memo(fresh));consumer(fresh,{hash:1,quick:1},{noBoot:true});assert.equal(existsSync(memo(fresh)),false);
+  consumer(fresh,{hash:1,quick:1},{noBoot:true});consumer(fresh,{hash:1,quick:1});consumer(fresh);
+
+  // A restored mtime cannot conceal a chmod or same-size edit: ctime is part of
+  // the strict bigint identity, as are inode, ownership, permissions and links.
+  chmodSync(fresh,0o600);chmodSync(fresh,0o400);consumer(fresh,{hash:1,quick:1});consumer(fresh);
+  const replacement=fresh+'.replacement';copyFileSync(fresh,replacement);chmodSync(replacement,0o400);renameSync(replacement,fresh);
+  consumer(fresh,{hash:1,quick:1});consumer(fresh);
+  atomicFile(receipt(fresh),readFileSync(receipt(fresh),'utf8')+'\n');consumer(fresh,{hash:1,quick:1});consumer(fresh);
+  const tampered=producer(),previous=lstatSync(tampered),bytes=readFileSync(tampered);
+  const offset=bytes.indexOf(Buffer.from('synthetic'));assert(offset>=0);bytes[offset]=83;
+  chmodSync(tampered,0o600);writeFileSync(tampered,bytes);chmodSync(tampered,0o400);utimesSync(tampered,previous.atime,previous.mtime);
+  const tamperResult=invoke({path:tampered});assert.equal(tamperResult.passed,false);assert.match(tamperResult.error,/checksum/);
+
+  for(const unsafe of ['data-writable','receipt-writable','memo-writable','data-symlink','receipt-symlink','memo-symlink','data-hardlink','receipt-hardlink','journal']){
+    const path=producer();
+    const target=unsafe.startsWith('receipt')?receipt(path):unsafe.startsWith('memo')?memo(path):path;
+    if(unsafe.endsWith('writable'))chmodSync(target,0o600);
+    else if(unsafe.endsWith('symlink')){renameSync(target,target+'.original');symlinkSync(target+'.original',target);}
+    else if(unsafe.endsWith('hardlink'))linkSync(target,target+'.alias');
+    else writeFileSync(path+'-journal','synthetic',{mode:0o400});
+    const result=invoke({path});assert.equal(result.passed,false,unsafe);assert.deepEqual(result.counts,{hash:0,quick:0});
+  }
+  const privatePath=producer();chmodSync(resolve(privatePath,'..'),0o750);
+  assert.equal(invoke({path:privatePath}).passed,false);
+
+  // Mutate a real pathname at the hash/SQLite/memo boundaries. A successful
+  // check of the old descriptor may never certify its replacement.
+  for(const race of ['data-after-hash','receipt-after-hash','data-during-quick','directory-during-quick','data-during-memo']){
+    const path=producer();if(race!=='data-during-memo')rmSync(memo(path));
+    const result=invoke({path,race});assert.equal(result.raced,true);assert.equal(result.passed,false,race);
+    if(race!=='data-during-memo')assert.equal(existsSync(memo(path)),false,'A raced pair must not receive a memo');
+  }
+  const path=database(join(root,'loser-one')),otherPath=database(join(root,'loser-two')),finalPath=join(root,'winner','data.sqlite');
+  const loser=invoke({action:'prepare',path,otherPath,finalPath,loser:true});assert.equal(loser.passed,false);
+  assert.match(loser.error,/publication changed/);consumer(finalPath);
+  const absent=invoke({path:join(root,'absent','data.sqlite')});assert.equal(absent.passed,true);assert.equal(absent.component,undefined);
+  console.log(JSON.stringify({projectionVerification:'passed',checks,freshProcesses:true,syntheticOnly:true,liveDatabase:false}));
+}finally{rmSync(root,{recursive:true,force:true});}
