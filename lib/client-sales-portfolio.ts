@@ -1,5 +1,8 @@
-import {sqlQuery} from './sql-database';
-import {postgresBusinessEnabled} from './business-runtime-node';
+import {sqlIdentifier,sqlQuery} from './sql-database';
+import {getBusinessRuntime,postgresBusinessEnabled} from './business-runtime-node';
+import {businessIdentity} from './business-application';
+import {AccountWriteError,requireSessionInTransaction} from './session-repository-async';
+import {readClientSalesPortfolio} from './client-sales-portfolio-native';
 import {businessReportingVersion} from './business-projection-node';
 import {statSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -22,6 +25,20 @@ export async function clientPortfolioVersion(){
 const cards=new Map<string,PartnerSummary>();
 let cardVersion='',cardBytes=0;
 const CARD_BYTES=24*1024*1024;
+async function nativePortfolio(user:User,warehouseIds?:string[]):Promise<PartnerSummary[]>{
+  const actor=Object.freeze({...user}),selected=warehouseIds?.slice(),identity=businessIdentity();
+  if(identity.userId!==actor.id)throw new AccountWriteError(401,'session_changed');
+  const runtime=getBusinessRuntime(),schema=sqlIdentifier(runtime.schemas.application);
+  return runtime.database.read(async tx=>{
+    const {user:viewer}=await requireSessionInTransaction(tx,schema,identity,Date.now());
+    if(viewer.role!==actor.role||!['agent','manager'].includes(viewer.role))throw new AccountWriteError(403,'role_changed');
+    if(viewer.mustChangePassword)throw new AccountWriteError(428,'password_change_required');
+    if(String(viewer.profileVersion)!==actor.profileVersion)throw new AccountWriteError(401,'session_changed');
+    // HTTP read routes intentionally give every manager a national view. Keep
+    // that caller scope while taking agent warehouse/assignments from this read.
+    return readClientSalesPortfolio(tx,runtime.schemas.application,{...actor,warehouseId:viewer.warehouseId},selected);
+  });
+}
 /** Reuse the existing trigger-maintained projection and live scope SQL. Keyset batches
  * keep national reads and first projection builds from monopolizing the HTTP thread. */
 export async function clientSalesPortfolio(user:User,warehouseIds?:string[]){
@@ -29,6 +46,7 @@ export async function clientSalesPortfolio(user:User,warehouseIds?:string[]){
   let complete=false;
   for(let i=0;i<2000&&!complete;i++){complete=await maintainReadModelBatch();await salesYield();}
   if(!complete)fail(503,'Portofoliul se actualizează. Reîncearcă.');
+  if(postgresBusinessEnabled())return nativePortfolio(user,warehouseIds);
   const version=(await clientPortfolioVersion())!;
   if(cardVersion!==version){cards.clear();cardBytes=0;cardVersion=version;}
   const q=selectedSql(user,new URLSearchParams(),warehouseIds),partners:PartnerSummary[]=[];
@@ -51,3 +69,4 @@ export async function clientSalesPortfolio(user:User,warehouseIds?:string[]){
   }
   return partners;
 }
+
