@@ -150,6 +150,7 @@ node tools/test-client-history-incremental.mjs
 node tools/test-history-logical-revision.mjs
 node tools/test-activity-source-cooperative.mjs
 node tools/test-client-sales.mjs
+node tools/test-client-sales-portfolio-native.mjs
 node tools/test-partner-billing-period.mjs
 python3 tools/test-partner-portfolio-schema.py
 node tools/test-partner-geocode.mjs

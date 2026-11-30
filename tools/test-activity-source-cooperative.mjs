@@ -1,4 +1,4 @@
-// Standalone synthetic HTTP/adaptor regression. No stockqa, resources, build or network services.
+// Standalone synthetic HTTP/adaptor regression. No stockqa, private resources, build or network services.
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
@@ -38,7 +38,12 @@ try{
  // tsconfig roots below still bound the check to the three tested APIs.
  cpSync(resolve('lib'),join(types,'lib'),{recursive:true});
  writeFileSync(join(types,'lib/server.ts'),`export declare const db:()=>import('./application-database').ApplicationDatabase;export declare const fail:(status:number,message:string)=>never;export declare const isGlobalManager:(u:import('./types').User)=>boolean;export declare const sha256:(s:string)=>string;export declare const textField:(v:unknown,max:number)=>string;`);
- writeFileSync(join(types,'tsconfig.json'),JSON.stringify({compilerOptions:{target:'ES2017',lib:['dom','dom.iterable','esnext'],module:'esnext',moduleResolution:'bundler',types:['node','@cloudflare/workers-types'],strict:true,skipLibCheck:true,noEmit:true},files:['lib/partner-activity-snapshot.ts','lib/partner-activity-api.ts','lib/partner-map-api.ts']}));
+ // Transitive native-reader types reach businessApplication. Keep its resource
+ // shapes typed using only synthetic values inside this disposable mirror.
+ mkdirSync(join(types,'resources'));
+ writeFileSync(join(types,'resources/seed.json'),JSON.stringify({products:[],warehouses:[{id:'g-5',name:'Synthetic warehouse'}]}));
+ writeFileSync(join(types,'resources/mail-defaults.json'),JSON.stringify({partnerTo:[],partnerCc:[]}));
+ writeFileSync(join(types,'tsconfig.json'),JSON.stringify({compilerOptions:{target:'ES2017',lib:['dom','dom.iterable','esnext'],module:'esnext',moduleResolution:'bundler',types:['node','@cloudflare/workers-types'],strict:true,skipLibCheck:true,noEmit:true,resolveJsonModule:true,paths:{'@/resources/*':['./resources/*']}},files:['lib/partner-activity-snapshot.ts','lib/partner-activity-api.ts','lib/partner-map-api.ts']}));
  execFileSync(resolve('node_modules/.bin/tsc'),['--project',join(types,'tsconfig.json')],{stdio:'inherit'});
  const m=await import(pathToFileURL(output));
  const applicationAdapter=m.cloudflareApplicationDatabase(adapter);
