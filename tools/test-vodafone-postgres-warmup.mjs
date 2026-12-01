@@ -29,7 +29,7 @@ try {
   const api=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
   for(const scenario of ['healthy','builder','version','calculation','continuous','invalid']){
     let calls=0,waits=0,now=0;
-    const initial=performance.now;
+    const originalNow=Object.getOwnPropertyDescriptor(performance,'now');
     Object.defineProperty(performance,'now',{configurable:true,value:()=>now});
     let source;
     globalThis.warmFixture={
@@ -54,7 +54,11 @@ try {
         assert.equal(await api.warmConfiguredVodafoneLedger(),'current');
         assert.equal(calls,scenario==='healthy'?1:2);
       }
-    }finally{Object.defineProperty(performance,'now',{value:initial,configurable:true});delete globalThis.warmFixture;}
+    }finally{
+      if(originalNow)Object.defineProperty(performance,'now',originalNow);
+      else Reflect.deleteProperty(performance,'now');
+      delete globalThis.warmFixture;
+    }
   }
   console.log('PASS: current, rebuilding, superseded and permanently invalid reporting sources.');
 }finally{rmSync(directory,{recursive:true,force:true});}
