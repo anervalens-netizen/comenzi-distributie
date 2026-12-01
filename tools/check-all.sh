@@ -106,6 +106,7 @@ node tools/test-vodafone-focus-runtime.mjs
 node tools/test-vodafone-top-locations.mjs
 node tools/test-vodafone-bonus.mjs
 node tools/test-vodafone-bonus-pending.mjs
+node tools/test-vodafone-postgres-warmup.mjs
 node tools/test-vodafone-ranking-queue.mjs
 node tools/test-manager-ai.mjs
 node tools/test-manager-ai-native.mjs

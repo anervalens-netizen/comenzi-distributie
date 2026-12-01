@@ -13,7 +13,7 @@ import { readBusinessSourceState, sourceDigest, sourceSchemaVersion, type Busine
 import { BUSINESS_PROJECTION_VERSION, PROJECTION_PATHS, REPORT_SCHEMA_KEYS, REPORT_SETTING_KEYS, REPORT_SETTING_PREFIXES, projectedTable, storageIdentifier,
   type StorageColumn, type StorageSchema, type StorageTable } from './business-projection-contract';
 import { historyFileGeneration, historyLogicalRevision } from './history-source-generation';
-import { prepareProjectionTransaction } from './business-projection-budget';
+import { BusinessProjectionPreparing, prepareProjectionTransaction } from './business-projection-budget';
 import { prepareProjectionComponent, readVerifiedProjectionComponent, type ProjectionComponent } from './business-projection-verification';
 
 const GIB = 1024 ** 3;
@@ -252,15 +252,17 @@ function adaptHistoryMetadata(directory: string, expectedLogicalGeneration: stri
 
 let flight: Promise<BusinessProjection> | undefined;
 /** All ten source versions and every exported row come from one database snapshot. */
-export function getBusinessProjection(): Promise<BusinessProjection> {
+export function getBusinessProjection(deadline?:number): Promise<BusinessProjection> {
+  // The initiating caller owns the transaction budget. Followers share its work
+  // and a bounded follower can stop waiting without changing that transaction.
   if (flight) return flight;
-  flight = buildProjection().finally(() => { flight = undefined; });
+  flight = buildProjection(deadline).finally(() => { flight = undefined; });
   return flight;
 }
-async function buildProjection(): Promise<BusinessProjection> {
+async function buildProjection(deadline?:number): Promise<BusinessProjection> {
   const root = rootPath(), runtime = getBusinessRuntime();
   return runtime.database.read(async transaction => {
-    await prepareProjectionTransaction(transaction);
+    await prepareProjectionTransaction(transaction,deadline);
     const state = await readBusinessSourceState(transaction);
     const historyGeneration = await readHistoryGeneration(transaction, runtime.schemas);
     const version = sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));
@@ -281,7 +283,7 @@ async function buildProjection(): Promise<BusinessProjection> {
     // Connection loss releases it; no stale PID files or unsafe lock takeover.
     const admission = await transaction.query(sqlQuery('read', 'SELECT 0 AS admitted',
       'SELECT pg_catalog.pg_try_advisory_xact_lock(1129270605,2) AS admitted'));
-    if (admission.rows[0]?.admitted !== true) throw new Error('Reporting projection is being prepared');
+    if (admission.rows[0]?.admitted !== true) throw new BusinessProjectionPreparing('Reporting projection is being prepared');
     pruneCache(root,version);
     if(managedBytes(root)>byteLimit)throw new Error('Reporting cache exceeds its size limit');
     for (const key of REPORT_SCHEMA_KEYS) components.push(await component(transaction, root, state, state.manifest.schemas.find(schema => schema.key === key)!));

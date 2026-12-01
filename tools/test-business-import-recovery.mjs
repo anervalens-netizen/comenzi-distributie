@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {build} from './test-node-bundle.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,chmodSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,chmodSync,rmSync,renameSync,symlinkSync,statSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -27,7 +27,7 @@ try{
     './server':'export const fail=(status,message)=>{throw Object.assign(Error(message),{status});};export const requireManager=user=>{if(user.role!=="manager")throw Error("Manager required");};export const response=(body,status=200)=>Response.json(body,{status});export const jsonBody=request=>request.json();export const readLimited=async request=>Buffer.from(await request.arrayBuffer());',
     'history-worker':'import {EventEmitter} from "node:events";export const spawn=()=>{const child=new EventEmitter();child.pid=process.pid;child.unref=()=>{};return child;};',
   };
-  await build({stdin:{contents:"export * from './lib/business-import-stage';export * from './lib/business-import-publish';export * from './lib/business-projection-contract';export * from './lib/business-runtime';export * from './lib/client-history-import-node';",loader:'ts',resolveDir:resolve('.')},
+  await build({stdin:{contents:"export * from './lib/business-import-stage';export * from './lib/business-import-publish';export * from './lib/business-projection-contract';export * from './lib/business-projection-verification';export * from './lib/business-runtime';export * from './lib/client-history-import-node';",loader:'ts',resolveDir:resolve('.')},
     outfile:join(root,'fixture.mjs'),bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent',plugins:[{name:'synthetic-business-boundaries',setup(plugin){
       plugin.onResolve({filter:/^\.\/business-|^\.\/import-write-authorization$|^\.\/server$/},args=>Object.hasOwn(fixtures,args.path)?{path:args.path,namespace:'fixture'}:undefined);
       plugin.onResolve({filter:/^node:child_process$/},args=>args.importer.endsWith('/client-history-import-node.ts')?{path:'history-worker',namespace:'fixture'}:undefined);
@@ -35,6 +35,7 @@ try{
       plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:fixtures[args.path],loader:'js'}));
     }}]});
   const api=await import(pathToFileURL(join(root,'fixture.mjs')));
+  const published=new Map();
   for(const key of api.REPORT_SCHEMA_KEYS){
     const path=join(projection,api.PROJECTION_PATHS[key]);mkdirSync(dirname(path),{recursive:true,mode:0o700});
     const db=new DatabaseSync(path);db.exec('CREATE TABLE fixture(id INTEGER PRIMARY KEY)');
@@ -47,6 +48,13 @@ try{
     }
     if(key==='partner_activity')db.exec("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);INSERT INTO meta VALUES('snapshot','{}')");
     db.close();chmodSync(path,0o400);
+    if(key==='application'||key==='history'){
+      const component=join(root,'components',key,'data.sqlite'),version='c'.repeat(64);
+      mkdirSync(dirname(component),{recursive:true,mode:0o700});
+      renameSync(path,component);symlinkSync(component,path);
+      const built=await api.prepareProjectionComponent(component,{key,version,path:component});
+      built.publishVerification();published.set(key,{component,version});
+    }
   }
   const state={generation:randomUUID(),manifestHash:'a'.repeat(64),manifest:{version:'comenzi-business-storage-v1',schemas:api.BUSINESS_DATABASE_KEYS.map(key=>({key,tables:[{name:'fixture',columns:[{name:'id',affinity:'integer',nullable:false}],primaryKey:['id']}],objects:[]}))},
     revisions:Object.fromEntries(api.BUSINESS_DATABASE_KEYS.map(key=>[key,'1'])),version:'fixture'};
@@ -64,6 +72,16 @@ try{
   const prepare=request=>api.withImportStageLock(request.job.id,()=>api.prepareStage(request));
   if(selected==='all'||selected==='source'){
     const request=makeRequest(),{directory,context}=await prepare(request);
+    for(const [key,{component,version}] of published){
+      const before=await api.readVerifiedProjectionComponent(component,key,version);
+      assert.ok(before,'Published reporting must remain valid while a preview owns its baseline');
+      const saved=join(directory,'baseline',api.PROJECTION_PATHS[key]),working=join(directory,'data',api.PROJECTION_PATHS[key]);
+      assert.notEqual(statSync(saved).ino,statSync(component).ino);
+      assert.equal(statSync(component).nlink,1);
+      assert.equal(statSync(saved).mode&0o777,0o400);
+      assert.equal(statSync(working).ino===statSync(saved).ino,!context.changedSchemas.includes(key));
+    }
+    checks.push('published report remains readable during an active import with independent private baseline files');
     assert.equal(await api.currentStageVersion({},context),context.sourceVersion);
     globalThis.__historyStageFixture.state.revisions.application='2';
     assert.notEqual(await api.currentStageVersion({},context),context.sourceVersion,'A customer edit must invalidate a staged history/partner-activity calculation');
