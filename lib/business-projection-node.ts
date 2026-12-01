@@ -253,11 +253,10 @@ function adaptHistoryMetadata(directory: string, expectedLogicalGeneration: stri
 let flight: Promise<BusinessProjection> | undefined;
 /** All ten source versions and every exported row come from one database snapshot. */
 export function getBusinessProjection(deadline?:number): Promise<BusinessProjection> {
-  // A bounded warmup transaction must not shorten another caller's shared build.
-  // Concurrent builders still use the same database advisory lock.
-  if(deadline!==undefined)return flight??buildProjection(deadline);
+  // The initiating caller owns the transaction budget. Followers share its work
+  // and a bounded follower can stop waiting without changing that transaction.
   if (flight) return flight;
-  flight = buildProjection().finally(() => { flight = undefined; });
+  flight = buildProjection(deadline).finally(() => { flight = undefined; });
   return flight;
 }
 async function buildProjection(deadline?:number): Promise<BusinessProjection> {

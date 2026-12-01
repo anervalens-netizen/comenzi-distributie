@@ -38,13 +38,15 @@ try {
   const previousProjectionRoot=process.env.MOBIUP_PG_PROJECTION_DIR;
   const callerRoot=join(directory,'caller-cache'),sourceBoundary=new Error('Synthetic source-read boundary');
   let snapshotActive=false,snapshots=0,budgetCalls=0,budgetReady=false,sourceReads=0;
+  let boundedStarter=false;
   const callerTransaction={dialect:'postgresql',async query(query,values=[]){
     assert.equal(snapshotActive,true);assert.equal(query.kind,'read');
     if(query.postgresql.includes('pg_catalog.set_config(')){
       assert.equal(++budgetCalls,1);
       assert.match(query.postgresql,/set_config\('idle_in_transaction_session_timeout',\$1,true\)/);
       assert.match(query.postgresql,/set_config\('transaction_timeout',\$1,true\)/);
-      assert.deepEqual(values,[String(30*60_000)]);
+      if(boundedStarter)assert(Number(values[0])>0 && Number(values[0])<=10_000);
+      else assert.deepEqual(values,[String(30*60_000)]);
       // Removing await at the production call site must fail too.
       await yieldTurn();budgetReady=true;
       return {rows:[{}],changes:0};
@@ -59,8 +61,17 @@ try {
   }}});
   try{
     process.env.MOBIUP_PG_PROJECTION_DIR=callerRoot;
-    await assert.rejects(caller.getBusinessProjection(),error=>error===sourceBoundary);
-    assert.equal(snapshots,1);assert.equal(budgetCalls,1);assert.equal(sourceReads,1);
+    for(boundedStarter of [false,true]){
+      budgetCalls=0;budgetReady=false;
+      const deadline=performance.now()+10_000;
+      const first=caller.getBusinessProjection(boundedStarter?deadline:undefined);
+      const follower=caller.getBusinessProjection(boundedStarter?undefined:deadline);
+      const settled=await Promise.allSettled([first,follower]);
+      assert.equal(first,follower,'All readers of this process must share the same projection build');
+      assert(settled.every(result=>result.status==='rejected'&&result.reason===sourceBoundary));
+      assert.equal(budgetCalls,1);
+    }
+    assert.equal(snapshots,2);assert.equal(sourceReads,2);
     assert.equal(snapshotActive,false);assert.deepEqual(readdirSync(callerRoot),[]);checks++;
   }finally{
     if(previousProjectionRoot===undefined)delete process.env.MOBIUP_PG_PROJECTION_DIR;
