@@ -11,9 +11,10 @@ type Task = {run: () => void;heavy:boolean};
 const pending: Task[] = [];
 let active = 0, activeHeavy=0, admitted = 0;
 const MAX_WORKERS = 2, MAX_PENDING = 12;
+export const vodafoneReportTimeoutMs = 11 * 60_000;
 const deadlines: Partial<Record<BusinessReportOperation, number>> = {
-  'vodafone-bonus': 11 * 60_000, 'vodafone-ranking': 75_000, 'combined-activations': 25_000,
-  'warm-vodafone-bonus':11*60_000,
+  'vodafone-bonus': vodafoneReportTimeoutMs, 'vodafone-ranking': 75_000, 'combined-activations': 25_000,
+  'warm-vodafone-bonus': vodafoneReportTimeoutMs,
 };
 function pump() {
   while(active<MAX_WORKERS&&pending.length){
@@ -70,12 +71,12 @@ function calculate<T>(operation: BusinessReportOperation, args: unknown[], proje
 }
 
 /** Scope is supplied per request; no report authorization is stored in the cache. */
-export async function requestBusinessReport<T>(operation: BusinessReportOperation, args: unknown[]): Promise<T> {
+export async function requestBusinessReport<T>(operation: BusinessReportOperation, args: unknown[], source?: BusinessProjection): Promise<T> {
   if (admitted >= MAX_PENDING) throw new Error('Business report queue is full');
   admitted++;
   const deadline = Date.now() + (deadlines[operation] ?? 30_000);
   try {
-    const projection = await getBusinessProjection();
+    const projection = source ?? await getBusinessProjection();
     if (Date.now() >= deadline) throw new Error('Business report source is still preparing');
     const result = await calculate<T>(operation, structuredClone(args), projection, deadline);
     if (projection.version !== await businessReportingVersion()) throw new ActivationPartnerProjectionChanged('Business report source changed');

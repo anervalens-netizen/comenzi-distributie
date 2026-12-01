@@ -5,6 +5,9 @@ import {sqlQuery,type SqlReader} from './sql-database';
 // Bound the whole projection transaction as well as each idle interval.
 export const PROJECTION_TRANSACTION_TIMEOUT_MS = 30 * 60_000;
 
+/** Another transaction is publishing a disposable collection for this database. */
+export class BusinessProjectionPreparing extends Error {}
+
 export async function prepareProjectionTransaction(transaction: SqlReader): Promise<void> {
   if (transaction.dialect !== 'postgresql') throw new Error('PostgreSQL projection transaction required');
   await transaction.query(sqlQuery('read', 'SELECT 1',

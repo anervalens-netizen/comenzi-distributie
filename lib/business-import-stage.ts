@@ -155,11 +155,16 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
     const original=realpathSync(join(projection.directory,PROJECTION_PATHS[key])),saved=join(baseline,PROJECTION_PATHS[key]),target=join(data,PROJECTION_PATHS[key]);
     const entry=lstatSync(original);if(!entry.isFile()||(entry.mode&0o222)!==0)throw Error('Projection source is not immutable');
     mkdirSync(dirname(saved),{recursive:true,mode:0o700});mkdirSync(dirname(target),{recursive:true,mode:0o700});
-    // A hard link pins the immutable source even when cache retention removes
-    // its collection. Working copies never share writable source inodes.
-    linkSync(original,saved);
-    if(scope.changed.includes(key)){stageCapacity(directory,entry.size);copyFileSync(original,target,constants.COPYFILE_FICLONE);chmodSync(target,0o600);}
-    else linkSync(original,target);
+    // Published reporting components must keep one link throughout an import.
+    // Pin an independent baseline, then share only stage-owned read-only data.
+    stageCapacity(directory,entry.size);
+    copyFileSync(original,saved,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
+    chmodSync(saved,0o400);
+    if(scope.changed.includes(key)){
+      stageCapacity(directory,entry.size);
+      copyFileSync(saved,target,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
+      chmodSync(target,0o600);
+    }else linkSync(saved,target);
   }
   let rules:string|null=null;
   if(request.job.kind==='sales_location'){
