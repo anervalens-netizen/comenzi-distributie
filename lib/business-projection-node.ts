@@ -252,15 +252,18 @@ function adaptHistoryMetadata(directory: string, expectedLogicalGeneration: stri
 
 let flight: Promise<BusinessProjection> | undefined;
 /** All ten source versions and every exported row come from one database snapshot. */
-export function getBusinessProjection(): Promise<BusinessProjection> {
+export function getBusinessProjection(deadline?:number): Promise<BusinessProjection> {
+  // A bounded warmup transaction must not shorten another caller's shared build.
+  // Concurrent builders still use the same database advisory lock.
+  if(deadline!==undefined)return flight??buildProjection(deadline);
   if (flight) return flight;
   flight = buildProjection().finally(() => { flight = undefined; });
   return flight;
 }
-async function buildProjection(): Promise<BusinessProjection> {
+async function buildProjection(deadline?:number): Promise<BusinessProjection> {
   const root = rootPath(), runtime = getBusinessRuntime();
   return runtime.database.read(async transaction => {
-    await prepareProjectionTransaction(transaction);
+    await prepareProjectionTransaction(transaction,deadline);
     const state = await readBusinessSourceState(transaction);
     const historyGeneration = await readHistoryGeneration(transaction, runtime.schemas);
     const version = sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));

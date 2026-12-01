@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { getBusinessProjection, businessReportingVersion, type BusinessProjection } from './business-projection-node';
 import { ActivationPartnerProjectionChanged } from './activation-portfolio';
+import { withinReportDeadline } from './business-projection-budget';
 import { VodafoneBonusPreparing } from './vodafone-bonus-preparing';
 
 export type BusinessReportOperation = 'activations' | 'combined-activations' | 'verify-sim' | 'client-sales'
@@ -65,21 +66,22 @@ function calculate<T>(operation: BusinessReportOperation, args: unknown[], proje
       expired = true;
       if (started) abort();
       else { const index = pending.indexOf(task); if (index >= 0) pending.splice(index, 1); reject(new Error('Business report deadline exceeded')); }
-    }, Math.max(1, deadline - Date.now()));
+    }, Math.max(1, deadline - performance.now()));
     pending.push(task); pump();
   });
 }
 
 /** Scope is supplied per request; no report authorization is stored in the cache. */
-export async function requestBusinessReport<T>(operation: BusinessReportOperation, args: unknown[], source?: BusinessProjection): Promise<T> {
+export async function requestBusinessReport<T>(operation: BusinessReportOperation, args: unknown[], source?: BusinessProjection, overallDeadline?:number): Promise<T> {
   if (admitted >= MAX_PENDING) throw new Error('Business report queue is full');
   admitted++;
-  const deadline = Date.now() + (deadlines[operation] ?? 30_000);
+  const deadline = Math.min(overallDeadline??Infinity,performance.now() + (deadlines[operation] ?? 30_000));
   try {
     const projection = source ?? await getBusinessProjection();
-    if (Date.now() >= deadline) throw new Error('Business report source is still preparing');
+    if(performance.now()>=deadline)throw Error('Business report source is still preparing');
     const result = await calculate<T>(operation, structuredClone(args), projection, deadline);
-    if (projection.version !== await businessReportingVersion()) throw new ActivationPartnerProjectionChanged('Business report source changed');
+    const current=overallDeadline===undefined?await businessReportingVersion():await withinReportDeadline(deadline,businessReportingVersion);
+    if (projection.version !== current) throw new ActivationPartnerProjectionChanged('Business report source changed');
     if (operation === 'activations' && result && typeof result === 'object') {
       (result as {publication?: string}).publication = projection.version;
     }
