@@ -5,10 +5,10 @@ import {build} from 'esbuild';
 import {MessageProcessor} from '@a2ui/web_core/v1_0';
 
 const processedCatalogs=[];
-const processMessagesWithErrors=MessageProcessor.prototype.processMessagesWithErrors;
+const processorMethod=Object.getOwnPropertyDescriptor(MessageProcessor.prototype,'processMessagesWithErrors');
 MessageProcessor.prototype.processMessagesWithErrors=function(messages){
  processedCatalogs.push(messages[0].createSurface.catalogId);
- return processMessagesWithErrors.call(this,messages);
+ return Reflect.apply(processorMethod.value,this,[messages]);
 };
 
 const {outputFiles}=await build({stdin:{resolveDir:process.cwd(),contents:`
@@ -100,5 +100,5 @@ try{
 }finally{
  presentationSchema.safeParse=original;
  reportCardSchema.safeParse=originalReportParse;
- MessageProcessor.prototype.processMessagesWithErrors=processMessagesWithErrors;
+ Object.defineProperty(MessageProcessor.prototype,'processMessagesWithErrors',processorMethod);
 }
