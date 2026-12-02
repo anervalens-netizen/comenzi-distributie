@@ -298,6 +298,12 @@ cererilor duplicate folosesc contractul existent al aplicației. Formatul alpha
 poate avea schimbări incompatibile; actualizați toate cele cinci pachete împreună
 și calificați din nou contractele și artefactul relocat înainte de activare.
 
+The [public Agents SDK 0.23.1](https://github.com/openai/openai-agents-js/releases/tag/%40openai/agents%400.23.1) ships a matching registry family without a Codex native bundle. Its loaded exports lack `NativeProvider`, `NativeError`, `ResponsesModel` and `telemetry`, and its `Agent` has no instance `run` method. The native Codex package also
+pins Core to 0.22.0-alpha.3 and imports the Core subpaths `utils/tool-schema`
+and `model-retry`, which Core 0.23.1 does not export. Keep the official alpha
+family together for the current manager runtime. The separate `openai` Responses
+API client is pinned to 7.68.0.
+
 ## Analize SQL și Python pentru manageri
 
 Agentul managerilor folosește API-ul nativ `Agent.run` din OpenAI Agents SDK pentru
@@ -670,11 +676,15 @@ most ten rows, 64 columns and eight source labels. Invalid or oversized cards us
 the existing fallback text; authorized exports and conversation text remain
 available. Unknown components, data bindings and extra messages are rejected.
 
-The React views render the InformationCard and ReportTable catalogs using Zod 4
-for literal data validation. Previously stored presentations and A2UI 1.0 report
-messages use the same schema and scope checks as new cards. To verify the
-installed validator after dependency changes, run `npm ls zod --all` and
-`npm audit --omit=dev` after a clean install.
+The InformationCard and ReportTable catalogs use the official A2UI 1.0 message
+processor and React surface renderer from `@a2ui/web_core` and `@a2ui/react`
+0.17.0. Stored cards and new cards follow the same bounds and scope checks. The
+application validates literal fields with Zod 4 before the processor runs. A2UI
+still depends on Zod 3, whose
+[GHSA-mrhx-c7xc-m3w5 advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+remains visible in dependency audits. The bounds limit the input reaching A2UI.
+Run `npm ls zod --all` and `npm audit --omit=dev` after a clean install. Replacing,
+removing or bypassing the official renderer requires explicit owner approval.
 
 ## PostgreSQL diagnostic evidence
 

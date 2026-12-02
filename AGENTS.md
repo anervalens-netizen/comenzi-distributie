@@ -10,6 +10,14 @@ Production operations must use explicitly configured hosts, secrets and data dir
 
 Resolve the official checkout through the installed application registry's `source_path` / `dell_source_path`; use that checkout or its temporary worktrees for new work. A compatibility build mirror does not redefine source authority. Release activation uses the configured source synchronization gate; never substitute manual resets for a failed reconciliation. Keep immutable runtime releases, private data/configuration and disposable build/restore work separate. Preserve existing worktrees and unpublished work before consolidating older clones.
 
+## Dependency and security updates
+
+Compatible routine updates follow the normal development process. Before a dependency or security update removes an existing product capability or replaces a technology explicitly chosen by the owner, explain the impact and available options, then obtain explicit owner approval.
+
+## Manager AI card rendering
+
+Use the official `@a2ui/react` surface renderer and `@a2ui/web_core` message processor for the InformationCard and ReportTable catalogs in new and historical conversations. Removal, replacement or bypass of either runtime requires explicit owner approval, including when proposed as a dependency remediation. Keep literal input bounds ahead of the renderer and keep dependency audit findings visible.
+
 ## Backup and storage budget (mandatory for all agents)
 
 - Code-only edits and repeat tests do not require another full production-data backup. First inspect the existing verified recovery point.
