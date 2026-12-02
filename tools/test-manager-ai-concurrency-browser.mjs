@@ -7,6 +7,7 @@ import { browserFixture, delay, waitFor } from './offline-browser-fixture.mjs';
 const bundle = await build({
   stdin: { resolveDir: resolve('.'), loader: 'tsx', contents: String.raw`
 import {createRoot} from 'react-dom/client';
+import {MessageProcessor} from '@a2ui/web_core/v1_0';
 import {MessagePresentation} from './components/ai-assistant/MessagePresentation';
 import {ReportCard} from './components/ai-assistant/ReportCard';
 import {reportCardData,reportCardMessages} from './lib/manager-ai-report-card';
@@ -27,9 +28,25 @@ const stoppedB = message('answer-b', 'assistant', 'Partial B saved', 4, 'stopped
 const status = (id, state, terminal_message_id = null) => ({submission_id:id, state, run_state:state, terminal_message_id});
 const persisted = [];
 const fixture = window.fixture = {reads:[], probes:[], streams:{}, stops:[], newCount:0, settledB:false, chat:null, releaseA:null};
+fixture.a2ui = {processed:[], rendered:[]};
+window.observeOfficialA2uiRender = surface => fixture.a2ui.rendered.push(surface);
+const processMessagesWithErrors = MessageProcessor.prototype.processMessagesWithErrors;
+MessageProcessor.prototype.processMessagesWithErrors = function(messages){
+  fixture.a2ui.processed.push(messages[0].createSurface.catalogId);
+  return processMessagesWithErrors.call(this,messages);
+};
 const api = {
-  getPresentation:async()=>({title:'Pași',layout:'steps',columns:['Pas','Detaliu'],rows:[['Citește','Exemplu'],['Compară','Diferențe']]}),
-  getReportCard:async()=>reportCardMessages('demo-report',reportCardData({dataset:'digiImports',id:'R1',columns:['sourceRows','matchingTR'],rows:[[7,null]],dimensions:[],totalRows:1,coverage:[]})),
+  getPresentation:async(_conversationId,messageId)=>messageId==='old-message'
+    ? {title:'Istoric',layout:'facts',columns:['Câmp','Valoare'],rows:[['Exemplu','2']]}
+    : {title:'Pași',layout:'steps',columns:['Pas','Detaliu'],rows:[['Citește','Exemplu'],['Compară','Diferențe']]},
+  getReportCard:async(_conversationId,artifactId)=>artifactId==='old-report'
+    ? [
+      {version:'1.0',createSurface:{surfaceId:artifactId,catalogId:'urn:comenzi:manager-report:1'}},
+      {version:'1.0',updateComponents:{surfaceId:artifactId,components:[
+        {id:'root',component:'ReportTable',title:'Istoric',columns:['Rânduri'],rows:[['42']],exported:1,total:1,sources:[]},
+      ]}},
+    ]
+    : reportCardMessages(artifactId,reportCardData({dataset:'digiImports',id:'R1',columns:['sourceRows','matchingTR'],rows:[[7,null]],dimensions:[],totalRows:1,coverage:[]})),
   listAiConversations: async () => existing,
   createAiConversation: async () => { fixture.newCount += 1; return existing[1]; },
   listAiMessages: async (id) => {
@@ -89,10 +106,29 @@ function Chat() {
   return <AiPanelHeader {...chat} onSelectConversation={chat.selectConversation}
     onNewConversation={chat.newConversation} onResetWidth={()=>{}} onClose={()=>{}}/>;
 }
-createRoot(document.querySelector('#root')).render(<AiApiContext.Provider value={api}><Chat/><MessagePresentation conversationId="demo" messageId="demo-message"/><ReportCard conversationId="demo" artifactId="demo-report"/></AiApiContext.Provider>);
+const root = createRoot(document.querySelector('#root'));
+fixture.showCards = (historical=false) => {
+  const identity = historical ? 'old' : 'demo';
+  root.render(<AiApiContext.Provider value={api}><Chat/><MessagePresentation key={identity+'-message'}
+    conversationId={identity} messageId={identity+'-message'}/><ReportCard key={identity+'-report'}
+    conversationId={identity} artifactId={identity+'-report'}/></AiApiContext.Provider>);
+};
+fixture.showCards();
 ` },
   write:false, bundle:true, format:'esm', platform:'browser', jsx:'automatic',
   define:{'process.env.NODE_ENV':'"production"'},
+  plugins:[{name:'observe-official-react-surface',setup(b){
+    b.onResolve({filter:/^@a2ui\/react$/},()=>({path:'renderer',namespace:'official-a2ui'}));
+    b.onLoad({filter:/.*/,namespace:'official-a2ui'},()=>({resolveDir: resolve('.'),contents:`
+      import {createElement} from 'react';
+      import {A2uiSurface as OfficialSurface} from ${JSON.stringify(new URL(import.meta.resolve('@a2ui/react')).pathname)};
+      export {createComponentImplementation} from ${JSON.stringify(new URL(import.meta.resolve('@a2ui/react')).pathname)};
+      export function A2uiSurface({surface}){
+        window.observeOfficialA2uiRender(surface);
+        return createElement(OfficialSurface,{surface});
+      }
+    `}));
+  }}],
   alias:{'next/image':resolve('tools/offline-image.tsx')},
 });
 const js = bundle.outputFiles[0].text;
@@ -113,8 +149,16 @@ try {
   await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Vezi rândurile raportului').click()");
   await wait("document.querySelector('tbody td')?.textContent === '7'", 'A2UI 1.0 report table through the report catalog renderer');
   assert.equal(await evaluate("document.querySelectorAll('tbody td')[1].textContent"),'—');
+  const getOfficialCatalogs = () => evaluate('({processed:fixture.a2ui.processed,rendered:fixture.a2ui.rendered.length})');
+  const catalogs = ['urn:comenzi:manager-presentation:1','urn:comenzi:manager-report:1'];
+  assert.deepEqual(await getOfficialCatalogs(),{processed:catalogs,rendered:2});
   await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Ascunde fișa').click()");
   await wait("!document.querySelector('tbody')", 'report table collapsed');
+  await evaluate('fixture.showCards(true)');
+  await wait("document.querySelector('section dd')?.textContent === '2'", 'stored presentation replays');
+  await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Vezi rândurile raportului').click()");
+  await wait("document.querySelector('tbody td')?.textContent === '42'", 'stored A2UI 1.0 report replays');
+  assert.deepEqual(await getOfficialCatalogs(),{processed:[...catalogs,...catalogs],rendered:4});
   await evaluate("fixture.ask('a')");
   await wait("!!fixture.streams.a", 'first delivery');
   await evaluate("fixture.progress('a', 'Partial A')");
