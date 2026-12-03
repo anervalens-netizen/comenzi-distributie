@@ -18,6 +18,7 @@ export function postgresBusinessImportAuthority(options: Readonly<{
   const actors = schema + '.business_import_actor_rows()';
   const aliases = schema + '.business_import_sales_aliases()';
   const rules = schema + '.business_import_distribution_rules()';
+  const catalog = schema + '.business_import_history_catalog_fingerprint()';
   const createStatements = [
     `CREATE FUNCTION ${schema}.authorize_business_import(actor text, profile bigint, scope text, token text)
  RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $body$
@@ -38,8 +39,15 @@ export function postgresBusinessImportAuthority(options: Readonly<{
     `CREATE FUNCTION ${schema}.business_import_distribution_rules()
  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $body$
  SELECT value FROM ${schema}.settings WHERE key='distribution-rules-v1' $body$`,
+    `CREATE FUNCTION ${schema}.business_import_history_catalog_fingerprint()
+ RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $body$
+ WITH inputs AS (SELECT id,data::jsonb->'cui' AS cui FROM ${schema}.customers)
+ SELECT CASE WHEN count(*) FILTER (WHERE cui IS NOT NULL AND jsonb_typeof(cui) NOT IN ('string','null'))=0
+   THEN encode(sha256(convert_to(coalesce(string_agg(encode(convert_to(id,'UTF8'),'hex')||':'||
+     coalesce(encode(convert_to(cui#>>'{}','UTF8'),'hex'),'-')||chr(10),'' ORDER BY id COLLATE "C"),''),'UTF8')),'hex') END
+ FROM inputs $body$`,
   ];
-  for (const name of [predicate, actors, aliases, rules]) createStatements.push(
+  for (const name of [predicate, actors, aliases, rules, catalog]) createStatements.push(
     `ALTER FUNCTION ${name} OWNER TO ${owner}`,
     `REVOKE ALL ON FUNCTION ${name} FROM PUBLIC`,
     `GRANT EXECUTE ON FUNCTION ${name} TO ${importer}`,
@@ -47,5 +55,5 @@ export function postgresBusinessImportAuthority(options: Readonly<{
   createStatements.push(`GRANT USAGE ON SCHEMA ${schema} TO ${importer}`,
     `GRANT SELECT ON TABLE ${schema}.business_runtime_contract TO ${importer}`);
   return Object.freeze({ createStatements: Object.freeze(createStatements),
-    functions: Object.freeze([predicate, actors, aliases, rules]) });
+    functions: Object.freeze([predicate, actors, aliases, rules, catalog]) });
 }

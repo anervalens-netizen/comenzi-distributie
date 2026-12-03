@@ -39,8 +39,16 @@ export async function currentStageVersion(transaction:SqlReader,context:ImportSt
   const state=await readBusinessSourceState(transaction);
   const rules=context.rules===null?null:(await transaction.query(read('SELECT application.business_import_distribution_rules() AS value'))).rows[0]?.value;
   if(rules!==null&&typeof rules!=='string')throw Error('Distribution rules unavailable');
-  // Recompute the current dependency set so an older preview cannot omit a newly required source.
-  return stageSourceVersion(state,stageDependencyKeys(context.kind),rules as string|null);
+  // Older stages retain their original broader fence. New history stages
+  // compare the catalog used by activity refresh inside the same transaction.
+  let catalogFingerprint:string|undefined;
+  if(context.catalogFingerprint!==undefined){
+    if(context.kind!=='sales_location'||!/^[a-f0-9]{64}$/.test(context.catalogFingerprint))throw Error('Invalid staged activity catalog');
+    const fresh=(await transaction.query(read('SELECT application.business_import_history_catalog_fingerprint() AS value'))).rows[0]?.value;
+    if(typeof fresh!=='string'||!/^[a-f0-9]{64}$/.test(fresh))throw Error('Activity catalog fingerprint unavailable');
+    catalogFingerprint=fresh;
+  }
+  return stageSourceVersion(state,stageDependencyKeys(context.kind,catalogFingerprint),rules as string|null,catalogFingerprint);
 }
 async function assertSource(transaction:SqlReader,context:ImportStage){
   if(await currentStageVersion(transaction,context)!==context.sourceVersion)throw Error('Import preview is stale; prepare a new preview');
