@@ -1,19 +1,45 @@
 import { sqlIdentifier } from './sql-database';
+import { postgresFirstJsonMember } from './business-json-read';
+
+function businessImportIdentifier(name: string): string {
+  const quoted = sqlIdentifier(name);
+  if (name.startsWith('pg_') || ['public', 'information_schema'].includes(name)) {
+    throw new Error('Reserved business import identifier');
+  }
+  return quoted;
+}
+
+/** One definition for fresh installs and an in-place replacement by the existing function owner. */
+export function postgresBusinessImportHistoryCatalogFingerprint(applicationSchema: string): string {
+  const schema = businessImportIdentifier(applicationSchema);
+  const firstCui = postgresFirstJsonMember('data::json', 'cui');
+  return `CREATE OR REPLACE FUNCTION ${schema}.business_import_history_catalog_fingerprint()
+ RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $body$
+ -- SQLite selects the first matching member. Objects/arrays are returned as
+ -- compact raw JSON text, with key order, duplicate keys and escapes intact.
+ WITH inputs AS MATERIALIZED (SELECT id,${firstCui} AS cui FROM ${schema}.customers),
+ parts AS (
+   SELECT id,json_typeof(cui) AS kind,CASE json_typeof(cui)
+      WHEN 'string' THEN cui#>>'{}'
+      WHEN 'object' THEN array_to_string(${schema}._customer_json_tokens(cui::text),'')
+      WHEN 'array' THEN array_to_string(${schema}._customer_json_tokens(cui::text),'')
+   END AS value
+   FROM inputs
+ )
+ SELECT CASE WHEN count(*) FILTER (WHERE kind<>'null' AND value IS NULL)=0
+  THEN encode(sha256(convert_to(coalesce(string_agg(encode(convert_to(id,'UTF8'),'hex')||':'||
+    coalesce(encode(convert_to(value,'UTF8'),'hex'),'-')||chr(10),'' ORDER BY id COLLATE "C"),''),'UTF8')),'hex') END
+ FROM parts $body$`;
+}
 
 /** Install only through the migration owner; never as an application startup side effect. */
 export function postgresBusinessImportAuthority(options: Readonly<{
   applicationSchema: string; applicationOwnerRole: string; importerRole: string;
 }>): Readonly<{ createStatements: readonly string[]; functions: readonly string[] }> {
   const { applicationSchema, applicationOwnerRole, importerRole } = options;
-  for (const name of [applicationSchema, applicationOwnerRole, importerRole]) {
-    sqlIdentifier(name);
-    if (name.startsWith('pg_') || ['public', 'information_schema'].includes(name)) {
-      throw new Error('Reserved business import identifier');
-    }
-  }
+  const schema = businessImportIdentifier(applicationSchema), owner = businessImportIdentifier(applicationOwnerRole);
+  const importer = businessImportIdentifier(importerRole);
   if (applicationOwnerRole === importerRole) throw new Error('Import owner and runtime must be separate');
-  const schema = sqlIdentifier(applicationSchema), owner = sqlIdentifier(applicationOwnerRole);
-  const importer = sqlIdentifier(importerRole);
   const predicate = schema + '.authorize_business_import(text,bigint,text,text)';
   const actors = schema + '.business_import_actor_rows()';
   const aliases = schema + '.business_import_sales_aliases()';
@@ -39,13 +65,7 @@ export function postgresBusinessImportAuthority(options: Readonly<{
     `CREATE FUNCTION ${schema}.business_import_distribution_rules()
  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $body$
  SELECT value FROM ${schema}.settings WHERE key='distribution-rules-v1' $body$`,
-    `CREATE FUNCTION ${schema}.business_import_history_catalog_fingerprint()
- RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $body$
- WITH inputs AS (SELECT id,data::jsonb->'cui' AS cui FROM ${schema}.customers)
- SELECT CASE WHEN count(*) FILTER (WHERE cui IS NOT NULL AND jsonb_typeof(cui) NOT IN ('string','null'))=0
-   THEN encode(sha256(convert_to(coalesce(string_agg(encode(convert_to(id,'UTF8'),'hex')||':'||
-     coalesce(encode(convert_to(cui#>>'{}','UTF8'),'hex'),'-')||chr(10),'' ORDER BY id COLLATE "C"),''),'UTF8')),'hex') END
- FROM inputs $body$`,
+    postgresBusinessImportHistoryCatalogFingerprint(applicationSchema),
   ];
   for (const name of [predicate, actors, aliases, rules, catalog]) createStatements.push(
     `ALTER FUNCTION ${name} OWNER TO ${owner}`,
