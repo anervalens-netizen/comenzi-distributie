@@ -21,7 +21,7 @@ export type ImportStage={format:'comenzi-business-import-stage-v1';jobId:string;
   sourceHash:string;sourceSize:number;sourceVersion:string;generation:string;manifestHash:string;
   manifest:BusinessStorageManifest;revisions:Partial<Record<BusinessDatabaseKey,string>>;
   changedSchemas:BusinessDatabaseKey[];paths:typeof PROJECTION_PATHS;resultPaths:Partial<Record<BusinessDatabaseKey,string>>;
-  rules:string|null;actionId?:string;phase:'preview'|'calculation'|'calculated'|'published';result?:StagedImportResult};
+  rules:string|null;catalogFingerprint?:string;actionId?:string;phase:'preview'|'calculation'|'calculated'|'published';result?:StagedImportResult};
 export const STAGE_FORMAT='comenzi-business-import-stage-v1';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const reserve=40*1024**3;
@@ -97,8 +97,21 @@ export function readStage(directory:string):ImportStage{
   if(context.format!==STAGE_FORMAT||stageDirectory(context.jobId)!==directory)throw Error('Import stage identity differs');
   return context;
 }
-export function stageSourceVersion(state:BusinessSourceState,keys:readonly BusinessDatabaseKey[],rules:string|null){
-  return sourceDigest(JSON.stringify([STAGE_FORMAT,state.generation,state.manifestHash,keys.map(key=>[key,sourceSchemaVersion(state,key)]),rules]));
+export function stageSourceVersion(state:BusinessSourceState,keys:readonly BusinessDatabaseKey[],rules:string|null,catalogFingerprint?:string){
+  const legacy=[STAGE_FORMAT,state.generation,state.manifestHash,keys.map(key=>[key,sourceSchemaVersion(state,key)]),rules];
+  return sourceDigest(JSON.stringify(catalogFingerprint===undefined?legacy:[...legacy,catalogFingerprint]));
+}
+
+/** Match the activity builders' exact customer IDs and CUI values. */
+export function historyCatalogFingerprint(path:string):string{
+  const catalog=new DatabaseSync(path,{readOnly:true}),hash=createHash('sha256');
+  try{
+    for(const row of catalog.prepare("SELECT id,json_extract(data,'$.cui') AS cui FROM customers ORDER BY id COLLATE BINARY").iterate()){
+      if(typeof row.id!=='string'||row.cui!==null&&typeof row.cui!=='string')throw Error('Invalid activity catalog');
+      hash.update(Buffer.from(row.id).toString('hex')+':'+(row.cui===null?'-':Buffer.from(row.cui).toString('hex'))+'\n');
+    }
+    return hash.digest('hex');
+  }finally{catalog.close();}
 }
 function domains(kind:string):{changed:BusinessDatabaseKey[];dependencies:BusinessDatabaseKey[]}{
   if(kind==='sales_location')return {changed:['history','partner_activity'],dependencies:['history','partner_activity','application']};
@@ -107,7 +120,10 @@ function domains(kind:string):{changed:BusinessDatabaseKey[];dependencies:Busine
   return digi?{changed:['digi_ledger','digi_report'],dependencies:['digi_ledger','digi_report','vodafone_ledger']}
     :{changed:['vodafone_ledger','vodafone_report','vodafone_focus'],dependencies:['vodafone_ledger','vodafone_report','vodafone_focus']};
 }
-export function stageDependencyKeys(kind:string){return domains(kind).dependencies;}
+export function stageDependencyKeys(kind:string,catalogFingerprint?:string){
+  const dependencies=domains(kind).dependencies;
+  return catalogFingerprint===undefined?dependencies:dependencies.filter(key=>key!=='application');
+}
 export function sourceExtension(filename:string){
   const ext=['.json.gz','.xlsx','.xls'].find(value=>filename.toLowerCase().endsWith(value));
   if(!ext)throw Error('Invalid frozen import extension');return ext;
@@ -166,8 +182,9 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
       chmodSync(target,0o600);
     }else linkSync(saved,target);
   }
-  let rules:string|null=null;
+  let rules:string|null=null,catalogFingerprint:string|undefined;
   if(request.job.kind==='sales_location'){
+    catalogFingerprint=historyCatalogFingerprint(join(baseline,PROJECTION_PATHS.application));
     const path=join(data,PROJECTION_PATHS.history),history=new DatabaseSync(path,{readOnly:true});
     const activity=new DatabaseSync(join(data,PROJECTION_PATHS.partner_activity));
     try{
@@ -209,12 +226,13 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
       }
     }
   }
-  const revisions=Object.fromEntries(scope.dependencies.map(key=>[key,projection.state.revisions[key]]));
+  const dependencies=stageDependencyKeys(request.job.kind,catalogFingerprint);
+  const revisions=Object.fromEntries(dependencies.map(key=>[key,projection.state.revisions[key]]));
   const context:ImportStage={format:STAGE_FORMAT,jobId:request.job.id,actorId:request.job.actor.id,kind:request.job.kind,
     sourceHash:request.job.source.sha256,sourceSize:request.job.source.size,
-    sourceVersion:stageSourceVersion(projection.state,scope.dependencies,rules),generation:projection.state.generation,
+    sourceVersion:stageSourceVersion(projection.state,dependencies,rules,catalogFingerprint),generation:projection.state.generation,
     manifestHash:projection.state.manifestHash,manifest:projection.state.manifest,revisions,
-    changedSchemas:scope.changed,paths:PROJECTION_PATHS,resultPaths:{...PROJECTION_PATHS},rules,phase:'preview'};
+    changedSchemas:scope.changed,paths:PROJECTION_PATHS,resultPaths:{...PROJECTION_PATHS},rules,catalogFingerprint,phase:'preview'};
   const spool=join(data,'import-engine-spool',request.job.id);mkdirSync(spool,{recursive:true,mode:0o700});
   copyFileSync(source,join(spool,'source'+sourceExtension(request.job.source.filename)),constants.COPYFILE_FICLONE);
   chmodSync(join(spool,'source'+sourceExtension(request.job.source.filename)),0o400);

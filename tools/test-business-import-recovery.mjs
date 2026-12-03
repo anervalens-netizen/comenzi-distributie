@@ -46,6 +46,8 @@ try{
         for(const op of ['INSERT','UPDATE','DELETE'])db.exec('CREATE TRIGGER history_revision_'+table+'_'+op.toLowerCase()+' AFTER '+op+' ON '+table+' BEGIN UPDATE history_revision SET revision=revision+1 WHERE id=1; END');
       }
     }
+    if(key==='application')db.exec(`CREATE TABLE customers(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      INSERT INTO customers VALUES('a','{"cui":"RO10"}'),('ă:','{}'),('z','{"cui":""}')`);
     if(key==='partner_activity')db.exec("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);INSERT INTO meta VALUES('snapshot','{}')");
     db.close();chmodSync(path,0o400);
     if(key==='application'||key==='history'){
@@ -58,7 +60,14 @@ try{
   }
   const state={generation:randomUUID(),manifestHash:'a'.repeat(64),manifest:{version:'comenzi-business-storage-v1',schemas:api.BUSINESS_DATABASE_KEYS.map(key=>({key,tables:[{name:'fixture',columns:[{name:'id',affinity:'integer',nullable:false}],primaryKey:['id']}],objects:[]}))},
     revisions:Object.fromEntries(api.BUSINESS_DATABASE_KEYS.map(key=>[key,'1'])),version:'fixture'};
+  let catalogFingerprint=api.historyCatalogFingerprint(join(projection,api.PROJECTION_PATHS.application));
+  const readCatalog=async query=>{
+    assert.match(query.postgresql,/business_import_history_catalog_fingerprint/);
+    return {rows:[{value:catalogFingerprint}],changes:0};
+  };
+  const transaction={dialect:'postgresql',query:readCatalog};
   const runtime={schemas:{application:'application'},database:{read:async action=>action({dialect:'postgresql',query:async(query,values)=>{
+    if(query.postgresql.includes('business_import_history_catalog_fingerprint'))return readCatalog(query);
     assert.match(query.postgresql,/business_import_receipts/);
     const row=receipts.get(values[0]);return {rows:row?[row]:[],changes:0};
   }})}};
@@ -82,19 +91,26 @@ try{
       assert.equal(statSync(working).ino===statSync(saved).ino,!context.changedSchemas.includes(key));
     }
     checks.push('published report remains readable during an active import with independent private baseline files');
-    assert.equal(await api.currentStageVersion({},context),context.sourceVersion);
+    assert.equal(await api.currentStageVersion(transaction,context),context.sourceVersion);
     globalThis.__historyStageFixture.state.revisions.application='2';
-    assert.notEqual(await api.currentStageVersion({},context),context.sourceVersion,'A customer edit must invalidate a staged history/partner-activity calculation');
+    assert.equal(await api.currentStageVersion(transaction,context),context.sourceVersion,'Unrelated application writes leave the catalog fingerprint unchanged');
+    const originalFingerprint=catalogFingerprint;
+    const modified=join(root,'new-catalog.sqlite'),catalog=new DatabaseSync(modified);
+    catalog.exec(`CREATE TABLE customers(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      INSERT INTO customers VALUES('a','{"cui":"RO11"}'),('ă:','{}'),('z','{"cui":""}')`);
+    catalog.close();catalogFingerprint=api.historyCatalogFingerprint(modified);
+    assert.notEqual(await api.currentStageVersion(transaction,context),context.sourceVersion,'A CUI edit must invalidate a staged history/partner-activity calculation');
     await assert.rejects(api.executePostgresImport({...request,action:'commit',job:{...request.job,preview:{businessSourceVersion:context.sourceVersion}}}),/preview is stale/);
     assert.deepEqual(context.changedSchemas,['history','partner_activity']);
     assert.equal(api.readStage(directory).phase,'preview');assert.equal(writes,0);
+    catalogFingerprint=originalFingerprint;
     globalThis.__historyStageFixture.state=structuredClone(state);
-    const legacy={...context,revisions:{history:'1',partner_activity:'1'},sourceVersion:api.stageSourceVersion(state,['history','partner_activity'],null)};
+    const legacy={...context,catalogFingerprint:undefined,revisions:{history:'1',partner_activity:'1'},sourceVersion:api.stageSourceVersion(state,['history','partner_activity'],null)};
     api.saveStage(directory,legacy);
     await assert.rejects(api.executePostgresImport({...request,action:'commit',job:{...request.job,preview:{businessSourceVersion:legacy.sourceVersion}}}),/preview is stale/);
     assert.equal(api.readStage(directory).phase,'preview');assert.equal(writes,0);
     rmSync(directory,{recursive:true,force:true});
-    checks.push('customer revision change rejects history publication before calculation or writes');
+    checks.push('unrelated application writes remain valid and a catalog edit rejects publication before writes');
   }
   if(selected==='all'||selected==='recovery'){
     const jobs=[];
