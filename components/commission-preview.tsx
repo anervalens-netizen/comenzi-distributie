@@ -49,7 +49,7 @@ export function CommissionPreview() {
   const report = current?.report;
   return <section className="panel distribution-card">
     <h1>Grilă</h1>
-    <p>Previzualizare pentru manageri · comisioane și bonusuri</p>
+    <p>Previzualizare pentru manageri · doar comisioane</p>
     {rosterError ? <p role="alert">{rosterError}</p> : !agents ? <output>Se încarcă agenții…</output> : agents.length === 0 ?
       <p>Nu ai agenți alocați în pilot.</p> : <>
         <div className="distribution-partner-toolbar">
@@ -73,7 +73,6 @@ export function CommissionPreview() {
                   <td>{report.retention ? money(report.retention.commissionCents) : '—'}</td></tr>
                 <tr><th scope="row">Accesorii · New Business</th><td>Calcul pe punct de lucru în pregătire</td><td>—</td></tr>
                 <tr><th scope="row">Standuri și combo Varta</th><td>Asocierea avizelor cu facturile în pregătire</td><td>—</td></tr>
-                <tr><th scope="row">Top Performer</th><td>Clasamentul în pregătire</td><td>—</td></tr>
                 <tr><th scope="row">Accesorii · Trimestrul {report.quarter.number}</th><td>
                   {report.quarter.imported ? money(report.quarter.salesCents) + ' fără TVA' : 'Date indisponibile'}
                   <small>{report.quarter.imported} din {report.quarter.months} luni cu valori disponibile</small>

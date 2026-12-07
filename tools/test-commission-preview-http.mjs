@@ -11,7 +11,7 @@ import {browserFixture, waitFor} from './offline-browser-fixture.mjs';
 import {retentionCommission} from '../lib/commission-preview.ts';
 
 assert.deepEqual([900_000, 900_001, 1_100_000, 1_100_001, 1_300_000, 1_300_001].map(retentionCommission),
-  [36_000, 51_000, 59_000, 74_000, 82_000, 97_000], 'retention uses strict thresholds');
+  [36_000, 36_000, 44_000, 44_000, 52_000, 52_000], 'pilot retains the 4% commission without sales-tier bonuses');
 
 const folder = mkdtempSync(join(tmpdir(), 'commission-preview-'));
 process.env.MOBIUP_DATA_DIR = folder;
@@ -90,7 +90,7 @@ try {
   assert.equal((await request('commission-grid?agentId=other-agent&month=2025-10', 'owner')).status, 404);
   const review = await request('commission-grid?agentId=agent-a&month=2025-10', 'manager-a');
   assert.equal(review.status, 200, JSON.stringify(review.body));
-  assert.deepEqual(review.body.retention, {salesCents: 1_020_000, commissionCents: 55_800});
+  assert.deepEqual(review.body.retention, {salesCents: 1_020_000, commissionCents: 40_800});
   assert.deepEqual(review.body.quarter, {number: 4, salesCents: 2_040_000, imported: 2, months: 3});
   assert.equal(review.body.digi, null);
   const missing = await request('commission-grid?agentId=agent-a&month=2025-12', 'manager-a');

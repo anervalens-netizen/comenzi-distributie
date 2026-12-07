@@ -16,6 +16,8 @@ const routeSource=readFileSync(routePath,'utf8'),unrelated=new Map();
 for(const match of routeSource.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](@\/lib\/[^'"]+)['"]/g)){
   if(!['@/lib/server','@/lib/runtime','@/lib/customer-counts'].includes(match[2]))unrelated.set(match[2],match[1].split(',').map(name=>name.trim().split(/\s+as\s+/)[0]));
 }
+// The route loads this separate feature lazily; this fixture must never call it.
+unrelated.set('@/lib/commission-preview-api',['commissionPreviewResponse']);
 function statement(query,args=[]){const sql=typeof query==='string'?query:query.sqlite;return {
   bind(...values){return statement(sql,values);},
   async first(){return database.prepare(sql).get(...args)||null;},

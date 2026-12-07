@@ -7,8 +7,7 @@ export type CommissionPreviewReport = {
 };
 
 export function retentionCommission(salesCents: number) {
-  const bonusCents = salesCents > 1_300_000 ? 45_000 : salesCents > 1_100_000 ? 30_000 : salesCents > 900_000 ? 15_000 : 0;
-  return Math.round(salesCents * 0.04) + bonusCents;
+  return Math.round(salesCents * 0.04);
 }
 
 export function commissionQuarter(month: string) {
