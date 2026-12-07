@@ -1,3 +1,4 @@
+import {commissionPreviewProfile} from '@/lib/commission-preview-access';
 import {parseWeeklyLimit,persistWeeklyLimit} from '@/lib/weekly-order-limit';
 import {searchPartnerCompanies} from '@/lib/partner-search';
 import {consumeOrderLimitApproval,orderLimitApprovalsApi,orderLimitFinalization,orderLimitPolicyApi,orderLimits,requestOrderLimitApproval} from '@/lib/order-limits-server';
@@ -315,7 +316,7 @@ async function finalize(id: string,user: User,req: Request) {
 async function reportingProfile(user: User): Promise<User> {
   if(postgresBusinessEnabled())return businessReportingProfile(user);
   const configured = await db().prepare("SELECT 1 FROM settings WHERE key='distribution-rules-v1'").first();
-  return {...user, distributionConfigured: Boolean(configured)};
+  return commissionPreviewProfile({...user, distributionConfigured: Boolean(configured)});
 }
 async function dispatch(req: Request) {
   if(req.method!=='GET') assertOrigin(req);
@@ -391,6 +392,11 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
   if(path.join('/')==='vodafone/bonuses'&&req.method==='GET'){
     requireManager(user);
     return vodafoneBonusResponse(user,new URL(req.url).searchParams,()=>requireUser(req));
+  }
+  if(path.join('/')==='commission-grid'&&req.method==='GET'){
+    const authority=await captureRequestAuthority(req,user);
+    const {commissionPreviewResponse}=await import('@/lib/commission-preview-api');
+    return commissionPreviewResponse(req,user,readUser,()=>requireUser(req),()=>assertRequestAuthority(authority));
   }
   if(path.join('/')==='focus/commercial'&&req.method==='GET')return response(await commercialFocus(user,new URL(req.url).searchParams,()=>requireUser(req)));
   if(path.join('/')==='manager-ai'&&['GET','POST'].includes(req.method)){
