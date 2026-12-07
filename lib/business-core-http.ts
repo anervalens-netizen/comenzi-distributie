@@ -1,3 +1,4 @@
+import {commissionPreviewProfile} from './commission-preview-access';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {businessActor,businessApplication,businessIdentity,businessUser} from './business-application';
 import {businessOrderExports,businessOrderLimitOptions} from './business-order-exports-node';
@@ -27,7 +28,7 @@ async function target(id:string,role:'manager'|'agent',version:unknown):Promise<
 }
 export async function businessReportingProfile(user:User):Promise<User>{
   const configured=await db().prepare(sqlQuery('read',"SELECT 1 FROM settings WHERE key='distribution-rules-v1'",'SELECT 1 FROM "application".settings WHERE key=\'distribution-rules-v1\'')).first();
-  return {...user,distributionConfigured:Boolean(configured)};
+  return commissionPreviewProfile({...user,distributionConfigured:Boolean(configured)});
 }
 export async function businessLogin(req:Request):Promise<Response>{
   const body=await jsonBody(req),username=textField(body.username,80).toLowerCase();

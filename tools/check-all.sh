@@ -204,6 +204,7 @@ node tools/test-interaction-offline.mjs
 node tools/test-usage.mjs
 node tools/test-usage-http.mjs
 node tools/test-activation-http.mjs
+node tools/test-commission-preview-http.mjs
 node tools/test-sim-verification-http.mjs
 node tools/test-distribution-http.mjs
 node tools/test-client-api.mjs
