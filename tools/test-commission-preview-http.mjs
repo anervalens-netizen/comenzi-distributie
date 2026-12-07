@@ -14,7 +14,15 @@ assert.deepEqual([900_000, 900_001, 1_100_000, 1_100_001, 1_300_000, 1_300_001].
   [36_000, 36_000, 44_000, 44_000, 52_000, 52_000], 'pilot retains the 4% commission without sales-tier bonuses');
 
 const folder = mkdtempSync(join(tmpdir(), 'commission-preview-'));
-process.env.MOBIUP_DATA_DIR = folder;
+// This process and its server must use the same isolated fixture, not inherited application configuration.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('MOBIUP_')) delete process.env[key];
+}
+Object.assign(process.env, {
+  MOBIUP_DATABASE_ENGINE: 'sqlite',
+  MOBIUP_DATA_DIR: folder,
+  MOBIUP_ACTIVATIONS_DIR: folder,
+});
 const socket = createServer();
 await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
 const port = socket.address().port;
