@@ -1,8 +1,15 @@
 """Indexed private activation/cohort detail used by all authorized read surfaces."""
 import hashlib
 import json
+import sqlite3
 from client_sales_history import cui_key,code_key
 from client_catalog_plan import county_key
+
+# Bounded batch size: every helper reads a bounded number of rows per query so
+# a full rebuild never holds the whole ledger in memory. The sizes also stay
+# below the 999 bound SQL variables of older SQLite builds.
+CHUNK = 500
+FACT_CHUNK = 200
 
 
 def validate_rules(rules):
@@ -43,34 +50,106 @@ def build_details(source,target):
     insert_cohorts(source,target)
 
 
+def _movements(source, ids, columns='id,raw_json,is_tr,movement_date,issues,movement_key'):
+    """Read the movement evidence of a bounded set of movements in one query."""
+    rows={}
+    ids=list(ids)
+    for start in range(0,len(ids),CHUNK):
+        chunk=ids[start:start+CHUNK]
+        query='SELECT '+columns+' FROM activation_movements WHERE id IN ('+','.join('?'*len(chunk))+')'
+        for row in source.execute(query,chunk):rows[row['id']]=row
+    return rows
+
+
+def _conflict_keys(source, movement_keys):
+    """Read the recorded conflicts of a bounded set of movement keys in one query."""
+    keys={key for key in movement_keys}
+    found=set()
+    keys=list(keys)
+    for start in range(0,len(keys),CHUNK):
+        chunk=keys[start:start+CHUNK]
+        query='SELECT key FROM activation_meta WHERE key IN ('+','.join('?'*len(chunk))+')'
+        for row in source.execute(query,['conflict:'+key for key in chunk]):
+            found.add(row[0][len('conflict:'):])
+    return found
+
+
+def _facts(source, identities):
+    """Read the facts of a bounded set of identities in one query."""
+    rows={}
+    identities=list(identities)
+    for start in range(0,len(identities),FACT_CHUNK):
+        chunk=identities[start:start+FACT_CHUNK]
+        query=('SELECT company,provider,serial,status,activation_date,reasons FROM activation_facts '
+               'WHERE (company,provider,serial) IN (VALUES '+
+               ','.join('(?,?,?)' for _ in chunk)+')')
+        parameters=[value for identity in chunk for value in identity]
+        for row in source.execute(query,parameters):
+            rows[(row[0],row[1],row[2])]={'status':row[3],'activation_date':row[4],'reasons':row[5]}
+    return rows
+
+
 def insert_details(source,target,where='',params=()):
-    source.row_factory=__import__('sqlite3').Row
-    for f in source.execute('SELECT f.*,EXISTS(SELECT 1 FROM activation_effective_movements m WHERE m.company=f.company AND m.provider=f.provider AND m.serial=f.serial AND m.is_tr=1) is_tr FROM activation_facts f' + where, params):
-        evidence=json.loads(f['evidence_json']);observation=evidence.get('observation',{})
-        remaining=evidence.get('remainingSaleIds',[])
-        m=source.execute('SELECT * FROM activation_movements WHERE id=?',(remaining[0],)).fetchone() if len(remaining)==1 else None
-        raw=json.loads(m['raw_json']) if m else {}
-        client=cui_key(raw.get('CIF',''));point=code_key(raw.get('CodPunctDeLucru',''))
-        # Same stable source identity conventions as client-sales; no name/address guesses.
-        point_key=json.dumps([f['company'],client,point],separators=(',',':')) if client and point else ''
-        ident=hashlib.sha256(json.dumps([f['company'],f['provider'],f['serial']],separators=(',',':')).encode()).hexdigest()
-        if m and not m['is_tr'] and 'remaining_movement_not_tr' in json.loads(f['reasons']):
-            f=dict(f);f['is_tr']=0
-        contradictory=any(r in json.loads(f['reasons']) for r in ('county_conflict','handset_conflict','activation_date_conflict','serial_conflict','serial_identity_conflict','conflicting_imei_for_serial'))
-        target.execute('INSERT INTO details VALUES('+','.join('?'*20)+')',(ident,f['company'],f['provider'],f['serial'],f['activation_date'],f['month'],f['candidate_site'] or '',f['item_type'] or 'OTHER',f['item_code'] or '',observation.get('county',''),observation.get('handset',''),int(contradictory),point_key,client,point,raw.get('Denumire Client','') or ('Partener generic / persoane fizice' if client=='CLIENTGEN' else 'Punct de verificat'),m['movement_date'] if m else None,f['status'],f['reasons'],f['is_tr']))
+    source.row_factory=sqlite3.Row
+    query=('SELECT f.*,EXISTS(SELECT 1 FROM activation_effective_movements m WHERE m.company=f.company AND m.provider=f.provider AND m.serial=f.serial AND m.is_tr=1) is_tr '
+           'FROM activation_facts f'+where)
+    cursor=source.execute(query,params)
+    while True:
+        facts=cursor.fetchmany(CHUNK)
+        if not facts:break
+        wanted=set();parsed=[]
+        for f in facts:
+            evidence=json.loads(f['evidence_json'])
+            remaining=evidence.get('remainingSaleIds',[])
+            movement_id=remaining[0] if len(remaining)==1 else None
+            parsed.append((f,evidence,movement_id))
+            if movement_id is not None:wanted.add(movement_id)
+        movements=_movements(source,wanted)
+        for f,evidence,movement_id in parsed:
+            m=movements.get(movement_id) if movement_id is not None else None
+            raw=json.loads(m['raw_json']) if m else {}
+            client=cui_key(raw.get('CIF',''));point=code_key(raw.get('CodPunctDeLucru',''))
+            # Same stable source identity conventions as client-sales; no name/address guesses.
+            point_key=json.dumps([f['company'],client,point],separators=(',',':')) if client and point else ''
+            ident=hashlib.sha256(json.dumps([f['company'],f['provider'],f['serial']],separators=(',',':')).encode()).hexdigest()
+            reasons=json.loads(f['reasons'])
+            if m and not m['is_tr'] and 'remaining_movement_not_tr' in reasons:
+                f=dict(f);f['is_tr']=0
+            contradictory=any(r in reasons for r in ('county_conflict','handset_conflict','activation_date_conflict','serial_conflict','serial_identity_conflict','conflicting_imei_for_serial'))
+            target.execute('INSERT INTO details VALUES('+','.join('?'*20)+')',(ident,f['company'],f['provider'],f['serial'],f['activation_date'],f['month'],f['candidate_site'] or '',f['item_type'] or 'OTHER',f['item_code'] or '',evidence.get('observation',{}).get('county',''),evidence.get('observation',{}).get('handset',''),int(contradictory),point_key,client,point,raw.get('Denumire Client','') or ('Partener generic / persoane fizice' if client=='CLIENTGEN' else 'Punct de verificat'),m['movement_date'] if m else None,f['status'],f['reasons'],f['is_tr']))
 
 
 def insert_cohorts(source,target,where='',params=()):
-    source.row_factory=__import__('sqlite3').Row
-    query='SELECT * FROM activation_effective_movements' + where + ' ORDER BY company,provider,imei,movement_id'
+    source.row_factory=sqlite3.Row
+    query=('SELECT activation_effective_movements.* FROM activation_effective_movements'+where+
+           ' ORDER BY activation_effective_movements.company,activation_effective_movements.provider,activation_effective_movements.imei,activation_effective_movements.movement_id')
     import itertools
-    for _,group in itertools.groupby(source.execute(query, params),key=lambda r:(r['company'],r['provider'],r['imei'])):
-        rows=list(group);outstanding=[];invalid=False
+    groups=[]
+    for _,group in itertools.groupby(source.execute(query,params),key=lambda r:(r['company'],r['provider'],r['imei'])):
+        groups.append(list(group))
+        if len(groups)>=CHUNK:
+            _insert_cohort_groups(source,target,groups);groups=[]
+    if groups:_insert_cohort_groups(source,target,groups)
+
+
+def _insert_cohort_groups(source,target,groups):
+    movement_ids=set();identities=set()
+    for rows in groups:
         for candidate in rows:
-            original=source.execute('SELECT issues,movement_key FROM activation_movements WHERE id=?',(candidate['movement_id'],)).fetchone()
+            movement_ids.add(candidate['movement_id'])
+            if candidate['serial']:identities.add((candidate['company'],candidate['provider'],candidate['serial']))
+    movements=_movements(source,movement_ids)
+    conflicts=_conflict_keys(source,[movement['movement_key'] for movement in movements.values()])
+    facts=_facts(source,identities)
+    for rows in groups:
+        outstanding=[];invalid=False
+        for candidate in rows:
+            original=movements.get(candidate['movement_id'])
+            if original is None:
+                invalid=True;continue
             if json.loads(original['issues']):invalid=True
             # Equal-revision commercial conflicts are recorded even for unactivated groups.
-            if source.execute("SELECT 1 FROM activation_meta WHERE key=?",('conflict:'+original['movement_key'],)).fetchone():invalid=True
+            if original['movement_key'] in conflicts:invalid=True
         for r in sorted(rows,key=lambda r:(r['movement_date'] or '',r['movement_id'])):
             if r['quantity']==1:outstanding.append(r)
             elif r['quantity']==-1:
@@ -82,7 +161,7 @@ def insert_cohorts(source,target,where='',params=()):
         r=outstanding[0]
         if not r['is_tr'] or not r['site'] or not r['movement_date']:continue
         # An attribution conflict may never create a confident cohort.
-        fact=source.execute('SELECT status,activation_date,reasons FROM activation_facts WHERE company=? AND provider=? AND serial=?',(r['company'],r['provider'],r['serial'])).fetchone() if r['serial'] else None
+        fact=facts.get((r['company'],r['provider'],r['serial'])) if r['serial'] else None
         # A known activation before a later distribution is an attribution exception,
         # not a second activation or a reason to erase a uniquely reconciled cohort member.
         if fact and fact['status']!='candidate' and json.loads(fact['reasons'])!=['post_activation_movement_rule_pending']:continue

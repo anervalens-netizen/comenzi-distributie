@@ -11,8 +11,10 @@ import sqlite3
 import time
 import uuid
 import activations
+import import_trace
 from activation_focus_evidence import build_focus_evidence
 from activation_report import build_report, build_report_incremental, IncrementalReportUnavailable
+from activation_versions import FACTS_VERSION
 
 
 @contextmanager
@@ -38,6 +40,70 @@ def authorized_publication(settings_db, authorization, required_scope='global'):
         db.rollback();db.close()
 
 
+def rules_payload(rules):
+    return json.dumps(rules,sort_keys=True,separators=(',',':')) if rules else ''
+
+
+def report_state(path,generation,rules):
+    """The published report metadata when it still describes this ledger."""
+    if not path.is_file():return None
+    try:
+        connection=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
+        try:
+            meta=dict(connection.execute('SELECT key,value FROM report_meta'))
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None
+    if meta.get('version')!='4' or meta.get('factsVersion')!=FACTS_VERSION:return None
+    if meta.get('sourceGeneration')!=generation or meta.get('rules')!=rules_payload(rules):return None
+    return meta
+
+
+def report_counts(path):
+    connection=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
+    try:
+        counts=dict(connection.execute("SELECT CASE WHEN month='' THEN 'undated' ELSE 'dated' END,SUM(count) FROM monthly GROUP BY 1"))
+        imports=len(json.loads(dict(connection.execute('SELECT key,value FROM report_meta'))['sourceImports']))
+        return counts,imports
+    finally:
+        connection.close()
+
+
+def verify_ledger(connection):
+    """Structural and relational verification of the staged ledger.
+
+    Every published generation was verified before its publication and the
+    staged ledger is a byte-faithful SQLite backup of that verified parent, so
+    the inherited pages do not need a second exhaustive index-versus-table
+    verification on every import. quick_check validates the page structure of
+    the whole copy, foreign_key_check validates the relations and the imported
+    batches are verified against their parsed row counts. Set
+    MOBIUP_IMPORT_FULL_INTEGRITY=1 to keep the exhaustive integrity_check.
+    """
+    if os.environ.get('MOBIUP_IMPORT_FULL_INTEGRITY','').strip().lower() in ('1','true','yes','on'):
+        if connection.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('Invalid ledger')
+    if connection.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Invalid ledger')
+    if connection.execute('PRAGMA foreign_key_check').fetchall():raise ValueError('Invalid ledger')
+
+
+def verify_report(path,generation,rebuilt):
+    """Verify the staged report and return the digest of its published bytes.
+
+    A rebuilt report is structurally checked because this run wrote it; a reused
+    report is the already verified parent file. The digest proves that the
+    published bytes are the verified bytes.
+    """
+    connection=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
+    try:
+        meta=dict(connection.execute('SELECT key,value FROM report_meta'))
+        if meta.get('sourceGeneration')!=generation:raise ValueError('Invalid activation report')
+        if rebuilt and connection.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Invalid activation report')
+    finally:
+        connection.close()
+    return activations.digest(path)
+
+
 def run_job(directory,batches,rules=None,before_publish=None,publication_guard=None,before_stage=None,force_reconcile=False,repair_excel_dates=False):
     if (force_reconcile or repair_excel_dates) and batches:raise ValueError('Maintenance cannot mix in new imports')
     if force_reconcile and repair_excel_dates:raise ValueError('Choose one maintenance mode')
@@ -54,25 +120,27 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
         try:
             source_path=current/'activations.sqlite'
             if source_path.exists():
-                source=sqlite3.connect(source_path.as_uri()+'?mode=ro',uri=True);target=sqlite3.connect(stage/'activations.sqlite')
-                try:source.backup(target)
-                finally:source.close();target.close()
+                with import_trace.phase('stage-copy'):
+                    source=sqlite3.connect(source_path.as_uri()+'?mode=ro',uri=True);target=sqlite3.connect(stage/'activations.sqlite')
+                    try:source.backup(target)
+                    finally:source.close();target.close()
                 originals=current/'activation-originals'
                 if originals.exists():
                     (stage/'activation-originals').mkdir(mode=0o700)
                     for p in originals.glob('*.xlsx'):
                         if p.is_symlink() or not p.is_file() or activations.digest(p)!=p.stem:raise ValueError('Invalid retained original')
                         os.link(p,stage/'activation-originals'/p.name)
-            c=activations.connect(stage)
-            receipts=[]; import_ids=[]; old_generation=None; delta=None; date_repair=None
+            c=activations.connect(stage,staged=True)
+            receipts=[]; import_ids=[]; old_generation=None; new_generation=None; delta=None; date_repair=None
             try:
                 old=c.execute("SELECT value FROM activation_meta WHERE key='generation'").fetchone()
                 old_generation=old[0] if old else None
-                for batch in batches:
-                    options=dict(batch);paths=[Path(p) for p in options.pop('files')]
-                    receipt=activations.import_files(c,stage,paths,defer_rebuild=True,**options)
-                    import_ids.extend(r['import_id'] for r in receipt['files'] if r['status']=='imported')
-                    receipts.append(receipt)
+                with import_trace.phase('ledger-import'):
+                    for batch in batches:
+                        options=dict(batch);paths=[Path(p) for p in options.pop('files')]
+                        receipt=activations.import_files(c,stage,paths,defer_rebuild=True,**options)
+                        import_ids.extend(r['import_id'] for r in receipt['files'] if r['status']=='imported')
+                        receipts.append(receipt)
                 # The staged copy is private; commit all affected components as a
                 # single reconciliation after every source has been imported.
                 c.execute('BEGIN IMMEDIATE')
@@ -88,12 +156,19 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
                         if repaired:
                             delta=activations.reconcile_imports(c,[],movement_ids=repaired)
                     else:
-                        delta=activations.reconcile_imports(c,import_ids)
+                        with import_trace.phase('ledger-reconcile'):
+                            delta=activations.reconcile_imports(c,import_ids)
                     c.commit()
                 except BaseException:
                     c.rollback()
                     raise
-                if c.execute('PRAGMA integrity_check').fetchone()[0]!='ok' or c.execute('PRAGMA foreign_key_check').fetchall():raise ValueError('Invalid ledger')
+                with import_trace.phase('ledger-verify'):
+                    activations.verify_batches(c,import_ids)
+                    verify_ledger(c)
+                row=c.execute("SELECT value FROM activation_meta WHERE key='generation'").fetchone()
+                new_generation=row[0] if row else None
+                # The published bytes are made durable before the pointer moves.
+                c.execute('PRAGMA synchronous=FULL')
                 c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
             finally:c.close()
             if repair_excel_dates and delta is None:
@@ -103,22 +178,37 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
                         'imports':[],'dateRepair':date_repair,'unchanged':True}
             report_path=current/'activation-report.sqlite'
             fallback=None
+            rebuilt=True
+            published=report_state(report_path,new_generation,rules) if report_path.is_file() else None
             if delta['full'] or not report_path.is_file() or not old_generation:
                 fallback='full ledger reconciliation or no previous report'
+            elif new_generation==old_generation and published is not None:
+                # The reconciliation changed no fact, so the published report is
+                # still exact. Reuse it instead of copying and rebuilding it.
+                with import_trace.phase('report-reuse'):
+                    os.link(report_path,stage/'activation-report.sqlite')
+                counts,imports=report_counts(report_path)
+                report={'counts':counts,'imports':imports,'builtAt':published['builtAt'],'mode':'reused'}
+                rebuilt=False
             else:
-                os.link(report_path,stage/'activation-report.sqlite')
-                try:
-                    report=build_report_incremental(stage,delta,old_generation,rules)
-                except IncrementalReportUnavailable as exc:
-                    fallback=str(exc)
+                with import_trace.phase('report-incremental'):
+                    os.link(report_path,stage/'activation-report.sqlite')
+                    try:
+                        report=build_report_incremental(stage,delta,old_generation,rules)
+                    except IncrementalReportUnavailable as exc:
+                        fallback=str(exc)
             if fallback:
-                report=build_report(stage,rules)
-                report['rebuildReason']=fallback
+                with import_trace.phase('report-full'):
+                    report=build_report(stage,rules)
+                    report['rebuildReason']=fallback
             try:
-                report['focusEvidence']=build_focus_evidence(stage)
+                with import_trace.phase('focus-evidence'):
+                    report['focusEvidence']=build_focus_evidence(stage)
             except (OSError,sqlite3.DatabaseError,ValueError) as exc:
                 # The authoritative ledger/report can still be published and read normally.
                 report['focusEvidence']='unavailable: '+type(exc).__name__
+            with import_trace.phase('report-verify'):
+                report['sha256']=verify_report(stage/'activation-report.sqlite',new_generation,rebuilt)
             if before_publish:before_publish(stage)
             for name in ['activations.sqlite','activation-report.sqlite']:
                 with (stage/name).open('rb') as f:os.fsync(f.fileno())
@@ -129,13 +219,14 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
             # writer transaction across the actual pointer change, not merely
             # check it in before_publish. The guard is entered only after the
             # stage is durable and remains held through the directory fsync.
-            with publication_guard(stage) if publication_guard else nullcontext():
-                pointer=root/('.current-'+str(uuid.uuid4()))
-                pointer.symlink_to(stage.relative_to(root),target_is_directory=True)
-                os.replace(pointer,root/'current')
-                fd=os.open(root,os.O_RDONLY)
-                try:os.fsync(fd)
-                finally:os.close(fd)
+            with import_trace.phase('publish'):
+                with publication_guard(stage) if publication_guard else nullcontext():
+                    pointer=root/('.current-'+str(uuid.uuid4()))
+                    pointer.symlink_to(stage.relative_to(root),target_is_directory=True)
+                    os.replace(pointer,root/'current')
+                    fd=os.open(root,os.O_RDONLY)
+                    try:os.fsync(fd)
+                    finally:os.close(fd)
             return {'generation':stage.name,'previousGeneration':current.name if current!=root else 'legacy','imports':receipts,'report':report,**({'dateRepair':date_repair} if date_repair is not None else {})}
         except BaseException:
             # Keep failed staging and originals for private diagnosis. The old pointer is unchanged.

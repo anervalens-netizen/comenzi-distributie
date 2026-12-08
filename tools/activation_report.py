@@ -141,25 +141,33 @@ def _build_report_incremental(root,delta,expected_generation,rules):
         if not set(map(tuple,json.loads(meta['sourceImports']))).issubset(set(imports)):
             raise IncrementalReportUnavailable('Report source imports are not a subset; full rebuild required')
         target.execute('BEGIN')
-        monthly_keys=set(); dimension_keys=set()
+        # The affected identities are prepared once and read in batches; a
+        # per-identity round trip would dominate the import on a large ledger.
+        source.execute('CREATE TEMP TABLE affected_serial(company TEXT,provider TEXT,serial TEXT,PRIMARY KEY(company,provider,serial)) WITHOUT ROWID')
+        source.execute('CREATE TEMP TABLE affected_imei(company TEXT,provider TEXT,imei TEXT,PRIMARY KEY(company,provider,imei)) WITHOUT ROWID')
+        source.executemany('INSERT OR IGNORE INTO affected_serial VALUES(?,?,?)',serials)
+        source.executemany('INSERT OR IGNORE INTO affected_imei VALUES(?,?,?)',imeis)
+        target.execute('CREATE TEMP TABLE affected_id(id TEXT PRIMARY KEY)')
+        target.executemany('INSERT OR IGNORE INTO affected_id VALUES(?)',[(_identity(*identity),) for identity in serials])
+        target.execute('CREATE TEMP TABLE affected_cohort(id TEXT PRIMARY KEY)')
+        target.executemany('INSERT OR IGNORE INTO affected_cohort VALUES(?)',[(_identity(*identity),) for identity in imeis])
+        monthly_keys=set();dimension_keys=set()
         dimcols='provider,month,site,item_type,county,handset,contradictory,is_tr'
-        for identity in serials:
-            ident=_identity(*identity)
-            monthly_keys.update(target.execute("SELECT provider,COALESCE(month,''),COALESCE(item_type,'OTHER'),COALESCE(site,'') FROM monthly_contributions WHERE id=?",(ident,)).fetchall())
-            dimension_keys.update(target.execute('SELECT '+dimcols+' FROM details WHERE id=?',(ident,)).fetchall())
-            target.execute('DELETE FROM monthly_contributions WHERE id=?',(ident,))
-            target.execute('DELETE FROM details WHERE id=?',(ident,))
-            row=source.execute("""SELECT f.provider,f.month,f.item_type,f.candidate_site,f.activation_date
-                FROM activation_facts f WHERE f.company=? AND f.provider=? AND f.serial=?
-                AND EXISTS(SELECT 1 FROM activation_effective_movements m WHERE m.company=f.company AND m.provider=f.provider AND m.serial=f.serial AND m.is_tr=1)""",identity).fetchone()
-            if row:
-                target.execute('INSERT INTO monthly_contributions VALUES(?,?,?,?,?,?)',(ident,*row))
-                monthly_keys.add((row[0],row[1] if row[1] is not None else '',row[2] if row[2] is not None else 'OTHER',row[3] if row[3] is not None else ''))
-            insert_details(source,target,' WHERE f.company=? AND f.provider=? AND f.serial=?',identity)
-            dimension_keys.update(target.execute('SELECT '+dimcols+' FROM details WHERE id=?',(ident,)).fetchall())
-        for identity in imeis:
-            target.execute('DELETE FROM cohorts WHERE id=?',(_identity(*identity),))
-            insert_cohorts(source,target,' WHERE company=? AND provider=? AND imei=?',identity)
+        monthly_keys.update(target.execute("SELECT provider,COALESCE(month,''),COALESCE(item_type,'OTHER'),COALESCE(site,'') FROM monthly_contributions WHERE id IN (SELECT id FROM affected_id)").fetchall())
+        dimension_keys.update(target.execute('SELECT '+dimcols+' FROM details WHERE id IN (SELECT id FROM affected_id)').fetchall())
+        target.execute('DELETE FROM monthly_contributions WHERE id IN (SELECT id FROM affected_id)')
+        target.execute('DELETE FROM details WHERE id IN (SELECT id FROM affected_id)')
+        target.execute('DELETE FROM cohorts WHERE id IN (SELECT id FROM affected_cohort)')
+        rows=source.execute("""SELECT f.company,f.provider,f.serial,f.provider,f.month,f.item_type,f.candidate_site,f.activation_date
+            FROM activation_facts f JOIN affected_serial s ON s.company=f.company AND s.provider=f.provider AND s.serial=f.serial
+            WHERE EXISTS(SELECT 1 FROM activation_effective_movements m WHERE m.company=f.company AND m.provider=f.provider AND m.serial=f.serial AND m.is_tr=1)""")
+        for row in rows:
+            ident=_identity(row[0],row[1],row[2])
+            target.execute('INSERT INTO monthly_contributions VALUES(?,?,?,?,?,?)',(ident,row[3],row[4],row[5],row[6],row[7]))
+            monthly_keys.add((row[3],row[4] if row[4] is not None else '',row[5] if row[5] is not None else 'OTHER',row[6] if row[6] is not None else ''))
+        insert_details(source,target,' JOIN affected_serial s ON s.company=f.company AND s.provider=f.provider AND s.serial=f.serial')
+        dimension_keys.update(target.execute('SELECT '+dimcols+' FROM details WHERE id IN (SELECT id FROM affected_id)').fetchall())
+        insert_cohorts(source,target,' JOIN affected_imei a ON a.company=activation_effective_movements.company AND a.provider=activation_effective_movements.provider AND a.imei=activation_effective_movements.imei')
         for site in sites:
             if not site:continue
             target.execute('DELETE FROM sites WHERE site=?',(site,))

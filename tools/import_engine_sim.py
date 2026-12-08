@@ -5,6 +5,7 @@ from pathlib import Path
 import activations
 import activation_job
 import activation_projection
+import import_trace
 
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 publication_possible=False
@@ -204,7 +205,9 @@ def run(request,stage_only=False):
    generation=c.execute("SELECT value FROM activation_meta WHERE key='generation'").fetchone()[0]
    c.execute('INSERT INTO activation_meta(key,value) VALUES(?,?)',('import_action_receipt:'+action_id,json.dumps(receipt,sort_keys=True,separators=(',',':'))));c.commit();c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
   with ro(stage/'activation-report.sqlite') as report:
-   if report.execute("SELECT value FROM report_meta WHERE key='sourceGeneration'").fetchone()[0]!=generation or report.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Invalid activation report')
+   # The staged report was structurally verified by the publishing job; the
+   # published bytes are proved identical to the verified bytes below.
+   if report.execute("SELECT value FROM report_meta WHERE key='sourceGeneration'").fetchone()[0]!=generation:raise ValueError('Invalid activation report')
    if provider=='digi' and not internal:
     report.execute('ATTACH DATABASE ? AS ledger',((stage/'activations.sqlite').resolve().as_uri()+'?mode=ro',))
     projected=report.execute('''SELECT COUNT(DISTINCT d.serial) FROM details d
@@ -241,7 +244,8 @@ def run(request,stage_only=False):
  admission_fd=os.open(folder.parent/'.admission.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
  with os.fdopen(admission_fd,'a') as admission:
   fcntl.flock(admission,fcntl.LOCK_EX)
-  result=activation_job.run_job(root,[batch],rules,before_publish=before_publish,publication_guard=guard,before_stage=before_stage)
+  with import_trace.phase('publish-job'):
+   result=activation_job.run_job(root,[batch],rules,before_publish=before_publish,publication_guard=guard,before_stage=before_stage)
  active=published(root)
  if active.name!=result['generation']:raise ValueError('Published generation changed before readback')
  with ro(active/'activations.sqlite') as ledger:
@@ -250,7 +254,10 @@ def run(request,stage_only=False):
  if not saved or json.loads(saved[0])!=receipt or not generation:raise ValueError('Published receipt missing')
  with ro(active/'activation-report.sqlite') as report:
   report_generation=report.execute("SELECT value FROM report_meta WHERE key='sourceGeneration'").fetchone()
-  if not report_generation or report_generation[0]!=generation[0] or report.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Published report mismatch')
+  if not report_generation or report_generation[0]!=generation[0]:raise ValueError('Published report mismatch')
+ # The published report must be byte-identical to the report verified before
+ # the pointer moved; a digest is cheaper and stronger than a second scan.
+ if activations.digest(active/'activation-report.sqlite')!=result['report'].get('sha256'):raise ValueError('Published report mismatch')
  return {'state':'completed','receipt':json.loads(saved[0]),'result':{'generation':active.name,'provider':provider}}
 
 if __name__=='__main__':
@@ -263,6 +270,7 @@ if __name__=='__main__':
   value=json.load(sys.stdin)
   with contextlib.redirect_stdout(sys.stderr):out=run(value)
   print(json.dumps(out,ensure_ascii=False,separators=(',',':')))
+  import_trace.dump()
  except Exception as error:
   print(str(error),file=sys.stderr)
   rejected=isinstance(value,dict) and value.get('mode')=='execute' and not publication_possible

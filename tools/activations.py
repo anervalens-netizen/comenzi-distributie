@@ -3,6 +3,7 @@
 import argparse
 import activation_versions as versions
 import fcntl
+import import_trace
 import collections
 import datetime as dt
 from decimal import Decimal, InvalidOperation
@@ -282,7 +283,7 @@ CREATE INDEX IF NOT EXISTS facts_activation_date ON activation_facts(activation_
 '''
 
 
-def connect(directory):
+def connect(directory, staged=False):
     root = Path(directory).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if (root / 'current').exists() or (root / 'current').is_symlink():
@@ -306,6 +307,11 @@ def connect(directory):
     os.chmod(path, 0o600)
     c.execute('PRAGMA foreign_keys=ON')
     c.execute('PRAGMA journal_mode=WAL')
+    if staged:
+        # A staged generation is private, is discarded on failure and is fsynced
+        # explicitly before the pointer moves. A per-commit fsync would only slow
+        # the staging writes down.
+        c.execute('PRAGMA synchronous=NORMAL')
     c.executescript(SCHEMA)
     c.execute("INSERT OR IGNORE INTO activation_meta VALUES('schema_version',?)", (str(VERSION),))
     c.commit()
@@ -713,7 +719,8 @@ def reconcile_imports(c, import_ids, *, movement_ids=()):
     c.executemany('INSERT OR IGNORE INTO affected_imei VALUES(?,?,?)',imeis)
     c.executemany('INSERT OR IGNORE INTO affected_serial VALUES(?,?,?)',serials)
     if import_ids or movement_ids or policy_changed:
-        rebuild(c, incremental=True)
+        with import_trace.phase('facts-rebuild'):
+            rebuild(c, incremental=True)
     c.execute("INSERT OR REPLACE INTO activation_meta VALUES('chronology_policy_version',?)",(CHRONOLOGY_POLICY_VERSION,))
     return {'full': False, 'serials': serials, 'imeis': imeis, 'sites': sites}
 
@@ -784,6 +791,24 @@ def repair_vodafone_excel_dates(c, directory):
     return {'candidateVersions':len(candidates),'repairedVersions':len(repaired),
             'unresolvedVersions':len(candidates)-len(repaired),'sourceFiles':len(occurrences),
             'occurrences':len(seen),'movement_ids':sorted(repaired)}
+
+
+def verify_batches(c, import_ids):
+    """Every imported batch must be present exactly as it was parsed.
+
+    This is the delta integrity check of a staged generation: the exhaustive
+    verification of the inherited pages is unnecessary because the staged
+    ledger is a byte-faithful backup of an already verified parent.
+    """
+    for import_id in import_ids:
+        row = c.execute('SELECT source_kind,row_count FROM activation_imports WHERE id=?', (import_id,)).fetchone()
+        if row is None:
+            raise ImportError('Imported batch missing')
+        source_kind, count = row[0], row[1]
+        table = 'activation_observations' if source_kind == 'operator' else 'activation_occurrences'
+        stored = c.execute(f'SELECT COUNT(*) FROM {table} WHERE import_id=?', (import_id,)).fetchone()[0]
+        if stored != count:
+            raise ImportError('Imported batch is incomplete')
 
 
 def summary(c):
@@ -886,27 +911,28 @@ def _import_files(c, directory, paths, *, operator, nominal_period='', site_alia
                                   (sha, source.name, operator, nominal_period, VERSION, dt.datetime.now(dt.timezone.utc).isoformat())).lastrowid
                 c.execute('UPDATE activation_imports SET source_kind=?,source_at=?,period_start=?,period_end=?,company=? WHERE id=?',(source_kind,source_at,period_start,period_end,company,batch))
                 count = 0
-                records = versions.operator_records(Path(staged.name),workbook,operator) if source_kind=='operator' else workbook(staged.name)
-                for rn, raw in records:
-                    if source_kind=='operator':
-                        serial,ad,county,handset=versions.operator_values(raw,operator,company)
-                        if operator=='digi' and ((period_start and ad<period_start) or (period_end and ad>period_end) or (source_at and ad>source_at)):
-                            raise ImportError('Digi activation outside declared period')
-                        c.execute('INSERT INTO activation_observations VALUES(?,?,?,?,?,?,?,?,?)',
-                                  (batch,rn,digi_company if operator=='digi' else company,
-                                   operator,serial,ad,county,handset,dump(raw)))
-                        count+=1
-                        continue
-                    values = normalized(raw, sha, rn, operator, aliases)
-                    c.execute('INSERT OR IGNORE INTO activation_movements(movement_key,payload_hash,company,provider,imei,serial,movement_date,activation_date,site,agent,is_tr,item_code,item_type,customer_key,quantity,issues,raw_json) VALUES(' + ','.join('?' * 17) + ')', values)
-                    movement = c.execute('SELECT id,activation_date FROM activation_movements WHERE movement_key=? AND payload_hash=?', values[:2]).fetchone()
-                    # A raw numeric payload may be shared by workbooks with
-                    # different cell styles or date systems. Never silently
-                    # reuse a conflicting decoded date for that exact version.
-                    if operator == 'vodafone' and raw.get('DataActivare') and movement['activation_date'] != values[7]:
-                        raise ImportError('Conflicting typed activation date for existing movement; explicit source reconciliation required')
-                    c.execute('INSERT INTO activation_occurrences VALUES(?,?,?)', (batch, rn, movement['id']))
-                    count += 1
+                with import_trace.phase('source-parse+write'):
+                    records = versions.operator_records(Path(staged.name),workbook,operator) if source_kind=='operator' else workbook(staged.name)
+                    for rn, raw in records:
+                        if source_kind=='operator':
+                            serial,ad,county,handset=versions.operator_values(raw,operator,company)
+                            if operator=='digi' and ((period_start and ad<period_start) or (period_end and ad>period_end) or (source_at and ad>source_at)):
+                                raise ImportError('Digi activation outside declared period')
+                            c.execute('INSERT INTO activation_observations VALUES(?,?,?,?,?,?,?,?,?)',
+                                      (batch,rn,digi_company if operator=='digi' else company,
+                                       operator,serial,ad,county,handset,dump(raw)))
+                            count+=1
+                            continue
+                        values = normalized(raw, sha, rn, operator, aliases)
+                        c.execute('INSERT OR IGNORE INTO activation_movements(movement_key,payload_hash,company,provider,imei,serial,movement_date,activation_date,site,agent,is_tr,item_code,item_type,customer_key,quantity,issues,raw_json) VALUES(' + ','.join('?' * 17) + ')', values)
+                        movement = c.execute('SELECT id,activation_date FROM activation_movements WHERE movement_key=? AND payload_hash=?', values[:2]).fetchone()
+                        # A raw numeric payload may be shared by workbooks with
+                        # different cell styles or date systems. Never silently
+                        # reuse a conflicting decoded date for that exact version.
+                        if operator == 'vodafone' and raw.get('DataActivare') and movement['activation_date'] != values[7]:
+                            raise ImportError('Conflicting typed activation date for existing movement; explicit source reconciliation required')
+                        c.execute('INSERT INTO activation_occurrences VALUES(?,?,?)', (batch, rn, movement['id']))
+                        count += 1
                 c.execute("UPDATE activation_imports SET status='complete',row_count=? WHERE id=?", (count, batch))
                 results.append({'status': 'imported', 'sha256': sha, 'rows': count, 'import_id': batch})
         if not defer_rebuild and (any(r['status'] == 'imported' for r in results) or facts_need_rebuild(c)):

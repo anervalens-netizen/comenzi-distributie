@@ -7,6 +7,8 @@ from pathlib import Path
 import sqlite3
 import sys
 
+import import_trace
+
 
 def validate_private_stage():
     value = os.environ.get('MOBIUP_BUSINESS_IMPORT_STAGE')
@@ -48,6 +50,7 @@ if __name__ == '__main__':
     try:
         with contextlib.redirect_stdout(sys.stderr): result = run(json.load(sys.stdin))
         print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+        import_trace.dump()
     except Exception as error:
         print(type(error).__name__ + ': ' + str(error), file=sys.stderr)
         sys.exit(1)
