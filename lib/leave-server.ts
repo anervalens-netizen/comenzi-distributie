@@ -189,15 +189,15 @@ function scope(user: User, alias = 'r') {
     postgresql:(offset=0)=>'('+id+'=$'+(offset+1)+' OR (NOT ('+managerDocument(alias,true)+') AND EXISTS (SELECT 1 FROM "application".manager_agents ma WHERE ma.manager_id=$'+(offset+2)+' AND ma.agent_id='+id+')))',
   };
 }
-async function profile(agentId: string) {
+async function profile(agentId: string, missingStatus = 409) {
   const row = await db()
-    .prepare(sqlQuery('read','SELECT * FROM employee_profiles WHERE user_id=?','SELECT * FROM "application".employee_profiles WHERE user_id=$1'))
+    .prepare(sqlQuery('read',"SELECT p.* FROM employee_profiles p JOIN users u ON u.id=p.user_id AND u.role='agent' WHERE p.user_id=?","SELECT p.* FROM \"application\".employee_profiles p JOIN \"application\".users u ON u.id=p.user_id AND u.role='agent' WHERE p.user_id=$1"))
     .bind(agentId)
     .first<ProfileRow>();
   if (!row)
     fail(
-      409,
-      'Profilul angajatului nu este încă disponibil. Managerul îl poate configura.',
+      missingStatus,
+      missingStatus === 404 ? 'Agentul nu a fost găsit.' : 'Profilul angajatului nu este încă disponibil. Managerul îl poate configura.',
     );
   return {...row,verified:safeSqlInteger(row.verified),revision:safeSqlInteger(row.revision)};
 }
@@ -865,7 +865,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
     const agentId =
       user.role === 'agent' ? user.id : url.searchParams.get('agentId') || user.id;
     if (agentId!==user.id) await requireAgentAccess(user, agentId);
-    const p = user.role==='manager' && agentId===user.id ? await managerProfile(user) : await profile(agentId);
+    const p = user.role==='manager' && agentId===user.id ? await managerProfile(user) : await profile(agentId, agentId === user.id ? 409 : 404);
     try {
       return response(
         leaveDays(

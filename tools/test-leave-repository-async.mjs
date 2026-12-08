@@ -149,6 +149,7 @@ try{
   assert.equal(saved.revision,1);assert.equal(saved.verified,true);assert.equal(saved.approverId,null);assert.deepEqual(saved.approvers,[]);
   await assert.rejects(call(manager,'PUT','my-profile',ownProfile),checkError(409));
   await assert.rejects(call(actors.global,'PUT','profiles/manager',ownProfile),checkError(404));
+  await assert.rejects(call(actors.global,'GET','calendar?agentId=manager&start=2027-05-10&end=2027-05-12'),checkError(404));
   const draft=(await call(manager,'POST','',bodyManager)).body.request;
   assert.equal(draft.approverId,null);assert.deepEqual(draft.snapshot.approvers,[]);assert.equal(draft.snapshot.to,'');assert.equal(draft.canDecide,false);
   const edited=(await call(manager,'PUT',draft.id,{startDate:'2027-05-11',endDate:'2027-05-12',revision:draft.revision})).body.request;

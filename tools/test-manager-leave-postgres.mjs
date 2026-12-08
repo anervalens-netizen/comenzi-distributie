@@ -89,6 +89,7 @@ try {
   assert.equal(saved.verified,true);assert.equal(saved.revision,1);assert.equal(saved.approverId,null);
   await assert.rejects(call(requester,'PUT','leave/my-profile',profile),error(409));
   await assert.rejects(call(global,'PUT','leave/profiles/requester',profile),error(404));
+  await assert.rejects(call(global,'GET','leave/calendar?agentId=requester&start=2027-05-10&end=2027-05-12'),error(404));
   assert.equal((await call(requester,'GET','leave/calendar?start=2027-05-10&end=2027-05-12')).status,200);
   const draft=(await call(requester,'POST','leave',{id:randomUUID(),startDate:'2027-05-10',endDate:'2027-05-12'})).body.request;
   assert.equal(draft.canDecide,false);assert.equal(draft.approverId,null);assert.equal(draft.snapshot.requesterRole,'manager');

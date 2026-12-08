@@ -643,6 +643,7 @@ try {
   await waitFor(() => browser.evaluate(`!(${matching('.leave-detail button', 'Semnează și generează PDF')}).disabled`), 'Manager signature complete');
   await click(browser, '.leave-detail button', 'Semnează și generează PDF');
   await content(browser, '.leave-detail .leave-status', 'Semnată');
+  assert.notEqual(await browser.evaluate("getComputedStyle(document.querySelector('.leave-detail .leave-status')).backgroundColor"), 'rgba(0, 0, 0, 0)', 'Signed badge has a state style');
   await content(browser, '.leave-mail dd:first-of-type', 'Completează destinatarul');
   assert.equal(await browser.evaluate("!![...document.querySelectorAll('.leave-detail button')].find(el=>el.textContent.trim()==='Aprobă')"), false);
   assert.ok(await browser.evaluate("document.querySelector('.leave-mail a').getAttribute('href').startsWith('mailto:?')"));
