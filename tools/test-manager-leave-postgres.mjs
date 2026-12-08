@@ -61,7 +61,7 @@ try {
   const options={schema:'application',ownerRole:'fixture_owner',readerRole:'fixture_reader',writerRole:'fixture_writer'};
   await raw.query('CREATE SCHEMA application');
   for(const plan of [api.postgresAuthoritySchema(options),api.postgresOrderSchema({...options,payloadArchive:'absent'}),api.postgresApplicationSchema(options),api.postgresNotificationSchema(options)]){
-    for(const sql of plan.createStatements.filter(s=>/^CREATE TABLE /.test(s))) await raw.query(sql);
+    for(const sql of plan.createStatements.filter(s=>s.startsWith('CREATE TABLE '))) await raw.query(sql);
   }
   for(const sql of api.applicationJsonStatements('application')) await raw.query(sql);
   await raw.query('CREATE UNIQUE INDEX notifications_recipient_event ON application.notifications(recipient_id,event_key)');
