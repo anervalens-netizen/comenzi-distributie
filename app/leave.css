@@ -283,6 +283,7 @@
   background: #fff2d8;
   color: #764807;
 }
+.leave-status[data-status='signed'],
 .leave-status[data-status='approved'],
 .leave-calendar-counts [data-status='approved'] {
   background: #e6f4eb;

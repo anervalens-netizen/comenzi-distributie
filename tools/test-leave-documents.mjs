@@ -103,6 +103,8 @@ async function pageOperators(bytes) {
 }
 
 const countLines = operators => operators.split('\n').filter(line => line.endsWith(' l')).length;
+const managerSigned = await generateLeavePdf({...submitted,approverId:null,snapshot:{...submitted.snapshot,requesterRole:'manager',approverName:'',approverEmail:'',approvers:[],to:''}}, signature);
+assert.equal(countLines(await pageOperators(managerSigned)), countLines(await pageOperators(signed))-1,'manager PDF omits the internal approval signature line');
 assert.equal(countLines(await pageOperators(unsigned)), 3);
 assert.equal(countLines(await pageOperators(signed)), 3 + signature[0].length - 1);
 

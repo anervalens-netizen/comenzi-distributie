@@ -16,6 +16,10 @@ All assigned managers receive an in-app notification. Either assigned approver c
 
 The drawn signature is a document image, not a qualified electronic signature. Internal acceptance of this signing method remains an employer policy. Manager approval is an audited application decision; the application does not draw or impersonate a manager signature.
 
+## Manager self-service documents
+
+Every active manager has Concedii → Concediile mele, separate from team requests and the approval calendar. On first use the manager confirms their own legal name, employer and calendar. The manager generates, signs (digitally drawn or paper scan), downloads/prints the PDF and opens the mail composer. The recipient is entered in the mail client; no HR address or approver is required, and no mail is sent automatically. The application stores the signed PDF and personal history, not an approval or proof of email delivery. The status Semnată uses the existing internal submitted storage status with an explicit manager snapshot discriminator. The required legacy request approver foreign key stores the owner ID only for schema compatibility; the API exposes null, no approver list or notifications, and denies all approval/rejection actions, including from global managers. Team requests and calendars exclude these personal documents. The agent workflow is unchanged.
+
 ## Email on tablets
 
 After submission, the agent downloads the named signed PDF and opens a mailto link with To, all manager CC recipients, subject and body populated. The agent manually attaches that PDF in the tablet mail application and sends it. Draft PDFs have a distinct download filename. The application does not claim that opening a mail link sends a message or attaches a file, and it does not record externally sent mail as verified delivery. Native mail applications remain responsible for their own handling of mailto parameters.

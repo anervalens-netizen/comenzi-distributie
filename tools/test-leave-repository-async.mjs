@@ -136,10 +136,43 @@ try{
   const details=await call(actors.agent,'GET',id);assert.equal(details.body.events.length,3);
   assert.ok(state.queries.some(query=>query.postgresql.includes('json_array_elements')));
   assert.ok(state.queries.some(query=>query.postgresql.includes('leave_documents')));
+  // The self-service manager document has no approval or HR dependency.
+  raw.exec("DELETE FROM settings WHERE key='leave-mail-to-v1'");
+  const manager=actors.manager;
+  const mine=(await call(manager,'GET','my-profile')).body.profile;
+  assert.equal(mine.revision,0);assert.equal(mine.verified,false);assert.equal(mine.employer,'');
+  await assert.rejects(call(actors.agent,'GET','my-profile'),checkError(403));
+  const bodyManager={id:randomUUID(),startDate:'2027-05-10',endDate:'2027-05-12'};
+  await assert.rejects(call(manager,'POST','',bodyManager),checkError(409));
+  const ownProfile={legalName:'Synthetic Manager',employer:'Synthetic Company',holidayCalendar:'orthodox',extraHolidays:[],verified:true,revision:0,approvers:[{id:'foreign',email:'foreign@example.invalid'}]};
+  const saved=(await call(manager,'PUT','my-profile',ownProfile)).body.profile;
+  assert.equal(saved.revision,1);assert.equal(saved.verified,true);assert.equal(saved.approverId,null);assert.deepEqual(saved.approvers,[]);
+  await assert.rejects(call(manager,'PUT','my-profile',ownProfile),checkError(409));
+  await assert.rejects(call(actors.global,'PUT','profiles/manager',ownProfile),checkError(404));
+  await assert.rejects(call(actors.global,'GET','calendar?agentId=manager&start=2027-05-10&end=2027-05-12'),checkError(404));
+  const draft=(await call(manager,'POST','',bodyManager)).body.request;
+  assert.equal(draft.approverId,null);assert.deepEqual(draft.snapshot.approvers,[]);assert.equal(draft.snapshot.to,'');assert.equal(draft.canDecide,false);
+  const edited=(await call(manager,'PUT',draft.id,{startDate:'2027-05-11',endDate:'2027-05-12',revision:draft.revision})).body.request;
+  const signedManager=(await call(manager,'POST',draft.id+'/submit',{revision:edited.revision,signature})).body.request;
+  assert.equal(signedManager.status,'submitted');assert.ok(signedManager.signedAt);assert.equal(count('leave_documents',draft.id),1);
+  assert.equal(raw.prepare('SELECT COUNT(*) n FROM notifications WHERE target_id=?').get(draft.id).n,0);
+  const detail=(await call(manager,'GET',draft.id)).body;
+  assert.equal(detail.mail.to,'');assert.deepEqual(detail.mail.cc,[]);assert.match(detail.mail.mailto,/^mailto:\?/);
+  const decide={revision:signedManager.revision,status:'approved',note:''};
+  await assert.rejects(call(manager,'POST',draft.id+'/decision',decide),checkError(403));
+  await assert.rejects(call(actors.global,'POST',draft.id+'/decision',decide),checkError(404));
+  await assert.rejects(call(actors.foreign,'GET',draft.id),checkError(404));
+  assert.equal((await call(manager,'GET','?personal=1')).body.items[0].id,draft.id);
+  assert.ok(!(await call(manager,'GET','')).body.items.some(r=>r.id===draft.id));
+  assert.ok(!(await call(actors.global,'GET','')).body.items.some(r=>r.id===draft.id));
+  const cancelled=(await call(manager,'POST',draft.id+'/decision',{revision:signedManager.revision,status:'cancelled',note:'Synthetic'})).body.request;
+  assert.equal(cancelled.status,'cancelled');
+  assert.equal(raw.prepare('SELECT COUNT(*) n FROM notifications WHERE target_id=?').get(draft.id).n,0);
   console.log(JSON.stringify({status:'PASS',checks:[
     'awaited explicit gateway and safe bigint transport, idempotent concurrent creation',
     'document failure rolls back request/event/notifications and skips push',
     'scope and session revocation after asynchronous PDF preparation refuse all writes',
     'overlap races, optimistic decisions, recipient audit and dense PostgreSQL parameters',
+    'manager self profile, document-only flow, no HR/approvers/notifications, isolation and cancellation',
   ],executed_engine:'sqlite',postgresql_execution_verified:false}));
 }finally{await database.close();delete globalThis.syntheticLeave;}

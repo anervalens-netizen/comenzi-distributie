@@ -626,8 +626,37 @@ try {
     'Recovered draft still requires a signature',
   );
 
+  // Manager generates a signed PDF without an approval flow.
+  await login(browser, manager, 800, 1200);
+  await click(browser, '.leave-main-nav button', 'Concediile mele');
+  await content(browser, '.leave-history h2', 'Cererile mele');
+  await fill(browser, '.leave-profile-fields label:nth-child(2) input', 'Synthetic Employer');
+  await browser.evaluate("document.querySelector('.leave-profile-form > .leave-checkbox input').click()");
+  await click(browser, '.leave-profile-form button', 'Salvează profilul');
+  await click(browser, '.leave-header button', 'Cerere nouă');
+  await fill(browser, '.leave-date-fields label:first-child input', '2027-01-11');
+  await fill(browser, '.leave-date-fields label:last-child input', '2027-01-12');
+  await content(browser, '.leave-period-summary', '2 zile lucrătoare');
+  await click(browser, '.leave-editor button', 'Salvează ciorna');
+  await content(browser, '.leave-detail .leave-status', 'Ciornă');
+  await signOnTablet(browser);
+  await waitFor(() => browser.evaluate(`!(${matching('.leave-detail button', 'Semnează și generează PDF')}).disabled`), 'Manager signature complete');
+  await click(browser, '.leave-detail button', 'Semnează și generează PDF');
+  await content(browser, '.leave-detail .leave-status', 'Semnată');
+  assert.notEqual(await browser.evaluate("getComputedStyle(document.querySelector('.leave-detail .leave-status')).backgroundColor"), 'rgba(0, 0, 0, 0)', 'Signed badge has a state style');
+  await content(browser, '.leave-mail dd:first-of-type', 'Completează destinatarul');
+  assert.equal(await browser.evaluate("!![...document.querySelectorAll('.leave-detail button')].find(el=>el.textContent.trim()==='Aprobă')"), false);
+  assert.ok(await browser.evaluate("document.querySelector('.leave-mail a').getAttribute('href').startsWith('mailto:?')"));
+  await click(browser, '.leave-mail button', 'Descarcă PDF-ul');
+  await downloadedPdf('cerere-concediu-Test-Manager-A-2027-01-11.pdf');
+  await click(browser, '.leave-detail button', 'Înapoi la concedii');
+  await fill(browser, '.leave-history .leave-filters select:first-of-type', '2027');
+  await content(browser, '.leave-history .leave-status', 'Semnată');
+  await click(browser, '.leave-main-nav button', 'Cereri');
+  assert.ok(await noOverflow(browser), 'Manager self-service fits portrait viewport');
+
   console.log(
-    'PASS tablet leave profiles, calendar day calculation, touch signing and budget, date revision, predecode photo limits and upload, PDFs, mailto, second-manager decision, repeat notification and lost-response recovery.',
+    'PASS tablet leave profiles, calendar day calculation, touch signing and budget, date revision, predecode photo limits and upload, PDFs, mailto, second-manager decision, repeat notification and lost-response recovery; manager self-service without approval.',
   );
 } finally {
   if (browser) await browser.close();
