@@ -63,7 +63,7 @@ type LeaveCount = {
 };
 type LeaveResult = { request: LeaveRecord };
 type Decision = 'approved' | 'rejected' | 'cancelled';
-type View = 'history' | 'calendar' | 'profiles';
+type View = 'history' | 'calendar' | 'profiles' | 'mine';
 
 const dayFormatter = new Intl.DateTimeFormat('ro-RO', {
   day: 'numeric',
@@ -279,10 +279,10 @@ function LeaveError({ children }: { children: string }) {
   ) : null;
 }
 
-function Status({ status }: { status: LeaveRecord['status'] }) {
+function Status({ status, managerDocument = false }: { status: LeaveRecord['status']; managerDocument?: boolean }) {
   return (
-    <span className="leave-status" data-status={status}>
-      {leaveStatus[status]}
+    <span className="leave-status" data-status={managerDocument && status === 'submitted' ? 'signed' : status}>
+      {managerDocument && status === 'submitted' ? 'Semnată' : leaveStatus[status]}
     </span>
   );
 }
@@ -313,7 +313,7 @@ function RequestRows({
               <span>{periodLabel(request.startDate, request.endDate)}</span>
               <small>{dayCount(request.days)}</small>
             </span>
-            <Status status={request.status} />
+            <Status status={request.status} managerDocument={request.snapshot.requesterRole === 'manager'} />
             <ChevronRight className="leave-row-chevron" size={19} aria-hidden />
           </button>
         </li>
@@ -443,6 +443,7 @@ function LeaveHistory({
   const calendar = view === 'calendar';
   const limit = calendar ? 100 : 20;
   const filters = new URLSearchParams(scopeQuery);
+  const personal = filters.get('personal') === '1';
   filters.set('limit', String(limit));
   filters.set('offset', String(offset));
   if (calendar) filters.set('month', month);
@@ -569,9 +570,9 @@ function LeaveHistory({
               }}
             >
               <option value="">Toate stările</option>
-              {Object.entries(leaveStatus).map(([value, label]) => (
+              {Object.entries(leaveStatus).filter(([value])=>!personal||!['approved','rejected'].includes(value)).map(([value, label]) => (
                 <option value={value} key={value}>
-                  {label}
+                  {personal && value === 'submitted' ? 'Semnată' : label}
                 </option>
               ))}
             </select>
@@ -662,7 +663,7 @@ function DateEditor({
   useEffect(() => {
     if (!valid) return;
     const controller = new AbortController();
-    const params = new URLSearchParams({ start, end });
+    const params = new URLSearchParams({ start, end, agentId: owner });
     const timer = setTimeout(() => {
       void networkApi<LeaveCount>(
         'leave/calendar?' + params,
@@ -863,8 +864,10 @@ function ProfileEditor({
   profile,
   managers,
   onSaved,
+  personal = false,
 }: {
   owner: string;
+  personal?: boolean;
   profile: EmployeeProfile;
   managers: Manager[];
   onSaved: () => void;
@@ -910,12 +913,12 @@ function ProfileEditor({
       id,
       email: approverEmails[id].trim(),
     }));
-    if (!approvers.length || approvers.some((approver) => !approver.email))
+    if (!personal && (!approvers.length || approvers.some((approver) => !approver.email)))
       return;
     void operation.run(
       (signal) =>
         networkApi(
-          'leave/profiles/' + encodeURIComponent(profile.userId),
+          personal ? 'leave/my-profile' : 'leave/profiles/' + encodeURIComponent(profile.userId),
           'PUT',
           { ...working, approvers, extraHolidays: days },
           signal,
@@ -952,7 +955,7 @@ function ProfileEditor({
             required
           />
         </label>
-        <label>
+        {!personal && <label>
           E-mail agent
           <input
             type="email"
@@ -961,7 +964,7 @@ function ProfileEditor({
             onChange={(event) => update('email', event.target.value)}
             disabled={operation.busy}
           />
-        </label>
+        </label>}
         <label>
           Calendar sărbători
           <select
@@ -979,7 +982,7 @@ function ProfileEditor({
           </select>
         </label>
       </div>
-      <fieldset className="leave-profile-approvers">
+      {!personal && <fieldset className="leave-profile-approvers">
         <legend>Aprobatori asociați</legend>
         {linkedManagers.length ? (
           <>
@@ -1014,7 +1017,7 @@ function ProfileEditor({
             profilul.
           </p>
         )}
-      </fieldset>
+      </fieldset>}
       <label>
         Zile nelucrătoare suplimentare
         <textarea
@@ -1032,12 +1035,12 @@ function ProfileEditor({
           onChange={(event) => update('verified', event.target.checked)}
           disabled={operation.busy}
         />
-        Datele angajatului și de aprobare sunt verificate
+        {personal ? 'Confirm că datele mele sunt corecte' : 'Datele angajatului și de aprobare sunt verificate'}
       </label>
       <LeaveError>{operation.error}</LeaveError>
       <button
         className="primary"
-        disabled={operation.busy || !linkedManagers.length}
+        disabled={operation.busy || (personal ? !working.verified : !linkedManagers.length)}
         type="submit"
       >
         <Check size={18} aria-hidden />{' '}
@@ -1197,7 +1200,7 @@ function MailPreview({
       </h3>
       <dl>
         <dt>Către</dt>
-        <dd>{mail.to}</dd>
+        <dd>{mail.to || 'Completează destinatarul în aplicația de mail'}</dd>
         <dt>CC</dt>
         <dd>{mail.cc.join(', ') || '—'}</dd>
         <dt>Subiect</dt>
@@ -1349,7 +1352,8 @@ function LeaveRequestDetail({
   const { data, error } = useLeaveData<LeaveDetail>(path, owner, refresh);
   const request = data?.request;
   const draft = request?.status === 'draft';
-  const own = !!request && owner === request.agentId && !manager;
+  const managerDocument = request?.snapshot.requesterRole === 'manager';
+  const own = !!request && owner === request.agentId;
   const canCancel =
     request &&
     ((own && (draft || request.status === 'submitted')) ||
@@ -1415,7 +1419,7 @@ function LeaveRequestDetail({
           undefined,
           owner,
         ),
-      () => refreshDetail('Cererea semnată a fost depusă.'),
+      () => refreshDetail(managerDocument ? 'Cererea a fost semnată. Descarcă PDF-ul sau deschide e-mailul.' : 'Cererea semnată a fost depusă.'),
     );
   }
 
@@ -1431,7 +1435,7 @@ function LeaveRequestDetail({
           file,
         );
       },
-      () => refreshDetail('Cererea semnată a fost depusă.'),
+      () => refreshDetail(managerDocument ? 'Cererea a fost semnată. Descarcă PDF-ul sau deschide e-mailul.' : 'Cererea semnată a fost depusă.'),
     );
   }
 
@@ -1507,7 +1511,7 @@ function LeaveRequestDetail({
                 {manager ? request.snapshot.legalName : 'Cerere de concediu'}
               </h2>
               <p>{request.snapshot.employer}</p>
-              <p>
+              {managerDocument ? <p>Aprobarea se face în afara aplicației.</p> : <p>
                 {request.snapshot.approvers?.length &&
                 request.snapshot.approvers.length > 1
                   ? 'Aprobatori'
@@ -1516,9 +1520,9 @@ function LeaveRequestDetail({
                 {request.snapshot.approvers
                   ?.map((approver) => approver.name)
                   .join(', ') || request.snapshot.approverName}
-              </p>
+              </p>}
             </div>
-            <Status status={request.status} />
+            <Status status={request.status} managerDocument={request.snapshot.requesterRole === 'manager'} />
           </div>
           <div className="leave-period-summary">
             <CalendarDays size={25} aria-hidden />
@@ -1595,7 +1599,7 @@ function LeaveRequestDetail({
                     disabled={!readySignature || operation.busy}
                     onClick={submit}
                   >
-                    <Check size={18} aria-hidden /> Semnează și depune
+                    <Check size={18} aria-hidden /> {managerDocument ? 'Semnează și generează PDF' : 'Semnează și depune'}
                   </button>
                 </>
               ) : (
@@ -1642,7 +1646,7 @@ function LeaveRequestDetail({
                     disabled={!scan || operation.busy}
                     onClick={upload}
                   >
-                    <Upload size={18} aria-hidden /> Încarcă și depune
+                    <Upload size={18} aria-hidden /> {managerDocument ? 'Încarcă cererea semnată' : 'Încarcă și depune'}
                   </button>
                 </>
               )}
@@ -1807,6 +1811,7 @@ function Workspace({
   const historyRef = useRef<HTMLElement>(null);
   const views = [
     { id: 'history' as const, label: 'Cereri', icon: ClipboardList },
+    { id: 'mine' as const, label: 'Concediile mele', icon: ClipboardList },
     { id: 'calendar' as const, label: 'Calendar', icon: CalendarDays },
     { id: 'profiles' as const, label: 'Profiluri', icon: Settings2 },
   ];
@@ -1836,6 +1841,7 @@ function Workspace({
               : 'Depune cereri și urmărește starea lor.'}
           </p>
         </div>
+        {manager && view === 'mine' && !selected && !create && <ManagerStart owner={user.id} refresh={profileRefresh} onRefresh={()=>setProfileRefresh(n=>n+1)} onCreate={()=>{setCreate(true);moveFocus();}}/>}
         {!manager && !selected && !create && (
           <AgentStart
             owner={user.id}
@@ -1848,7 +1854,7 @@ function Workspace({
           />
         )}
       </header>
-      {manager && !selected && (
+      {manager && !selected && !create && (
         <nav
           className="leave-switch leave-main-nav"
           aria-label="Secțiuni concedii"
@@ -1888,7 +1894,7 @@ function Workspace({
           }}
         />
       )}
-      {view === 'profiles' && manager ? (
+      {view === 'profiles' && manager && !selected && !create ? (
         <ProfileSettings
           owner={user.id}
           scopeQuery={scopeQuery}
@@ -1899,8 +1905,8 @@ function Workspace({
           <LeaveHistory
             key={view}
             owner={user.id}
-            manager={manager}
-            scopeQuery={manager ? scopeQuery : ''}
+            manager={manager && view !== 'mine'}
+            scopeQuery={view === 'mine' ? 'personal=1' : manager ? scopeQuery : ''}
             onOpen={jumpToRequest}
             view={view === 'calendar' ? 'calendar' : 'history'}
             updated={updated}
@@ -1909,6 +1915,25 @@ function Workspace({
       )}
     </div>
   );
+}
+
+function ManagerStart({owner,refresh,onRefresh,onCreate}:{owner:string;refresh:number;onRefresh:()=>void;onCreate:()=>void}) {
+  const {data,error}=useLeaveData<{profile:EmployeeProfile}>('leave/my-profile',owner,refresh);
+  const [editing,setEditing]=useState(false);
+  const profile=data?.profile;
+  const ready=!!(profile?.verified&&profile.legalName&&profile.employer);
+  return <>
+    <div className="leave-header-actions">
+      <button type="button" className="primary" disabled={!ready||editing} onClick={onCreate}><Plus size={20} aria-hidden /> Cerere nouă</button>
+      {ready && <button type="button" className="secondary" onClick={()=>setEditing(v=>!v)}>Datele mele</button>}
+    </div>
+    {error && <div className="leave-header-notice"><LeaveError>{error}</LeaveError><button type="button" className="secondary" onClick={onRefresh}>Reîncarcă profilul</button></div>}
+    {!data&&!error&&<output className="leave-header-notice">Se verifică datele de concediu…</output>}
+    {profile && (!ready||editing) && <div className="leave-header-notice">
+      <p className="leave-help">Completează o singură dată datele folosite în PDF. Cererea nu intră într-un flux de aprobare.</p>
+      <ProfileEditor key={profile.revision} owner={owner} profile={profile} managers={[]} personal onSaved={()=>{setEditing(false);onRefresh();}}/>
+    </div>}
+  </>;
 }
 
 function AgentStart({

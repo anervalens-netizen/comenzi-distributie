@@ -13,6 +13,7 @@ export type EmployeeProfile = {
   revision: number;
 };
 export type LeaveSnapshot = {
+  requesterRole?: 'manager';
   approvers?: { id: string; name: string; email: string }[];
   legalName: string;
   employer: string;
@@ -27,7 +28,7 @@ export type LeaveSnapshot = {
 export type LeaveRecord = {
   id: string;
   agentId: string;
-  approverId: string;
+  approverId: string | null;
   startDate: string;
   endDate: string;
   days: number;

@@ -131,14 +131,15 @@ function profileView(
   };
 }
 function snapshotApprovers(
-  primaryId: string,
+  primaryId: string | null,
   snapshot: LeaveSnapshot,
 ): ManagerChoice[] {
+  if (snapshot.requesterRole === 'manager') return [];
   return snapshot.approvers?.length
     ? snapshot.approvers
     : [
         {
-          id: primaryId,
+          id: primaryId!,
           name: snapshot.approverName,
           email: snapshot.approverEmail,
         },
@@ -147,7 +148,7 @@ function snapshotApprovers(
 function view(r: Row, user: User): LeaveRecord {
   const snapshot = JSON.parse(r.snapshot) as LeaveSnapshot;
   const canDecide =
-    user.role === 'manager' &&
+    user.role === 'manager' && snapshot.requesterRole !== 'manager' && r.agent_id !== user.id &&
     (isGlobalManager(user) ||
       snapshotApprovers(r.approver_id, snapshot).some(
         (approver) => approver.id === user.id,
@@ -155,7 +156,7 @@ function view(r: Row, user: User): LeaveRecord {
   return {
     id: r.id,
     agentId: r.agent_id,
-    approverId: r.approver_id,
+    approverId: snapshot.requesterRole === 'manager' ? null : r.approver_id,
     startDate: r.start_date,
     endDate: r.end_date,
     days: safeSqlInteger(r.days),
@@ -170,19 +171,23 @@ function view(r: Row, user: User): LeaveRecord {
     canDecide,
   };
 }
+// Manager-generated documents are personal; team approval scope remains agent-only.
+function managerDocument(alias: string, pg = false) {
+  return pg ? `COALESCE(${alias}.snapshot::json->>'requesterRole','agent')='manager'`
+    : `COALESCE(json_extract(${alias}.snapshot,'$.requesterRole'),'agent')='manager'`;
+}
 function scope(user: User, alias = 'r') {
-  return user.role === 'agent'
-    ? { sql: alias + '.agent_id=?', args: [user.id],postgresql:(offset=0)=>alias+'.agent_id=$'+(offset+1) }
-    : isGlobalManager(user)
-      ? { sql: '1=1', args: [],postgresql:()=> 'TRUE' }
-      : {
-          sql:
-            'EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=' +
-            alias +
-            '.agent_id)',
-          args: [user.id],
-          postgresql:(offset=0)=>'EXISTS (SELECT 1 FROM "application".manager_agents ma WHERE ma.manager_id=$'+(offset+1)+' AND ma.agent_id='+alias+'.agent_id)',
-        };
+  if (user.role === 'agent') return { sql: alias+'.agent_id=?', args:[user.id], postgresql:(offset=0)=>alias+'.agent_id=$'+(offset+1) };
+  const id=alias+'.agent_id';
+  if (isGlobalManager(user)) return {
+    sql: '('+id+'=? OR NOT ('+managerDocument(alias)+'))', args:[user.id],
+    postgresql:(offset=0)=>'('+id+'=$'+(offset+1)+' OR NOT ('+managerDocument(alias,true)+'))',
+  };
+  return {
+    sql: '('+id+'=? OR (NOT ('+managerDocument(alias)+') AND EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id='+id+')))',
+    args:[user.id,user.id],
+    postgresql:(offset=0)=>'('+id+'=$'+(offset+1)+' OR (NOT ('+managerDocument(alias,true)+') AND EXISTS (SELECT 1 FROM "application".manager_agents ma WHERE ma.manager_id=$'+(offset+2)+' AND ma.agent_id='+id+')))',
+  };
 }
 async function profile(agentId: string) {
   const row = await db()
@@ -195,6 +200,44 @@ async function profile(agentId: string) {
       'Profilul angajatului nu este încă disponibil. Managerul îl poate configura.',
     );
   return {...row,verified:safeSqlInteger(row.verified),revision:safeSqlInteger(row.revision)};
+}
+async function managerProfile(user: User): Promise<ProfileRow> {
+  requireManager(user);
+  const row=await db().prepare(sqlQuery('read',
+    "SELECT p.* FROM users u JOIN employee_profiles p ON p.user_id=u.id WHERE u.id=? AND u.active=1 AND u.role='manager'",
+    `SELECT p.* FROM "application".users u JOIN "application".employee_profiles p ON p.user_id=u.id WHERE u.id=$1 AND u.active=1 AND u.role='manager'`))
+    .bind(user.id).first<ProfileRow>();
+  if (row) return {...row,verified:safeSqlInteger(row.verified),revision:safeSqlInteger(row.revision)};
+  return {user_id:user.id,legal_name:user.name,employer:'',email:'',approver_id:null,approver_email:'',approvers:'[]',
+    holiday_calendar:'orthodox',extra_holidays:'[]',verified:0,revision:0};
+}
+function managerProfileView(p: ProfileRow): EmployeeProfile {
+  return {...profileView(p,[]),verified:!!p.verified,approvers:[],approverId:null,approverEmail:''};
+}
+async function ownManagerProfile(req: Request,user: User) {
+  requireManager(user);
+  if (req.method==='GET') return response({profile:managerProfileView(await managerProfile(user))});
+  if (req.method!=='PUT') fail(405,'Operațiune indisponibilă.');
+  const body=await jsonBody(req),legalName=clean(body.legalName,160),employer=clean(body.employer,180);
+  const calendar=body.holidayCalendar,extra=body.extraHolidays;
+  if (!legalName||!employer||!['orthodox','western'].includes(String(calendar))||body.verified!==true)
+    fail(400,'Confirmă numele, angajatorul și calendarul.');
+  requirePdfProfileText(legalName,employer);
+  if (!Array.isArray(extra)||extra.length>120||extra.some(x=>typeof x!=='string')) fail(400,'Lista zilelor libere este invalidă.');
+  try {extra.forEach(x=>parseDay(x));} catch {fail(400,'O zi liberă suplimentară este invalidă.');}
+  const version=body.revision===0?0:revision(body.revision);
+  const guard=operationalWriteGuard(req,user), days=JSON.stringify([...new Set(extra)]);
+  const result=version===0
+    ? await db().prepare(sqlQuery('write',
+      "INSERT INTO employee_profiles(user_id,legal_name,employer,holiday_calendar,extra_holidays,verified,updated_at) SELECT ?,?,?,?,?,1,? WHERE "+guard.sql+" ON CONFLICT(user_id) DO NOTHING",
+      `INSERT INTO "application".employee_profiles(user_id,legal_name,employer,holiday_calendar,extra_holidays,verified,updated_at) SELECT $1,$2,$3,$4,$5,1,$6 WHERE ${guard.postgresql(6)} ON CONFLICT(user_id) DO NOTHING`))
+      .bind(user.id,legalName,employer,String(calendar),days,now(),...guard.args).run()
+    : await db().prepare(sqlQuery('write',
+      "UPDATE employee_profiles SET legal_name=?,employer=?,holiday_calendar=?,extra_holidays=?,verified=1,updated_at=?,revision=revision+1,approver_id=NULL,approver_email='',approvers='[]' WHERE user_id=? AND revision=? AND "+guard.sql,
+      `UPDATE "application".employee_profiles SET legal_name=$1,employer=$2,holiday_calendar=$3,extra_holidays=$4,verified=1,updated_at=$5,revision=revision+1,approver_id=NULL,approver_email='',approvers='[]' WHERE user_id=$6 AND revision=$7 AND ${guard.postgresql(7)}`))
+      .bind(legalName,employer,String(calendar),days,now(),user.id,version,...guard.args).run();
+  if (!result.meta.changes) conflict();
+  return response({profile:managerProfileView(await managerProfile(user))});
 }
 // All current active assigned managers are required. Global decision access is
 // handled by the authorization predicate, independently of email recipients.
@@ -338,7 +381,20 @@ function requirePdfProfileText(legalName: string, employer: string) {
   if (!leavePdfSupportsText(legalName) || !leavePdfSupportsText(employer))
     fail(400, invalidLeavePdfText);
 }
-async function prepare(agentId: string, start: string, end: string) {
+async function prepare(user: User, start: string, end: string) {
+  const agentId=user.id;
+  if (user.role === 'manager') {
+    const p=await managerProfile(user);
+    if (!p.verified||!p.legal_name||!p.employer) fail(409,'Completează și confirmă datele tale de concediu.');
+    requirePdfProfileText(p.legal_name,p.employer);
+    let calc: ReturnType<typeof leaveDays>;
+    try {calc=leaveDays(start,end,p.holiday_calendar,JSON.parse(p.extra_holidays));}
+    catch(e){fail(400,(e as Error).message);}
+    const snapshot:LeaveSnapshot={requesterRole:'manager',legalName:p.legal_name,employer:p.employer,
+      approverName:'',approverEmail:'',approvers:[],to:'',workingDates:calc.workingDates,
+      excludedDates:calc.excludedDates,calendar:p.holiday_calendar,profileRevision:p.revision};
+    return {approverId:user.id,snapshot,days:calc.days};
+  }
   const [p, to, eligible] = await Promise.all([
     profile(agentId),
     hrEmail(),
@@ -403,6 +459,11 @@ function profileGuard(
   primaryId: string,
   snapshot: LeaveSnapshot,
 ) {
+  if (snapshot.requesterRole === 'manager') return {
+    sql:"EXISTS(SELECT 1 FROM employee_profiles p JOIN users a ON a.id=p.user_id WHERE p.user_id=? AND p.revision=? AND p.verified=1 AND a.active=1 AND a.role='manager')",
+    args:[agentId,snapshot.profileRevision],
+    postgresql:(offset=0)=>`EXISTS(SELECT 1 FROM "application".employee_profiles p JOIN "application".users a ON a.id=p.user_id WHERE p.user_id=$${offset+1} AND p.revision=$${offset+2} AND p.verified=1 AND a.active=1 AND a.role='manager')`,
+  };
   const managers = approverSetGuard(
     agentId,
     snapshotApprovers(primaryId, snapshot),
@@ -567,20 +628,20 @@ async function submit(
   signature: Stroke[] | null,
   scan?: Uint8Array,
 ) {
-  if (user.role !== 'agent' || row.agent_id !== user.id)
+  if (row.agent_id !== user.id)
     fail(403, 'Doar solicitantul poate semna și depune cererea.');
   if (row.status !== 'draft' || row.revision !== version) conflict();
   const snapshot = JSON.parse(row.snapshot) as LeaveSnapshot;
-  const [p, to, eligible] = await Promise.all([
-    profile(user.id),
-    hrEmail(),
-    choicesFor(user.id),
+  const managerDocument = snapshot.requesterRole === 'manager';
+  if (managerDocument !== (user.role === 'manager')) conflict();
+  const [p, to, eligible] = managerDocument ? [await managerProfile(user),'',[]] as const : await Promise.all([
+    profile(user.id), hrEmail(), choicesFor(user.id),
   ]);
   const approvers = snapshotApprovers(row.approver_id, snapshot);
   if (
     p.revision !== snapshot.profileRevision ||
     to !== snapshot.to ||
-    !sameApprovers(approvers, eligible)
+    (!managerDocument && !sameApprovers(approvers, [...eligible]))
   ) {
     fail(
       409,
@@ -603,7 +664,7 @@ async function submit(
     );
   requirePdfProfileText(snapshot.legalName, snapshot.employer);
   const bytes = scan || (await generateLeavePdf(record, signature));
-  const guard = operationalWriteGuard(req, user, { agentId: user.id }),
+  const guard = operationalWriteGuard(req, user),
     pg = profileGuard(user.id, row.approver_id, snapshot);
   const changed = db()
     .prepare(sqlQuery('write',
@@ -637,7 +698,7 @@ async function submit(
       eventId,
       row.id,
       user,
-      'submitted',
+      managerDocument ? (scan ? 'scanned' : 'signed') : 'submitted',
       scan
         ? 'Cerere semnată pe hârtie, fotografiată.'
         : 'Semnătură desenată pe dispozitiv.',
@@ -697,12 +758,15 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
     return response({ to });
   }
 
+  if (id === 'my-profile' && !action) return ownManagerProfile(req,user);
   if (id === 'profiles') {
     if (req.method === 'GET' && !action)
       return response(await profiles(user, url.searchParams));
     if (req.method !== 'PUT' || !action) fail(405, 'Operațiune indisponibilă.');
     requireManager(user);
     await requireAgentAccess(user, action);
+    const target=await db().prepare(sqlQuery('read',"SELECT role FROM users WHERE id=? AND active=1","SELECT role FROM \"application\".users WHERE id=$1 AND active=1")).bind(action).first<{role:string}>();
+    if (target?.role!=='agent') fail(404,'Agentul nu a fost găsit.');
     const [body, eligible] = await Promise.all([
       jsonBody(req),
       choicesFor(action),
@@ -773,8 +837,8 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
         'UPDATE employee_profiles SET legal_name=?,employer=?,email=?,approver_id=?,approver_email=?,approvers=?,holiday_calendar=?,extra_holidays=?,verified=?,revision=revision+1,updated_at=? WHERE user_id=? AND revision=? AND ' +
           guard.sql +
           ' AND ' +
-          managers.sql,
-        `UPDATE "application".employee_profiles SET legal_name=$1,employer=$2,email=$3,approver_id=$4,approver_email=$5,approvers=$6,holiday_calendar=$7,extra_holidays=$8,verified=$9,revision=revision+1,updated_at=$10 WHERE user_id=$11 AND revision=$12 AND ${guard.postgresql(12)} AND ${managers.postgresql(12+guard.args.length)}`))
+          managers.sql + " AND EXISTS(SELECT 1 FROM users u WHERE u.id=employee_profiles.user_id AND u.active=1 AND u.role='agent')",
+        `UPDATE "application".employee_profiles SET legal_name=$1,employer=$2,email=$3,approver_id=$4,approver_email=$5,approvers=$6,holiday_calendar=$7,extra_holidays=$8,verified=$9,revision=revision+1,updated_at=$10 WHERE user_id=$11 AND revision=$12 AND ${guard.postgresql(12)} AND ${managers.postgresql(12+guard.args.length)} AND EXISTS(SELECT 1 FROM "application".users u WHERE u.id=employee_profiles.user_id AND u.active=1 AND u.role='agent')`))
       .bind(
         legalName,
         employer,
@@ -799,9 +863,9 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
   }
   if (id === 'calendar' && req.method === 'GET') {
     const agentId =
-      user.role === 'agent' ? user.id : url.searchParams.get('agentId') || '';
-    await requireAgentAccess(user, agentId);
-    const p = await profile(agentId);
+      user.role === 'agent' ? user.id : url.searchParams.get('agentId') || user.id;
+    if (agentId!==user.id) await requireAgentAccess(user, agentId);
+    const p = user.role==='manager' && agentId===user.id ? await managerProfile(user) : await profile(agentId);
     try {
       return response(
         leaveDays(
@@ -820,6 +884,12 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       clauses = [s.sql],
       pgClauses = [s.postgresql(0)],
       args: (string | number)[] = [...s.args];
+    const personal = user.role === 'manager' && url.searchParams.get('personal')==='1';
+    if (user.role === 'manager') {
+      clauses.push(personal ? managerDocument('r')+' AND r.agent_id=?' : 'NOT ('+managerDocument('r')+')');
+      pgClauses.push(personal ? managerDocument('r',true)+' AND r.agent_id=$'+(args.length+1) : 'NOT ('+managerDocument('r',true)+')');
+      if(personal) args.push(user.id);
+    }
     const agentId = url.searchParams.get('agentId');
     if (agentId) {
       clauses.push('r.agent_id=?');
@@ -892,18 +962,16 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       items: rows.results.map((r) => view(r, user)),
       total,
       hasMore: offset + rows.results.length < total,
-      ...(await profiles(user, url.searchParams)),
+      ...(personal ? {profiles:[],managers:[],hrEmail:''} : await profiles(user, url.searchParams)),
     });
   }
   if (!id && req.method === 'POST') {
-    if (user.role !== 'agent')
-      fail(403, 'Concediul se solicită din contul agentului.');
     const body = await jsonBody(req),
       requestId = clean(body.id, 60),
       start = typeof body.startDate === 'string' ? body.startDate : '',
       end = typeof body.endDate === 'string' ? body.endDate : '';
     if (!uuid(requestId)) fail(400, 'Identificator invalid.');
-    const guard = operationalWriteGuard(req, user, { agentId: user.id });
+    const guard = operationalWriteGuard(req, user);
     const replay = () =>
       db()
         .prepare(sqlQuery('read',
@@ -914,7 +982,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
         .first<Row>();
     const existing = await replay();
     if (existing) return response({ request: view(existing, user) });
-    const { approverId, snapshot, days } = await prepare(user.id, start, end),
+    const { approverId, snapshot, days } = await prepare(user, start, end),
       pg = profileGuard(user.id, approverId, snapshot),
       time = now(),
       eventId = randomUUID();
@@ -1004,8 +1072,8 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
   }
   if (req.method === 'PUT' && !action) {
     if (
-      user.role !== 'agent' ||
       row.agent_id !== user.id ||
+      (record.snapshot.requesterRole === 'manager') !== (user.role === 'manager') ||
       row.status !== 'draft'
     )
       fail(403, 'Doar ciornele proprii pot fi modificate.');
@@ -1013,10 +1081,10 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       version = revision(body.revision),
       start = typeof body.startDate === 'string' ? body.startDate : '',
       end = typeof body.endDate === 'string' ? body.endDate : '',
-      { approverId, snapshot, days } = await prepare(user.id, start, end),
+      { approverId, snapshot, days } = await prepare(user, start, end),
       time = now(),
       eventId = randomUUID();
-    const guard = operationalWriteGuard(req, user, { agentId: user.id }),
+    const guard = operationalWriteGuard(req, user),
       pg = profileGuard(user.id, approverId, snapshot);
     const result = await db().batch([
       db()
@@ -1062,7 +1130,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
     );
   }
   if (req.method === 'POST' && action === 'scan') {
-    if (user.role !== 'agent' || row.agent_id !== user.id)
+    if (row.agent_id !== user.id)
       fail(403, 'Doar solicitantul poate încărca cererea.');
     const version = revision(Number(url.searchParams.get('revision')));
     if (row.status !== 'draft' || row.revision !== version) conflict();
@@ -1081,7 +1149,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       version = revision(body.revision),
       status = body.status,
       note = clean(body.note, 1200);
-    const ownRequest = user.role === 'agent' && row.agent_id === user.id;
+    const ownRequest = row.agent_id === user.id && (record.snapshot.requesterRole === 'manager') === (user.role === 'manager');
     if ((ownRequest || record.canDecide) && row.revision !== version)
       conflict();
     const ownCancel =
@@ -1099,7 +1167,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       fail(400, 'Completează motivul.');
     const time = now(),
       eventId = randomUUID(),
-      guard = operationalWriteGuard(req, user, { agentId: row.agent_id });
+      guard = operationalWriteGuard(req, user, ownRequest ? {} : { agentId: row.agent_id });
     const approvers = snapshotApprovers(row.approver_id, record.snapshot).map(
       (approver) => approver.id,
     );
@@ -1108,13 +1176,13 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       : [row.agent_id, ...approvers.filter((id) => id !== user.id)];
     const approverGuard = ownCancel
       ? '1=1'
-      : "(EXISTS(SELECT 1 FROM json_each(snapshot,'$.approvers') a WHERE json_extract(a.value,'$.id')=? ) OR " +
+      : 'NOT ('+managerDocument('leave_requests')+') AND ' + "(EXISTS(SELECT 1 FROM json_each(snapshot,'$.approvers') a WHERE json_extract(a.value,'$.id')=? ) OR " +
         "(COALESCE(json_array_length(snapshot,'$.approvers'),0)=0 AND approver_id=?) OR EXISTS(SELECT 1 FROM users WHERE id=? AND role='manager' AND manager_scope='global'))";
     const approverOffset=6+guard.args.length;
     const snapshotApproversSql=postgresFirstJsonMember('snapshot::json','approvers');
     const pgApprovers=`CASE WHEN json_typeof((${snapshotApproversSql})::json)='array' THEN (${snapshotApproversSql})::json ELSE '[]'::json END`;
     const approverIdSql=postgresFirstJsonMember('a.value','id');
-    const pgApproverGuard=ownCancel ? 'TRUE' : `(EXISTS(SELECT 1 FROM json_array_elements(${pgApprovers}) AS a(value) WHERE json_typeof(${approverIdSql})='string' AND (${approverIdSql} #>> ARRAY[]::text[])=$${approverOffset+1})
+    const pgApproverGuard=ownCancel ? 'TRUE' : `NOT (${managerDocument('leave_requests',true)}) AND (EXISTS(SELECT 1 FROM json_array_elements(${pgApprovers}) AS a(value) WHERE json_typeof(${approverIdSql})='string' AND (${approverIdSql} #>> ARRAY[]::text[])=$${approverOffset+1})
       OR (json_array_length(${pgApprovers})=0 AND approver_id=$${approverOffset+2})
       OR EXISTS(SELECT 1 FROM "application".users WHERE id=$${approverOffset+3} AND role='manager' AND manager_scope='global'))`;
     const title = 'Cerere de concediu actualizată';

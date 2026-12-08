@@ -110,9 +110,11 @@ export async function generateLeavePdf(record: LeaveRecord, signature: Stroke[] 
   const signatureY = bodyY - 21 * (lines.length - 1) - 128;
   const managerX = width - margin - 190;
   page.drawText('Semnătura salariatului', { x: margin, y: signatureY - 18, font, size: 11, color: muted });
-  page.drawText('De acord', { x: managerX, y: signatureY + 78, font, size: 11, color: ink });
-  page.drawText('Semnătura managerului', { x: managerX, y: signatureY - 18, font, size: 11, color: muted });
-  for (const x of [margin, managerX]) {
+  if (record.snapshot.requesterRole !== 'manager') {
+    page.drawText('De acord', { x: managerX, y: signatureY + 78, font, size: 11, color: ink });
+    page.drawText('Semnătura managerului', { x: managerX, y: signatureY - 18, font, size: 11, color: muted });
+  }
+  for (const x of record.snapshot.requesterRole === 'manager' ? [margin] : [margin, managerX]) {
     page.drawLine({ start: { x, y: signatureY }, end: { x: x + 190, y: signatureY }, thickness: 0.65, color: rule });
   }
   if (signature) drawEmployeeSignature(page, signature, margin + 3, signatureY + 4);
