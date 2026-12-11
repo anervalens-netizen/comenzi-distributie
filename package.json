@@ -124,6 +124,10 @@
     "@openai/agents-codex": "$@openai/agents-codex",
     "@openai/agents-core": "$@openai/agents-core",
     "@openai/agents-openai": "$@openai/agents-openai",
-    "@openai/agents-realtime": "$@openai/agents-realtime"
+    "@openai/agents-realtime": "$@openai/agents-realtime",
+    "tar": "8.1.7",
+    "@mapbox/node-pre-gyp": {
+      "tar": "7.5.24"
+    }
   }
 }
