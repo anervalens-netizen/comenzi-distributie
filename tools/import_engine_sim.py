@@ -9,6 +9,9 @@ import activation_projection
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 publication_possible=False
 
+class MailSourceRejected(ValueError):
+ """The immutable workbook failed a deterministic mail preview check."""
+
 def digest(path):
  with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
 
@@ -142,6 +145,8 @@ def run(request,stage_only=False):
   from business_import_stage import validate_private_stage
   validate_private_stage()
  job=request['job'];source=job['source'];action=request['action'];action_id=request['action_id']
+ mail=job.get('channel')=='mail'
+ rejection=MailSourceRejected if mail and action=='preview' else ValueError
  if str(uuid.UUID(job['id']))!=job['id'] or str(uuid.UUID(action_id))!=action_id:raise ValueError('Invalid operation ID')
  provider,internal,root,current,settings,raw_rules,rules,aliases,reference_digest=environment(job,request['mode']=='reconcile')
  if request['mode']=='reconcile':
@@ -160,15 +165,18 @@ def run(request,stage_only=False):
  path=folder/('source'+suffix)
  if path.is_symlink() or not path.is_file() or path.stat().st_size!=source['size'] or digest(path)!=source['sha256']:raise ValueError('Invalid frozen source')
  company='Vodafone' if job['kind']=='sim_activations_vodafone' else (job.get('payload') or {}).get('company','')
- if not internal and (not isinstance(company,str) or not company.strip() or company!=company.strip()):raise ValueError('Missing company')
- if suffix=='.xlsx':
-  period=metadata_period(path,'SIM' if internal else 'activari' if provider=='digi' else 'Detailed SIM')
-  if period is not None and period!=(start,end):raise ValueError('Workbook period mismatch')
- mail=job.get('channel')=='mail'
+ if not internal and (not isinstance(company,str) or not company.strip() or company!=company.strip()):raise rejection('Missing company')
+ if mail and (internal or suffix!='.xlsx'):raise rejection('Mail requires an operator workbook')
+ try:
+  if suffix=='.xlsx':
+   period=metadata_period(path,'SIM' if internal else 'activari' if provider=='digi' else 'Detailed SIM')
+   if period is not None and period!=(start,end):raise ValueError('Workbook period mismatch')
+  if mail:rows=mail_report_rows(path,provider,company,start,end)
+ except (ValueError,KeyError,zipfile.BadZipFile,ET.ParseError) as error:
+  if rejection is MailSourceRejected:raise MailSourceRejected('Invalid immutable mail workbook') from error
+  raise
  disposition=None
  if mail:
-  if internal or suffix!='.xlsx':raise ValueError('Mail requires an operator workbook')
-  rows=mail_report_rows(path,provider,company,start,end)
   with ro(current/'activations.sqlite') as c:disposition=mail_report_disposition(c,source,company,rows)
   if action=='commit' and disposition!='eligible':raise ValueError('Mail report is held by canonical coverage')
  if action=='preview':
@@ -212,7 +220,7 @@ def run(request,stage_only=False):
   provenance=('internal' if internal else 'operator',source_at,start,end,'' if internal else company)
   if prior and provider=='digi' and not internal and prior[4].casefold()==company.casefold():
    provenance=(*provenance[:4],prior[4])
-  if prior and tuple(prior)!=provenance:raise ValueError('Source provenance conflict')
+  if prior and tuple(prior)!=provenance:raise rejection('Source provenance conflict')
   return {'state':'ready','preview':{'provider':provider,'sourceKind':provenance[0],'sourceAt':source_at,**({'company':company} if not internal else {}),**digi_reconciliation,**({'mailDisposition':disposition} if mail else {}),'rows':count,'rowsWithIssues':issues,'observedStart':earliest,'observedEnd':latest,'alreadyImported':bool(prior),'generation':current.name,'rulesSha256':hashlib.sha256(raw_rules.encode()).hexdigest()}}
  if action!='commit':raise ValueError('Invalid action')
  preview=job.get('preview') or {}

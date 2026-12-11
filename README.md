@@ -488,7 +488,9 @@ rechecks the source revision before writing. A persistent local operation
 keeps the original UUID and exact confirmation across restarts. The engine
 retries transient preview failures on its existing action. If retries are
 exhausted, the original operation and workbook stay in private state for
-reconciliation. An uncertain commit stays held for receipt reconciliation.
+reconciliation. A definitive workbook rejection is recorded and the next
+mailbox scan can proceed. Temporary mail checks are retried in bounded
+batches. An uncertain commit stays held for receipt reconciliation.
 
 ## Activation ledger (development)
 

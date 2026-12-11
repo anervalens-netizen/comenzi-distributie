@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 import uuid
 
 import activation_mail_ingestion as worker
-from import_engine_sim import mail_report_disposition
+import business_import_stage as stage
+from import_engine_sim import MailSourceRejected, mail_report_disposition
 
 
 class MailCoverage(unittest.TestCase):
@@ -146,8 +147,56 @@ class Recovery(unittest.TestCase):
         self.assertFalse((self.root / 'outcomes.json').exists())
         self.client.commit.assert_not_called()
 
+    def test_definitive_mail_source_rejection_allows_mailbox_to_continue(self):
+        error = {'code': 'mail_source_rejected'}
+        self.client.status.return_value = {**self.ready, 'state': 'failed', 'error': error}
+        self.assertFalse(worker.advance(self.root, self.client, 'vodafone', self.op))
+        self.assertFalse((self.root / 'operation.json').exists())
+        self.assertEqual(worker.read_json(self.root / 'outcomes.json')[self.op['sha256']]['decision'], 'preview-rejected')
+        self.client.commit.assert_not_called()
+
+    def test_stage_classifies_only_definitive_mail_workbook_rejection(self):
+        context = {'jobId': self.op['id'], 'kind': self.client.kind,
+                   'actorId': self.client.actor, 'sourceHash': self.op['sha256']}
+        request = {'mode': 'execute', 'action': 'preview', 'job': self.ready}
+        with patch.object(stage, 'validate_private_stage', return_value=(self.root, context)):
+            with patch('import_engine_sim.run', side_effect=MailSourceRejected('incompatible workbook')):
+                result = stage.run(request)
+            self.assertEqual(result['state'], 'failed')
+            self.assertEqual(result['error']['code'], 'mail_source_rejected')
+            with patch('import_engine_sim.run', side_effect=OSError('temporary unavailable storage')):
+                with self.assertRaises(OSError):
+                    stage.run(request)
+
 
 class MailboxBatch(unittest.TestCase):
+    def test_mail_clock_offset_and_missing_key_defer_without_consuming_the_uid(self):
+        msg = email.message.EmailMessage()
+        msg['Received'] = 'by example.net; Mon, 05 Jan 2026 12:00:00 +0200'
+        msg['From'] = 'operator@example.net'
+        msg['Subject'] = 'Activari'
+        msg.set_content('Fictional workbook')
+        lines = msg.as_bytes(policy=email.policy.SMTP).splitlines()
+        client = Mock()
+        client.uidl.return_value = b'+OK', [b'1 offset-clock'], 0
+        client.top.return_value = b'+OK', lines, 0
+        client.list.return_value = b'+OK 300'
+        client.retr.return_value = b'+OK', lines, 0
+        now = dt.datetime.fromisoformat('2026-01-05T11:00:00+02:00')
+        config = {'operator': 'digi', 'start': '2026-01-01T00:00:00+02:00',
+                  'senders': {'operator@example.net'}, 'forwarders': set(), 'subject': 'activari'}
+        with tempfile.TemporaryDirectory() as work, patch.object(worker, 'mailbox', lambda: contextlib.nullcontext(client)):
+            state = Path(work)
+            fault = worker.RetryMail('signature-key-unavailable')
+            with patch.object(worker, 'authenticate', side_effect=fault) as authenticate, patch('builtins.print'):
+                self.assertIsNone(worker.scan(state, config, work, now))
+                authenticate.assert_not_called()
+                self.assertEqual(worker.read_json(state / 'deferred.json')['offset-clock']['attempts'], 1)
+                self.assertIsNone(worker.scan(state, config, work, now + dt.timedelta(hours=3)))
+                authenticate.assert_called_once()
+            self.assertEqual(worker.read_json(state / 'deferred.json')['offset-clock']['attempts'], 2)
+            self.assertNotIn('offset-clock', worker.read_json(state / 'seen.json'))
+
     def test_backlog_keeps_progress_past_rejected_mail(self):
         msg = email.message.EmailMessage()
         msg['Received'] = 'by example.net; Mon, 05 Jan 2026 10:00:00 +0200'

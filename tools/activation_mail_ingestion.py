@@ -41,6 +41,10 @@ class Held(Exception):
     """Only fixed diagnostic codes are allowed in the journal."""
 
 
+class RetryMail(Exception):
+    """A temporary mail check uses the bounded rescan schedule."""
+
+
 class TransportError(Exception):
     pass
 
@@ -102,11 +106,12 @@ def permitted(message, allowlist, subject):
 
 
 def dns_key(name, timeout=5):
+    import dns.exception
     import dns.resolver
     try:
         answers = dns.resolver.resolve(name.decode('ascii'), 'TXT', lifetime=timeout, search=False)
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
-        return None
+    except dns.exception.DNSException:
+        raise RetryMail('signature-key-unavailable') from None
     values = [b''.join(answer.strings) for answer in answers]
     return values[0] if len(values) == 1 else None
 
@@ -114,6 +119,7 @@ def dns_key(name, timeout=5):
 def signed_message(raw, message):
     import dkim
     domain = sender(message).rsplit('@', 1)[-1]
+    key_unavailable = False
     for index, value in enumerate(message.get_all('DKIM-Signature', [])):
         tags = dict(re.findall(r'(?:^|;)\s*([a-z]+)\s*=\s*([^;]*?)\s*(?=;|$)', str(value), re.I))
         covered = set(re.sub(r'\s', '', tags.get('h', '').lower()).split(':'))
@@ -122,8 +128,12 @@ def signed_message(raw, message):
         try:
             if dkim.DKIM(raw, minkey=2048).verify(idx=index, dnsfunc=dns_key):
                 return True
+        except RetryMail:
+            key_unavailable = True
         except dkim.DKIMException:
             continue
+    if key_unavailable:
+        raise RetryMail('signature-key-unavailable')
     return False
 
 
@@ -332,6 +342,9 @@ def advance(state, client, operator, op):
     if status in {'queued', 'running', 'committing', 'committed_refresh_pending'}:
         return True
     if status in {'failed', 'uncertain'} and op['phase'] == 'preview' and job.get('phase') == 'preview':
+        if status == 'failed' and (job.get('error') or {}).get('code') == 'mail_source_rejected':
+            finish(state, op, 'preview-rejected')
+            return False
         # The engine owns retries and the exact action receipt. It cannot
         # requeue a terminal preview through the public HTTP contract.
         raise Held('preview-requires-reconciliation')
@@ -410,7 +423,8 @@ def scan(state, config, temporary, now):
                 if received < first:
                     seen[uid] = now.isoformat()
                     continue
-                require(received <= now + dt.timedelta(minutes=5), 'receipt-in-future')
+                if received > now + dt.timedelta(minutes=5):
+                    raise RetryMail('receipt-in-future')
                 if examined >= MAX_CANDIDATES:
                     break
                 examined += 1

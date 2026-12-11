@@ -178,6 +178,10 @@ async function executeLockedPostgresImport(request:StagedImportRequest):Promise<
     if(!fresh){rmSync(directory,{recursive:true});({directory,context}=await prepareStage(request));}
     await runtime.database.read(async tx=>{await authority(tx);await assertSource(tx,context);});
     const result=await runStageProcess(directory,'business_import_stage.py',request,900,true) as StagedImportResult;
+    if(request.job.channel==='mail'&&result.state==='failed'&&result.error?.code==='mail_source_rejected'){
+      rmSync(directory,{recursive:true});
+      return result;
+    }
     if(result.state!=='ready'||!result.preview)throw Error('Private preview failed');
     await runtime.database.read(async tx=>{await authority(tx);await assertSource(tx,context);});
     if(request.job.channel==='mail'&&result.preview.mailDisposition!=='eligible'){
