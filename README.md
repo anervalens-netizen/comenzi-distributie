@@ -485,8 +485,10 @@ source hash, an older or same-cutoff workbook, or an extension that omits
 previous activation identities is held without publishing. Only a pinned
 eligible preview can be confirmed. The existing PostgreSQL publication fence
 rechecks the source revision before writing. A persistent local operation
-keeps the original UUID and exact confirmation across restarts. An uncertain
-commit remains held for receipt reconciliation.
+keeps the original UUID and exact confirmation across restarts. The engine
+retries transient preview failures on its existing action. If retries are
+exhausted, the original operation and workbook stay in private state for
+reconciliation. An uncertain commit stays held for receipt reconciliation.
 
 ## Activation ledger (development)
 

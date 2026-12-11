@@ -1,4 +1,6 @@
+import contextlib
 import copy
+import datetime as dt
 import email
 import email.policy
 from pathlib import Path
@@ -43,6 +45,16 @@ class MailCoverage(unittest.TestCase):
         rows = {'a': '2026-01-05'}
         self.assertEqual(mail_report_disposition(self.db, self.source, 'Example Two', rows), 'eligible')
 
+    def test_partial_browser_report_preserves_earlier_identities_and_applies_date_corrections(self):
+        self.db.executescript("""
+          INSERT INTO activation_imports VALUES
+          (2,'newer','complete','operator','Example','2026-01-01','2026-01-04','2026-01-05');
+          INSERT INTO activation_observations VALUES (2,'b','2026-01-04'),(2,'c','2026-01-04');
+        """)
+        rows = {'b': '2026-01-04', 'c': '2026-01-04', 'd': '2026-01-05'}
+        self.assertEqual(mail_report_disposition(self.db, self.source, 'Example', rows), 'partial')
+        self.assertEqual(mail_report_disposition(self.db, self.source, 'Example', {**rows, 'a': '2026-01-01'}), 'eligible')
+
 
 class WireAuthority(unittest.TestCase):
     def setUp(self):
@@ -79,6 +91,11 @@ class WireAuthority(unittest.TestCase):
         self.outer.add_attachment(self.original)
         self.assertEqual(worker.authenticate(self.outer.as_bytes(), self.outer, self.config),
                          ('example.xlsx', b'workbook bytes'))
+
+    def test_ambiguous_subject_is_rejected(self):
+        raw = b'Subject: Activari\r\n' + self.original.as_bytes(policy=email.policy.SMTP)
+        malformed = email.message_from_bytes(raw, policy=email.policy.default)
+        self.assertFalse(worker.permitted(malformed, self.config['senders'], self.config['subject']))
 
 
 class Recovery(unittest.TestCase):
@@ -119,6 +136,48 @@ class Recovery(unittest.TestCase):
         self.assertFalse(worker.advance(self.root, self.client, 'vodafone', self.op))
         self.assertEqual(worker.read_json(self.root / 'outcomes.json')[self.op['sha256']]['decision'], 'duplicate')
         self.client.commit.assert_not_called()
+
+    def test_noncommitting_engine_failure_preserves_workbook(self):
+        self.client.status.return_value = {**self.ready, 'state': 'failed'}
+        with self.assertRaisesRegex(worker.Held, 'preview-requires-reconciliation'):
+            worker.advance(self.root, self.client, 'vodafone', self.op)
+        self.assertEqual(worker.read_json(self.root / 'operation.json'), self.op)
+        self.assertEqual((self.root / 'pending.xlsx').read_bytes(), self.bytes)
+        self.assertFalse((self.root / 'outcomes.json').exists())
+        self.client.commit.assert_not_called()
+
+
+class MailboxBatch(unittest.TestCase):
+    def test_backlog_keeps_progress_past_rejected_mail(self):
+        msg = email.message.EmailMessage()
+        msg['Received'] = 'by example.net; Mon, 05 Jan 2026 10:00:00 +0200'
+        msg['From'] = 'operator@example.net'
+        msg['Subject'] = 'Activari'
+        msg.set_content('Fictional workbook')
+        lines = msg.as_bytes(policy=email.policy.SMTP).splitlines()
+        client = Mock()
+        max_mail = worker.MAX_CANDIDATES + 1
+        client.uidl.return_value = b'+OK', [f'{n} item-{n}'.encode() for n in range(1, max_mail + 1)], 0
+        client.top.return_value = b'+OK', lines, 0
+        client.list.return_value = b'+OK 300'
+        client.retr.return_value = b'+OK', lines, 0
+        now = dt.datetime.fromisoformat('2026-01-05T11:00:00+02:00')
+        config = {'operator': 'digi', 'start': '2026-01-01T00:00:00+02:00',
+                  'senders': {'operator@example.net'}, 'forwarders': set(), 'subject': 'activari'}
+        with tempfile.TemporaryDirectory() as work, patch.object(worker, 'mailbox', lambda: contextlib.nullcontext(client)):
+            state = Path(work)
+            with patch.object(worker, 'authenticate', side_effect=worker.Held('original-signature-unverified')), patch('builtins.print'):
+                self.assertIsNone(worker.scan(state, config, work, now))
+            self.assertEqual(len(worker.read_json(state / 'seen.json')), worker.MAX_CANDIDATES)
+            self.assertFalse((state / 'cursor.json').exists())
+            metadata = dict(filename='example.xlsx', sha256=worker.digest(b'fictional'), size=9,
+                            date_start='2026-01-01', date_end='2026-01-04', source_at='2026-01-05',
+                            count=1, company='Example')
+            with patch.object(worker, 'authenticate', return_value=('example.xlsx', b'fictional')), patch.object(
+                    worker, 'inspect_workbook', return_value=(metadata, b'fictional')):
+                op = worker.scan(state, config, work, now)
+            self.assertEqual(op['sha256'], worker.digest(b'fictional'))
+            self.assertEqual(worker.read_json(state / 'cursor.json')['latest_uid'], f'item-{max_mail}')
 
 
 if __name__ == '__main__':

@@ -32,6 +32,7 @@ TZ = ZoneInfo('Europe/Bucharest')
 MAX_FILE = 8 * 1024 * 1024
 MAX_SCAN = 250
 MAX_CANDIDATES = 25
+MAX_MAIL_RETRIES = 3
 VODAFONE_FILENAME = re.compile(r'(\d{4}-\d{2}-\d{2}) Activari Zilnice - (.+)\.xlsx', re.I)
 SHA256 = re.compile(r'[a-f0-9]{64}')
 
@@ -92,14 +93,20 @@ def sender(message):
 
 
 def permitted(message, allowlist, subject):
-    actual = normalized(str(message.get('Subject', ''))).strip()
+    subjects = message.get_all('Subject', [])
+    if len(subjects) != 1:
+        return False
+    actual = normalized(str(subjects[0])).strip()
     actual = re.sub(r'^(?:(?:fw|fwd|re):\s*)+', '', actual)
     return sender(message) in allowlist and actual == subject
 
 
 def dns_key(name, timeout=5):
     import dns.resolver
-    answers = dns.resolver.resolve(name.decode('ascii'), 'TXT', lifetime=timeout, search=False)
+    try:
+        answers = dns.resolver.resolve(name.decode('ascii'), 'TXT', lifetime=timeout, search=False)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return None
     values = [b''.join(answer.strings) for answer in answers]
     return values[0] if len(values) == 1 else None
 
@@ -324,9 +331,10 @@ def advance(state, client, operator, op):
         return False
     if status in {'queued', 'running', 'committing', 'committed_refresh_pending'}:
         return True
-    if status == 'failed' and op['phase'] == 'preview' and job.get('phase') == 'preview':
-        finish(state, op, 'preview-rejected')
-        return False
+    if status in {'failed', 'uncertain'} and op['phase'] == 'preview' and job.get('phase') == 'preview':
+        # The engine owns retries and the exact action receipt. It cannot
+        # requeue a terminal preview through the public HTTP contract.
+        raise Held('preview-requires-reconciliation')
     require(status == 'ready' and job.get('phase') == 'preview', 'operation-requires-reconciliation')
     preview = job.get('preview') or {}
     decision = preview.get('mailDisposition')
@@ -372,17 +380,24 @@ def scan(state, config, temporary, now):
     first = max(dt.datetime.fromisoformat(config['start']), now - dt.timedelta(days=45))
     seen = {key: value for key, value in seen.items() if dt.datetime.fromisoformat(value) >= first}
     outcomes = read_json(state / 'outcomes.json', {})
+    deferred_path = state / 'deferred.json'
+    deferred = read_json(deferred_path, {})
     candidates = []
     cursor_path = state / 'cursor.json'
     cursor = read_json(cursor_path, {}).get('latest_uid')
     with mailbox() as client:
         _, ids, _ = client.uidl()
-        ids = [row.decode('ascii').split(maxsplit=1) for row in ids]
-        if len(ids) > MAX_SCAN and cursor:
-            require(any(uid == cursor or uid in seen for _, uid in ids[-MAX_SCAN:]), 'mail-window-gap')
+        ids = sorted((row.decode('ascii').split(maxsplit=1) for row in ids), key=lambda entry: int(entry[0]))
+        current_uids = {uid for _, uid in ids}
+        deferred = {key: item for key, item in deferred.items() if key in current_uids}
+        # If the server expired our cursor, start at the oldest retained item.
+        # The seen map, time gate and canonical hash prevent duplicate effects.
+        start = next((i + 1 for i, (_, uid) in enumerate(ids) if uid == cursor), 0)
+        batch = ids[start:start + MAX_SCAN]
         examined = 0
-        for number, uid in reversed(ids[-MAX_SCAN:]):
-            if uid in seen:
+        for number, uid in reversed(batch):
+            waiting = deferred.get(uid)
+            if uid in seen or waiting and dt.datetime.fromisoformat(waiting['retry_at']) > now:
                 continue
             number = int(number)
             _, lines, _ = client.top(number, 0)
@@ -390,14 +405,15 @@ def scan(state, config, temporary, now):
             if not permitted(envelope, config['senders'] | config['forwarders'], config['subject']):
                 seen[uid] = now.isoformat()
                 continue
-            examined += 1
-            require(examined <= MAX_CANDIDATES, 'mail-candidate-limit')
             try:
                 received = wire_date(envelope)
                 if received < first:
                     seen[uid] = now.isoformat()
                     continue
                 require(received <= now + dt.timedelta(minutes=5), 'receipt-in-future')
+                if examined >= MAX_CANDIDATES:
+                    break
+                examined += 1
                 require(0 < int(client.list(number).split()[-1]) <= MAX_FILE * 2, 'message-too-large')
                 _, lines, _ = client.retr(number)
                 raw = b'\r\n'.join(lines) + b'\r\n'
@@ -413,25 +429,50 @@ def scan(state, config, temporary, now):
                 else:
                     candidates.append((op, content, uid))
             except Held as error:
+                seen[uid] = now.isoformat()
                 print('held=' + str(error), flush=True)
             except Exception:
+                attempts = (deferred.get(uid) or {}).get('attempts', 0) + 1
+                if attempts < MAX_MAIL_RETRIES:
+                    deferred[uid] = {'attempts': attempts, 'retry_at': (now + dt.timedelta(hours=3)).isoformat()}
+                else:
+                    seen[uid] = now.isoformat()
                 print('held=invalid-or-unavailable-mail-source', flush=True)
-    write_json(seen_path, seen)
-    if ids:
-        write_json(cursor_path, {'latest_uid': ids[-1][1]})
+    for uid in seen.keys() & deferred.keys():
+        del deferred[uid]
+    write_json(deferred_path, deferred)
+
+    def save_progress():
+        write_json(seen_path, seen)
+        # Never advance beyond an unprocessed item, including one deferred
+        # after a temporary error or left by the bounded candidate scan.
+        through = None
+        for _, uid in batch:
+            if uid not in seen:
+                break
+            through = uid
+        if through is not None:
+            write_json(cursor_path, {'latest_uid': through})
+
     if not candidates:
+        save_progress()
         return None
     candidates.sort(key=lambda result: result[0]['date_end'], reverse=True)
     op, content, uid = candidates[0]
-    require(not any(other['date_end'] == op['date_end'] and other['sha256'] != op['sha256']
-                    for other, _, _ in candidates), 'same-cutoff-conflict')
+    same_cutoff = [other_uid for other, _, other_uid in candidates if other['date_end'] == op['date_end']]
+    if any(other['date_end'] == op['date_end'] and other['sha256'] != op['sha256']
+           for other, _, _ in candidates):
+        for other_uid in same_cutoff:
+            seen[other_uid] = now.isoformat()
+        save_progress()
+        raise Held('same-cutoff-conflict')
     provider = config['operator']
     op.update(id=str(uuid.uuid5(uuid.NAMESPACE_URL, provider + '-operator|' +
                '|'.join(op[key] for key in ('sha256', 'date_start', 'date_end', 'source_at')))), phase='preview')
     durable_write(state / 'pending.xlsx', content)
     write_json(state / 'operation.json', op)
     seen[uid] = now.isoformat()
-    write_json(seen_path, seen)
+    save_progress()
     return op
 
 

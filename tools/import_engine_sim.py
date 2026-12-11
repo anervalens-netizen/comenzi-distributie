@@ -110,13 +110,20 @@ def mail_report_disposition(db, source, company, rows):
    ORDER BY period_end DESC,source_at DESC,id''',(company,start,end)).fetchall()
  if not previous:return 'eligible'
  cutoff=previous[0][2]
- if cutoff>end or previous[0][3]>as_of:return 'older'
+ if cutoff>end or max(item[3] for item in previous)>as_of:return 'older'
  if cutoff==end:return 'same-cutoff'
- for ident,prior_start,prior_end,prior_date in previous:
-  if prior_end!=cutoff or prior_date!=previous[0][3]:break
+ canonical={}
+ for ident,prior_start,_,observed_at in previous:
   if prior_start<start:return 'partial'
   observations=db.execute('SELECT serial,activation_date FROM activation_observations WHERE import_id=?',(ident,))
-  if any(rows.get(serial)!=day for serial,day in observations):return 'partial'
+  for serial,day in observations:
+   saved=canonical.get(serial)
+   if saved is None or observed_at>saved[0]:
+    canonical[serial]=(observed_at,{day})
+   elif observed_at==saved[0]:
+    saved[1].add(day)
+ for serial,(_,days) in canonical.items():
+  if len(days)!=1 or serial not in rows or rows[serial] not in days:return 'partial'
  return 'eligible'
 
 def mail_report_rows(path,provider,company,start,end):
