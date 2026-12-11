@@ -91,6 +91,7 @@ python3 -W error::ResourceWarning tools/test_digi_operator.py
 python3 -W error::ResourceWarning tools/test_activation_chronology.py
 python3 -W error::ResourceWarning tools/test_activation_job.py
 python3 -W error::ResourceWarning tools/test_import_engine_sim.py
+python3 -W error::ResourceWarning tools/test_activation_mail_ingestion.py
 node tools/test-import-engine-api.mjs
 node tools/test-import-engine-stock.mjs
 node tools/test-import-executor-lock.mjs

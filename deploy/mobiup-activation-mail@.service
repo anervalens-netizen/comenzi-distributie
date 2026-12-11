@@ -1,0 +1,30 @@
+[Unit]
+Description=Comenzi operator activation mail import (%i)
+After=network-online.target mobiup-comenzi-distributie.service mobiup-comenzi-import-worker.service
+Wants=network-online.target
+ConditionPathExists=/etc/mobiup-activation-mail/%i/config.json
+
+[Service]
+Type=oneshot
+User=mobiup-activation-mail-%i
+Group=mobiup-activation-mail-%i
+StateDirectory=mobiup-activation-mail-%i
+StateDirectoryMode=0700
+RuntimeDirectory=mobiup-activation-mail-%i
+RuntimeDirectoryMode=0700
+Environment=PYTHONPATH=/usr/local/lib/mobiup-activation-mail/vendor
+Environment=MOBIUP_ACTIVATION_MAIL_CONFIG=/etc/mobiup-activation-mail/%i/config.json
+EnvironmentFile=/etc/mobiup-activation-mail/%i/mailbox.env
+LoadCredential=application-password:/etc/mobiup-activation-mail/%i/application-password
+LoadCredential=mailbox-password:/etc/mobiup-activation-mail/%i/mailbox-password
+ExecStart=/usr/bin/python3 -B /opt/Mobiup/comenzi-distributie/runtime/current/activation_mail_ingestion.py %i
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

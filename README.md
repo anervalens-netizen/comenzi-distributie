@@ -454,6 +454,40 @@ See [offline CRM location repair](tools/CRM_LOCATION_REPAIR.md) for backup-verif
 county overrides and evidence-preserving aliases. Historical payloads remain immutable;
 existing history screens do not combine activity across retired aliases.
 
+### Scheduled operator mail imports
+
+Comenzi can accept activation workbooks through the existing import journal
+with `MOBIUP_ACTIVATION_MAIL_ENABLED=1`. The two reserved application accounts
+`service.activation.mail.vodafone` and `service.activation.mail.digi` each use
+a separate secret and an assigned manager identity with an empty portfolio. They can submit, read and confirm only their own operator's
+mail jobs. The Node application must use the PostgreSQL business backend for
+the worker's verified receipt.
+
+Install the `mobiup-activation-mail@.service` and timer templates with one
+instance per operator. Provide separate system accounts
+`mobiup-activation-mail-vodafone` and `mobiup-activation-mail-digi`. The timers
+run hourly on weekdays from 10:00 through 18:00 in Europe/Bucharest. Provide
+DKIM, DNS and Office document decryption dependencies in the root-managed
+worker Python path. Keep the instance's `mailbox.env`, credential files and
+`config.json` in its private configuration directory. The environment
+contains `CHECK_POP_HOST`, `CHECK_POP_PORT` and `POP3_USERNAME`. The JSON
+contains `operator`, the loopback `application_url`, `company`, a
+timezone-aware ISO `start`, the exact report `subject` without forwarding prefixes, and exact
+`senders` and optional `forwarders` address allowlists. Vodafone also needs
+a `workbook_company` filename label and a `workbook-password` credential in
+an instance drop-in.
+
+The worker verifies an aligned DKIM signature covering the original message
+and workbook. A Digi forward requires an allowed, signed forwarder and a
+separately signed original attached as a message. The import preview compares
+each authenticated workbook with canonical operator coverage. A matching
+source hash, an older or same-cutoff workbook, or an extension that omits
+previous activation identities is held without publishing. Only a pinned
+eligible preview can be confirmed. The existing PostgreSQL publication fence
+rechecks the source revision before writing. A persistent local operation
+keeps the original UUID and exact confirmation across restarts. An uncertain
+commit remains held for receipt reconciliation.
+
 ## Activation ledger (development)
 
 The separate activation database and offline XLSX importer are documented in

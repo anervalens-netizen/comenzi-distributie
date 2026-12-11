@@ -6,6 +6,7 @@ import {importAuthorization} from './import-write-authorization';
 import {withBusinessImportAuthorization} from './business-import-authorization';
 import {fail,jsonBody,requireManager,response} from './server';
 import {importCatalog} from './import-catalog';
+import {activationMailKind,isActivationMailIdentity} from './activation-mail-authority';
 import type {User} from './types';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -27,8 +28,8 @@ async function engine(path:string,method='GET',body?:unknown){
  if(!res.ok)fail(res.status>=400&&res.status<500?res.status:503,'Serviciul de import a refuzat cererea. Verifică jurnalul.');
  return data as {job?:EngineJob;jobs?:EngineJob[];next_cursor?:string};
 }
-type EngineJob={actor?:{id?:string};kind?:string;[key:string]:unknown};
-function actor(user:User){return {id:user.id,label:user.name,type:process.env.MOBIUP_EVA_USER_ID===user.id?'service' as const:'human' as const};}
+type EngineJob={actor?:{id?:string};kind?:string;channel?:string;[key:string]:unknown};
+function actor(user:User){return {id:user.id,label:user.name,type:isActivationMailIdentity(user)||process.env.MOBIUP_EVA_USER_ID===user.id?'service' as const:'human' as const};}
 function canSee(user:User,job:EngineJob){return user.managerScope==='global'||job.actor?.id===user.id;}
 function sourceHeader(req:Request,name:string){return (req.headers.get('X-Import-'+name)||'').trim();}
 async function lockAdmission(folder:string){
@@ -45,12 +46,13 @@ export async function importsCatalog(_req:Request,user:User){requireManager(user
 export async function importsJobs(req:Request,user:User){
  requireManager(user);
  if(req.method==='GET'){
+  if(isActivationMailIdentity(user))fail(403,'Canal de import neautorizat.');
   const query=new URL(req.url).searchParams;const allowed=new URLSearchParams();for(const k of ['limit','before','kind'])if(query.has(k))allowed.set(k,query.get(k)!);
   const data=await engine('/v1/jobs?'+allowed.toString());return response({...data,jobs:(data.jobs||[]).filter(j=>canSee(user,j))});
  }
  const id=sourceHeader(req,'Id').toLowerCase(),kind=sourceHeader(req,'Kind'),entry=importCatalog.find(x=>x.id===kind);
  if(!uuid.test(id)||!entry)fail(400,'ID sau tip de import invalid.');
- if(kind.startsWith('sim_')&&user.managerScope!=='global')fail(403,'Importul SIM necesită acces de manager global.');
+ if(kind.startsWith('sim_')&&user.managerScope!=='global'&&activationMailKind(user)!==kind)fail(403,'Importul SIM necesită acces de manager global.');
  let filename='';try{filename=decodeURIComponent(sourceHeader(req,'Filename'));}catch{fail(400,'Nume de fișier invalid.');}
  if(!filename||filename.length>250||/[\\/]/.test(filename)||filename.split('').some(c=>c.charCodeAt(0)<32)||!entry.extensions.some(ext=>filename.toLowerCase().endsWith(ext)))fail(400,'Nume sau extensie de fișier invalidă.');
  const extension=entry.extensions.find(ext=>filename.toLowerCase().endsWith(ext))!;
@@ -59,7 +61,10 @@ export async function importsJobs(req:Request,user:User){
  // must never depend on a browser-entered company name.
  const company=kind==='sim_activations_vodafone'?'Vodafone':suppliedCompany;
  if(!/^[0-9a-f]{64}$/.test(hash)||!date(start)||!date(end)||start>end||sourceAt&&!date(sourceAt)||('requires_source_at' in entry&&!sourceAt)||('requires_company' in entry&&!company)||company.length>200)fail(400,'Metadate de import invalide.');
- const channel=sourceHeader(req,'Channel')||'browser';if(channel!=='browser'&&(channel!=='eva'||!process.env.MOBIUP_EVA_USER_ID||user.id!==process.env.MOBIUP_EVA_USER_ID))fail(403,'Canal de import neautorizat.');
+ const channel=sourceHeader(req,'Channel')||'browser';
+ if(channel==='mail'||isActivationMailIdentity(user)){
+  if(channel!=='mail'||activationMailKind(user)!==kind||extension!=='.xlsx')fail(403,'Canal de import neautorizat.');
+ }else if(channel!=='browser'&&(channel!=='eva'||!process.env.MOBIUP_EVA_USER_ID||user.id!==process.env.MOBIUP_EVA_USER_ID))fail(403,'Canal de import neautorizat.');
  const {root}=config(),folder=join(root,'import-engine-spool');await mkdir(folder,{recursive:true,mode:0o700});
  if(!(await lstat(folder)).isDirectory()||(await lstat(folder)).isSymbolicLink())fail(503,'Directorul pentru importuri nu este valid.');
  const unlock=await lockAdmission(folder);
@@ -96,6 +101,10 @@ export async function importsJobs(req:Request,user:User){
 export async function importsJob(req:Request,user:User,id:string,part?:string){
  requireManager(user);if(!uuid.test(id))fail(400,'Import invalid.');const current=await engine('/v1/jobs/'+id);const job=current.job;
  if(!job||!canSee(user,job))fail(404,'Importul nu a fost găsit.');
+ if(isActivationMailIdentity(user)&&(
+    job.actor?.id!==user.id||job.kind!==activationMailKind(user)||job.channel!=='mail'||
+    (req.method==='POST'?part!=='commit':req.method!=='GET'||part!==undefined)
+ ))fail(404,'Importul nu a fost găsit.');
  if(req.method==='GET'&&(!part||part==='preview'))return response(current);
  if(req.method==='POST'&&part==='preview'){
   if(job.actor?.id!==user.id)fail(403,'Previzualizarea poate fi modificată doar de autor.');
@@ -107,8 +116,12 @@ export async function importsJob(req:Request,user:User,id:string,part?:string){
  }
  if(req.method==='POST'&&part==='commit'){
   if(job.actor?.id!==user.id)fail(403,'Importul poate fi confirmat doar de autor.');
-  if(String(job.kind).startsWith('sim_')&&user.managerScope!=='global')fail(403,'Importul SIM necesită acces de manager global.');
+  if(String(job.kind).startsWith('sim_')&&user.managerScope!=='global'&&activationMailKind(user)!==job.kind)fail(403,'Importul SIM necesită acces de manager global.');
   const body=await jsonBody(req);if(typeof body.preview_hash!=='string'||!body.options||typeof body.options!=='object'||Array.isArray(body.options))fail(400,'Confirmare invalidă.');
+  if(isActivationMailIdentity(user)){
+   if(Object.keys(body.options).length)fail(400,'Confirmare invalidă.');
+   if((job.preview as {mailDisposition?:string}|undefined)?.mailDisposition!=='eligible')fail(409,'Raportul nu este eligibil pentru publicare automată.');
+  }
   await withBusinessImportAuthorization(req,user,()=>{});
   return response(await engine('/v1/jobs/'+id+'/commit','POST',{preview_hash:body.preview_hash,options:body.options,actor:actor(user),authorization:importAuthorization(req,user)}),202);
  }

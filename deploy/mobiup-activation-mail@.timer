@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll Comenzi operator activation mail (%i)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 10..18:00:00 Europe/Bucharest
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

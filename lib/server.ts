@@ -1,3 +1,4 @@
+import {activationMailRequestAllowed,isActivationMailIdentity} from './activation-mail-authority';
 import {parseWeeklyLimit} from './weekly-order-limit';
 import {canViewActivations} from './activation-access';
 import { captureError } from "./error-reporting";
@@ -71,10 +72,12 @@ export async function currentUser(req: Request) {
     const tokenHash=sha256(token),session=await businessApplication().accounts.readSession(tokenHash);
     const context=requestIdentity.getStore();
     if(context)context.identity=session?{userId:session.user.id,tokenHash}:undefined;
-    return session?businessUser(session.user):null;
+    const user=session?businessUser(session.user):null;
+    return user&&isActivationMailIdentity(user)&&!activationMailRequestAllowed(req,user)?null:user;
   }
   const row=await db().prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').bind(sha256(token),Date.now()).first<Record<string,unknown>>();
-  return row?userView(row):null;
+  const user=row?userView(row):null;
+  return user&&isActivationMailIdentity(user)&&!activationMailRequestAllowed(req,user)?null:user;
 }
 export async function refreshSession(req: Request) {
   const token=sessionToken(req);
