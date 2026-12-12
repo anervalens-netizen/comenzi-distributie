@@ -193,12 +193,11 @@ def main():
     parser.add_argument('--rows', type=int, default=4000, help='Rows of the measured import')
     parser.add_argument('--history', type=int, default=3, help='Number of historical imports')
     parser.add_argument('--history-rows', type=int, default=4000, help='Rows per historical import')
-    parser.add_argument('--clean', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
     base = args.base.resolve()
-    if args.clean and base.exists():
-        shutil.rmtree(base)
+    if base.exists() and any(base.iterdir()):
+        parser.error("Use an empty fixture directory")
     projection = base / 'projection'
     sources = base / 'sources'
     projection.mkdir(parents=True, exist_ok=True)

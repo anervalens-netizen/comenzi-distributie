@@ -13,7 +13,7 @@
 // harness inside its own scratch directory.
 import {build} from './test-node-bundle.mjs';
 import {createHash, randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
@@ -32,7 +32,13 @@ const historyRows=Number(option('history-rows','4000'));
 const kind=option('kind','sim_sales_vodafone');
 const label=option('label','run');
 const out=option('out','');
-const base=resolve(option('base',join(root,'work','business-import-phases')));
+const parent=resolve(option('base',join(root,'work','business-import-phases')));
+const reuse=flag('reuse-fixture');
+mkdirSync(parent,{recursive:true,mode:0o700});
+const base=mkdtempSync(join(parent,'run-'));
+const fixtureDir=reuse?parent:base;
+const bundleFile=join(tools,'.business-import-phases.'+randomUUID()+'.bundle.mjs');
+let preserve=false;
 const postgresBin=option('postgres-bin','');
 const keep=flag('keep');
 
@@ -42,7 +48,7 @@ function processIo(){
   const counters={};
   try{
     for(const line of readFileSync('/proc/self/io','utf8').split('\n')){
-      const [key,,value]=line.partition(':');
+      const [key,value='']=line.split(':',2);
       if(value!=='')counters[key.trim()]=Number(value.trim());
     }
   }catch{/* the platform does not expose process counters */ }
@@ -57,22 +63,22 @@ function deltaIo(before,after){
 
 function buildFixture(reuse){
   const script=join(tools,'business_import_phase_fixture.py');
-  const state=join(base,'state.json');
-  if(reuse&&existsSync(state)){
+  const state=join(fixtureDir,'state.json');
+  if(reuse){
     // A built fixture is an input, not a measurement: the same projection and
     // the same source make the before and the after run comparable.
     const previous=JSON.parse(readFileSync(state,'utf8'));
-    return {source:join(base,'sources','measured.xlsx'),sourceSha256:previous.sourceSha256,
-      sourceBytes:statSync(join(base,'sources','measured.xlsx')).size};
+    return {source:join(fixtureDir,'sources','measured.xlsx'),sourceSha256:previous.sourceSha256,
+      sourceBytes:statSync(join(fixtureDir,'sources','measured.xlsx')).size};
   }
   const result=spawnSync('python3',[script,'--base',base,'--rows',String(rows),'--history',String(history),
-    '--history-rows',String(historyRows),'--clean'],{cwd:root,encoding:'utf8',maxBuffer:64*1024*1024});
+    '--history-rows',String(historyRows)],{cwd:root,encoding:'utf8',maxBuffer:64*1024*1024});
   if(result.status!==0)throw Error('Fixture build failed: '+result.stderr);
   return JSON.parse(result.stdout);
 }
 
 async function bundle(){
-  const outfile=join(tools,'.business-import-phases.bundle.mjs');
+  const outfile=bundleFile;
   const stateModule=JSON.stringify(join(tools,'..','lib','business-source-state.ts'));
   const fixtures={
     './business-projection-node':'export async function getBusinessProjection(){return globalThis.__phaseFixture.projection;}',
@@ -100,20 +106,21 @@ function startPostgres(directory){
   }
   const data=join(directory,'data');
   mkdirSync(directory,{recursive:true,mode:0o700});
-  // A previous cluster of the same scratch directory is not reused.
-  rmSync(data,{recursive:true,force:true});
+
   const init=spawnSync(initdb,['-D',data,'-U','bench','--auth=trust','-E','UTF8'],{encoding:'utf8'});
   if(init.status!==0)throw Error('Isolated PostgreSQL initdb failed: '+init.stderr);
   // The socket directory must stay short; the cluster data stays in the scratch tree.
-  const socket='/tmp/pg-phase-'+process.pid;
-  mkdirSync(socket,{recursive:true,mode:0o700});
-  const port=55432+(process.pid%200);
+  const socket=mkdtempSync('/tmp/pg-phase-');
+  const port=55432;
+  preserve=true;
   const start=spawnSync(join(binaries,'pg_ctl'),['-D',data,'-l',join(directory,'postgres.log'),
-    '-o',`-p ${port} -k ${socket} -c listen_addresses=127.0.0.1`,'start'],{encoding:'utf8'});
+    '-o',`-p ${port} -k ${socket} -c listen_addresses=''`,'start'],{encoding:'utf8'});
   if(start.status!==0)throw Error('Isolated PostgreSQL start failed: '+start.stdout+start.stderr);
-  rmSync(socket,{recursive:true,force:true});
-  return {binaries,data,directory,port,stop(){
-    spawnSync(join(binaries,'pg_ctl'),['-D',data,'-m','immediate','stop'],{encoding:'utf8'});
+  return {binaries,data,directory,port,socket,stop(){
+    const stopped=spawnSync(join(binaries,'pg_ctl'),['-D',data,'-m','fast','stop'],{encoding:'utf8'});
+    if(stopped.status!==0)throw Error('PostgreSQL stop unconfirmed, preserving '+base);
+    preserve=false;
+    rmSync(socket,{recursive:true});
   }};
 }
 
@@ -160,9 +167,9 @@ function tableDigest(path,tables){
 }
 
 async function main(){
-  const fixture=buildFixture(flag('reuse-fixture'));
-  const projection=join(base,'projection');
-  const state=JSON.parse(readFileSync(join(base,'state.json'),'utf8'));
+  const fixture=buildFixture(reuse);
+  const projection=join(fixtureDir,'projection');
+  const state=JSON.parse(readFileSync(join(fixtureDir,'state.json'),'utf8'));
   const input=join(base,'input');
   mkdirSync(input,{recursive:true,mode:0o700});
   const dataRoot=join(base,'data');
@@ -179,11 +186,11 @@ async function main(){
   process.env.MOBIUP_DATA_DIR=dataRoot;
   // The stage directory belongs to this harness: an earlier run must not
   // occupy the stage admission budget of the next one.
-  rmSync(join(base,'stages'),{recursive:true,force:true});
+
   process.env.MOBIUP_PG_PROJECTION_DIR=join(base,'stages');
   process.env.MOBIUP_DATABASE_ENGINE='postgresql';
   globalThis.__phaseFixture={projection:{directory:projection,state},state};
-  const bundleFile=await bundle();
+  await bundle();
   const api=await import(pathToFileURL(bundleFile));
   const phases=[];
   // A failing stage process hides the child's reason; the harness repeats the
@@ -261,7 +268,7 @@ async function main(){
       client=null;
     }
     if(postgres&&postgres.port){
-      client=new pg.Client({host:'127.0.0.1',port:postgres.port,user:'bench',database:'postgres'});
+      client=new pg.Client({host:postgres.socket,port:postgres.port,user:'bench',database:'postgres'});
       await client.connect();
       await prepareSchemas(client,state);
     }
@@ -293,12 +300,18 @@ async function main(){
   }finally{
     if(client)await client.end().catch(()=>{});
     if(postgres)postgres.stop();
-    rmSync(bundleFile,{force:true});
+
     if(previous.data===undefined)delete process.env.MOBIUP_DATA_DIR;else process.env.MOBIUP_DATA_DIR=previous.data;
     if(previous.projection===undefined)delete process.env.MOBIUP_PG_PROJECTION_DIR;else process.env.MOBIUP_PG_PROJECTION_DIR=previous.projection;
     if(previous.engine===undefined)delete process.env.MOBIUP_DATABASE_ENGINE;else process.env.MOBIUP_DATABASE_ENGINE=previous.engine;
-    if(!keep)rmSync(base,{recursive:true,force:true});
+
   }
 }
 
-await main();
+try {
+  await main();
+} finally {
+  rmSync(bundleFile,{force:true});
+  if(keep || preserve)console.error('Retained run directory: '+base);
+  else rmSync(base,{recursive:true,force:true});
+}

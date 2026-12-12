@@ -685,7 +685,7 @@ copies, the typed delta between the snapshot and the calculated result, and the
 PostgreSQL publication of that delta. The first three phases scale with the size
 of the projected ledger, the publication with the number of changed rows.
 
-`python3 tools/bench-business-import-phases.mjs --rows 18000 --history 6`
+`node tools/bench-business-import-phases.mjs --rows 18000 --history 6`
 measures the four phases separately on an isolated synthetic fixture and prints
 one canonical digest of the semantic result. `python3
 tools/test-business-import-phases.mjs` freezes that digest, so an optimization

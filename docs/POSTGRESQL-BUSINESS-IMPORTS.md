@@ -102,3 +102,12 @@ The private calculation writes its own phase trace when `MOBIUP_IMPORT_TRACE=1`
 is set: the stage copy, the parse and write of the source, the reconciliation,
 the facts rebuild, the verification, the report and the publication. The trace
 holds phase names, durations and process counters only.
+
+### Benchmark isolation
+
+Run the benchmark with Node. Each invocation creates a private subdirectory of
+`--base` and cleans only its own files. With `--keep`, stderr reports the
+directory to pass to a subsequent `--reuse-fixture --base <directory>` run.
+Fixture generation requires an empty directory. PostgreSQL publication uses a
+private Unix socket and a disposable cluster when server binaries are available.
+If shutdown cannot be verified, inspect the retained directory before cleanup.
