@@ -110,4 +110,10 @@ Run the benchmark with Node. Each invocation creates a private subdirectory of
 directory to pass to a subsequent `--reuse-fixture --base <directory>` run.
 Fixture generation requires an empty directory. PostgreSQL publication uses a
 private Unix socket and a disposable cluster when server binaries are available.
+Specify a server directory with `--postgres-bin`, or supply initdb, postgres
+and pg_ctl together via PATH. Without a local server the publication is
+explicitly reported as skipped. For the synthetic Vodafone case, the harness
+loads historical ledger, report and Focus rows before timing the delta. After
+commit it compares each table with the calculated SQLite result, counting
+duplicate rows. These two steps are outside the publication measurement.
 If shutdown cannot be verified, inspect the retained directory before cleanup.

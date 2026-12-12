@@ -95,15 +95,14 @@ async function bundle(){
 }
 
 function startPostgres(directory){
-  const binaries=postgresBin||resolve(process.env.HOME,'.local','share','mise','installs','postgres','17.12','bin');
-  const initdb=join(binaries,'initdb');
-  if(!existsSync(initdb)){
-    // A host without a local PostgreSQL measures the other three phases and
-    // reports the publication phase as not measured.
-    const probe=spawnSync('initdb',['--version'],{encoding:'utf8'});
-    if(probe.status!==0)return null;
-    return {binaries:'',data:'',directory,port:0,stop(){}};
+  const preferred=resolve(process.env.HOME||'.','.local','share','mise','installs','postgres','17.12','bin');
+  const binaries=(postgresBin?[resolve(postgresBin)]:[preferred,...(process.env.PATH||'').split(':').filter(Boolean)])
+    .find(dir=>['initdb','pg_ctl','postgres'].every(cmd=>existsSync(join(dir,cmd))));
+  if(!binaries){
+    if(postgresBin)throw Error('Incomplete PostgreSQL bin directory');
+    return null;
   }
+  const initdb=join(binaries,'initdb');
   const data=join(directory,'data');
   mkdirSync(directory,{recursive:true,mode:0o700});
 
@@ -134,6 +133,59 @@ async function prepareSchemas(client,state){
       await client.query('CREATE TABLE IF NOT EXISTS "'+schema.key+'"."'+table.name+'" ('+columns.join(', ')+')');
     }
   }
+}
+
+// The timed delta assumes historical rows already exist. Seed first, then
+// compare every projected row after commit, including duplicates and nulls.
+const projectedFiles={vodafone_ledger:'activations.sqlite',vodafone_report:'activation-report.sqlite',
+  vodafone_focus:'vodafone-focus-evidence.sqlite'};
+async function projectionRows(client,state,directory,seed){
+  let count=0;
+  for(const [key,file] of Object.entries(projectedFiles)){
+    const db=new DatabaseSync(join(directory,file),{readOnly:true});
+    try{
+      for(const table of state.manifest.schemas.find(s=>s.key===key).tables){
+        const names=table.columns.map(c=>'"'+c.name+'"').join(',');
+        const target='"'+key+'"."'+table.name+'"';
+        const stmt=db.prepare('SELECT '+names+' FROM "'+table.name+'"');
+        stmt.setReadBigInts(true);
+        const digest=row=>createHash('sha256').update(JSON.stringify(table.columns.map(c=>{
+          const v=row[c.name];
+          if(v===null)return null;
+          if(c.affinity==='blob')return Buffer.from(v).toString('hex');
+          return c.affinity==='real'?Number(v):String(v);
+        }))).digest('hex');
+        const expected=[];
+        const batch=[];
+        async function flush(){
+          if(!batch.length)return;
+          const values=[];
+          const sql=batch.map(row=>'('+table.columns.map(c=>{
+            const value=row[c.name];
+            values.push(value instanceof Uint8Array?Buffer.from(value):value);
+            return '$'+values.length;
+          }).join(',')+')');
+          await client.query('INSERT INTO '+target+' ('+names+') VALUES '+sql.join(','),values);
+          batch.length=0;
+        }
+        for(const row of stmt.iterate()){
+          count++;
+          if(seed){
+            batch.push(row);
+            if(batch.length>=300)await flush();
+          }else expected.push(digest(row));
+        }
+        if(seed)await flush();
+        else{
+          const actual=(await client.query('SELECT '+names+' FROM '+target)).rows.map(digest).sort();
+          expected.sort();
+          if(actual.length!==expected.length||actual.some((v,i)=>v!==expected[i]))
+            throw Error('Publication mismatch in '+target+': '+actual.length+' vs '+expected.length);
+        }
+      }
+    }finally{db.close();}
+  }
+  return count;
 }
 
 // The semantic content of an import, without the values that belong to one
@@ -263,14 +315,12 @@ async function main(){
       return {changes:result.changes,tables:result.tables,bytes:result.bytes};
     });
     postgres=startPostgres(join(base,'postgres'));
-    if(postgres&&!postgres.port){
-      // Without a local PostgreSQL the publication phase is reported, not measured.
-      client=null;
-    }
-    if(postgres&&postgres.port){
+    let publication=null;
+    if(postgres){
       client=new pg.Client({host:postgres.socket,port:postgres.port,user:'bench',database:'postgres'});
       await client.connect();
       await prepareSchemas(client,state);
+      publication={seeded:await projectionRows(client,state,projection,true)};
     }
     await measure('PostgreSQL publication',async()=>{
       if(!client)return {skipped:'no isolated PostgreSQL available on this host'};
@@ -285,6 +335,7 @@ async function main(){
       return {changes:applied.changes,tables:applied.tables};
     });
     const generation=realpathSync(join(request.stage,'data','current'));
+    if(client)publication.verified=await projectionRows(client,state,generation,false);
     const golden=createHash('sha256');
     const ledgerDigest=tableDigest(join(generation,'activations.sqlite'),GOLDEN_TABLES.ledger);
     const reportDigest=tableDigest(join(generation,'activation-report.sqlite'),GOLDEN_TABLES.report);
@@ -292,7 +343,7 @@ async function main(){
     const focusDigest=existsSync(focusPath)?tableDigest(focusPath,GOLDEN_TABLES.focus):'';
     golden.update(ledgerDigest);golden.update(reportDigest);golden.update(focusDigest);
     const document={label,kind,rows,history,historyRows,fixture:{sourceSha256:fixture.sourceSha256},
-      phases,golden:{digest:golden.digest('hex'),ledger:ledgerDigest,report:reportDigest,focus:focusDigest,
+      phases,publication,golden:{digest:golden.digest('hex'),ledger:ledgerDigest,report:reportDigest,focus:focusDigest,
         deltaSha256:createHash('sha256').update(readFileSync(join(request.stage,'delta.ndjson'))).digest('hex')},
       stageBytes};
     if(out)writeFileSync(out,JSON.stringify(document,null,2)+'\n');

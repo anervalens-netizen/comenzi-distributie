@@ -40,6 +40,12 @@ assert.deepEqual(document.phases.map(phase=>phase.phase),[
 assert.equal(document.phases[1].state,'ready');
 assert.equal(document.phases[2].state,'completed');
 assert.ok(document.phases[3].changes>0,'the delta must carry the imported rows');
+if(document.phases[4].skipped)assert.equal(document.publication,null);
+else{
+  assert.ok(document.publication.seeded>0,'historical projection must be loaded');
+  assert.ok(document.publication.verified>document.publication.seeded,'verify the merged projection');
+  assert.equal(document.phases[4].changes,document.phases[3].changes);
+}
 assert.equal(document.golden.digest,FROZEN,'the staged import result changed');
 console.log(JSON.stringify({passed:true,golden:document.golden.digest,changes:document.phases[3].changes,
   publication:document.phases[4].skipped?'not measured on this host':'measured',liveDatabase:false,productionEffects:false}));
