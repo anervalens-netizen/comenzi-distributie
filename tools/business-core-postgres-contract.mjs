@@ -84,17 +84,29 @@ export async function runCoreJsonContract({core}){
   for(const [name,raw,path] of cases){
    const jsonPath='$.'+path.join('.'),expected=sqlite.prepare('SELECT json_extract(?,?) AS value').get(raw,jsonPath).value;
    const result=await database.read(tx=>tx.query(read(core,'SELECT application.business_json_value($1,$2::text[]) AS value'),[raw,'{'+path.join(',')+'}']));
+   if(path.length===1){
+    const query=`SELECT ${core.customerFieldSql('name','value')} AS value FROM (VALUES ($1::text)) c(data)`;
+    const fast=await database.read(tx=>tx.query(read(core,query),[raw]));
+    assert.deepEqual(fast.rows,result.rows,'field '+name);
+   }
    assert.deepEqual(result.rows[0].value,expected,name);checks.push({case:name,passed:true});
   }
   for(const raw of ['{"name":1.25}','{"name":9007199254740992}'])await assert.rejects(()=>database.read(tx=>tx.query(read(core,
    raw.includes('1.25')?"SELECT application.business_json_text($1,ARRAY['name']) AS value":"SELECT application.business_json_value($1,ARRAY['name']) AS value"),[raw])));
   checks.push({case:'real-text-and-unsafe-integer-refused',passed:true});
-  const memberships=['{}','{"warehouseIds":null}','{"warehouseIds":[]}',
+  const memberships=['{"warehouseIds":["x","x","y"]}','{"warehouseIds":["2"]}','{}','{"warehouseIds":null}','{"warehouseIds":[]}',
    '{"warehouseIds":["x",2,true,null,{"x":1,"x":2}]}','{"warehouseIds":{"first":"x","second":2}}',
    '{"warehouseIds":"[\\"x\\",2]"}','{"warehouseIds":["first"],"warehouseIds":["last"]}'];
   for(const raw of memberships){
    const expected=scalar(sqlite.prepare("SELECT typeof(value) AS kind,CAST(value AS TEXT) AS value FROM json_each(COALESCE(json_extract(?,'$.warehouseIds'),json_array(?)))").all(raw,'fallback'));
    const actual=await database.read(tx=>tx.query(read(core,'SELECT kind,value FROM application.business_customer_members($1,$2)'),[raw,'fallback']));
+   const query=`SELECT ${core.customerScopeSql('agent',2)} AS visible,
+    ${core.customerScopeSql('filter',3)} AS selected FROM (VALUES ($1::text,'fallback'::text)) c(data,warehouse_id)`;
+   for(const key of ['x','2','first','last','fallback']){
+    const fast=await database.read(tx=>tx.query(read(core,query),[raw,key,JSON.stringify([key])]));
+    const hit=expected.some(row=>row.kind==='text'&&row.value===key);
+    assert.deepEqual(fast.rows,[{visible:hit,selected:hit}]);
+   }
    assert.deepEqual(actual.rows,expected);checks.push({case:'membership-'+sha(raw).slice(0,12),passed:true});
   }
   for(const raw of ['{"warehouseIds":["x"]}','{"warehouseIds":{"x":"y"}}','{"warehouseIds":null}','{}']){
@@ -118,6 +130,13 @@ export async function runCorePortfolioContract({owner,core,fixture}){
   const scope=core.partnerScope(user),result=await database.read(tx=>tx.query(read(core,`SELECT c.id FROM application.customers c WHERE c.id LIKE $${scope.args.length+1} AND ${scope.postgresql()} ORDER BY c.id`),[...scope.args,fixture.prefix+'_%']));
   assert.deepEqual(result.rows.map(row=>row.id),wanted.slice().sort());checks.push({case:'scope-'+user.key,passed:true});
  }
+ for(const [user,selected,allowed] of [[agent,[other.warehouseId],[shared.id]],[assigned,[other.warehouseId],[shared.id]],
+       [manager,[other.warehouseId],[shared.id,foreign.id]],[agent,[],[]]]){
+  const scope=core.partnerScopeForWarehouses(user,selected);
+  const filtered=await database.read(tx=>tx.query(read(core,`SELECT c.id FROM application.customers c WHERE starts_with(c.id,$1) AND ${scope.postgresql(1)} ORDER BY c.id`),[fixture.prefix+'_',...scope.args]));
+  assert.deepEqual(filtered.rows.map(r=>r.id),allowed.slice().sort());
+ }
+ checks.push({case:'warehouse-filter-cannot-extend-access',passed:true});
  await core.readyReadModel();
  const selection=core.selectedSql(agent,new URLSearchParams({q:'Core',county:'Alba'}));
  const result=await database.read(tx=>tx.query(read(core,`SELECT m.id FROM ${selection.postgresql.from} WHERE ${selection.postgresql.where} AND m.id>$${selection.args.length+1} ORDER BY m.id LIMIT $${selection.args.length+2}`),[...selection.args,first.id,1]));

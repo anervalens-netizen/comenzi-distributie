@@ -1,3 +1,4 @@
+import {customerScopeSql} from './customer-read-sql';
 import {sqlQuery,safeSqlInteger} from './sql-database';
 import { createReadProjectionCache } from './read-projection-cache';
 import { db, fail, isGlobalManager, sha256, textField } from './server';
@@ -47,10 +48,8 @@ function postgresPartnerScope(user:User,offset=0):string {
   // The C range admits every nonempty key; NULL/empty keys cannot match a code.
   // Customer IDs are nonnull, so excluding these IDs preserves the old predicate.
   const excluded=`c.id NOT IN (SELECT reserved.id FROM "application".customers reserved WHERE "application"._customer_consumer_key(reserved.data) IS NOT NULL AND "application"._customer_consumer_key(reserved.data) COLLATE "C" > '' COLLATE "C" AND regexp_replace(translate("application"._customer_consumer_key(reserved.data),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ'),'[^A-Z0-9]','','g') IN (${consumerCodesSql}))`;
-  const member='"application".business_customer_members(c.data,c.warehouse_id) w';
   if(isGlobalManager(user))return excluded;
-  if(user.role==='agent')return `${excluded} AND EXISTS (SELECT 1 FROM ${member} WHERE w.kind='text' AND w.value=$${offset+1})`;
-  return `${excluded} AND EXISTS (SELECT 1 FROM ${member} JOIN "application".users a ON a.warehouse_id=w.value JOIN "application".manager_agents ma ON ma.agent_id=a.id WHERE ma.manager_id=$${offset+1} AND a.active=1)`;
+  return `${excluded} AND ${customerScopeSql(user.role==='agent'?'agent':'manager',offset+1)}`;
 }
 export function partnerScope(user: User): { sql: string; args: string[]; postgresql:(offset?:number)=>string } {
   if (isGlobalManager(user)) return { sql: commercialRecord, args: [],postgresql:(offset=0)=>postgresPartnerScope(user,offset) };
@@ -71,7 +70,7 @@ export function partnerScopeForWarehouses(user:User,warehouseIds?:string[]) {
   return {
     sql:`${scope.sql} AND EXISTS (${membership} WHERE w.value IN (SELECT value FROM json_each(?)))`,
     args:[...scope.args,JSON.stringify(warehouseIds)],
-    postgresql:(offset=0)=>`${scope.postgresql(offset)} AND EXISTS (SELECT 1 FROM "application".business_customer_members(c.data,c.warehouse_id) w WHERE w.kind='text' AND w.value IN (SELECT value FROM json_array_elements_text($${offset+scope.args.length+1}::json) AS ids(value)))`,
+    postgresql:(offset=0)=>`${scope.postgresql(offset)} AND ${customerScopeSql('filter',offset+scope.args.length+1)}`,
   };
 }
 function fingerprint(c: Client) {

@@ -8,7 +8,7 @@ export {OrderLimitRepository} from '../lib/order-limit-repository-async';
 export {partnerStandSlipQuery} from '../lib/partner-stand-query';
 export {businessApplication} from '../lib/business-application';
 export {selectedSql,pagedBrowse,readyReadModel} from '../lib/portfolio-read-model';
-export {partnerDetail,updatePartner,recordVisit,partnerScope} from '../lib/partner-portfolio';
+export {partnerDetail,updatePartner,recordVisit,partnerScope,partnerScopeForWarehouses} from '../lib/partner-portfolio';
 export {saveDayPlan,visitWeek} from '../lib/partner-planning';
 export {stockUpload,stockForWarehouse} from '../lib/stock-server';
 export {operationalStatus} from '../lib/runtime-node';
@@ -24,3 +24,5 @@ export async function withCoreRequest<T>(request:Request,user:User,action:()=>Pr
   return writeAuthority.run(authority,action);
  });
 }
+
+export {customerFieldSql,customerScopeSql} from '../lib/customer-read-sql';
