@@ -245,6 +245,9 @@ export async function runStageProcess(directory:string,script:string,input:unkno
   for(const key of ['PATH','LANG','LC_ALL','TZ','NODE_ENV'])if(process.env[key])environment[key]=process.env[key]!;
   Object.assign(environment,{MOBIUP_DATABASE_ENGINE:'sqlite',MOBIUP_DATA_DIR:join(directory,'data'),MOBIUP_ACTIVATIONS_DIR:join(directory,'data'),
     MOBIUP_BUSINESS_IMPORT_STAGE:join(directory,'context.json')});
+  // An opt-in diagnostic only: the phase trace of a private calculation. The
+  // trace file stays inside the private stage and holds no source value.
+  for(const key of ['MOBIUP_IMPORT_TRACE','MOBIUP_IMPORT_TRACE_FILE'])if(process.env[key])environment[key]=process.env[key]!;
   const executable=python?'python3':process.execPath;
   const file=resolve(import.meta.dirname,script);
   const command=python?['prlimit','--as='+String(3072*1024**2),'--',executable,file]:[executable,'--max-old-space-size=768',file];

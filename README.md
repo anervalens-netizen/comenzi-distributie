@@ -677,6 +677,22 @@ when variants share the same code. The first identified invoice comes from the
 exact point's sales history. A slip in the same day as the first identified
 invoice is reported as such.
 
+## Staged business import phases
+
+A staged SIM import of the PostgreSQL cutover runs in four phases: the private
+copy of the immutable projection, the private calculation in disposable SQLite
+copies, the typed delta between the snapshot and the calculated result, and the
+PostgreSQL publication of that delta. The first three phases scale with the size
+of the projected ledger, the publication with the number of changed rows.
+
+`node tools/bench-business-import-phases.mjs --rows 18000 --history 6`
+measures the four phases separately on an isolated synthetic fixture and prints
+one canonical digest of the semantic result. `node
+tools/test-business-import-phases.mjs` freezes that digest, so an optimization
+cannot change a derived result silently. The private calculation writes its own
+phase trace when `MOBIUP_IMPORT_TRACE=1` is set; the trace holds phase names,
+durations and process counters only.
+
 ## Partner fiscal lookup
 
 The new-partner form starts with a debounced global active-CRM name or partial-CUI

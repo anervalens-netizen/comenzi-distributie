@@ -14,6 +14,15 @@ spec.loader.exec_module(tooling)
 
 
 class ToolingTests(unittest.TestCase):
+    def test_pinned_pair_runs_without_diagnostics(self):
+        import shutil, subprocess, sys
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('activations.py', 'activation_versions.py'):
+                shutil.copyfile(ROOT / 'tools' / name, Path(folder) / name)
+            subprocess.run([sys.executable, '-S', '-B', '-c',
+                            "import activations\nwith activations.trace_phase('test'): pass"],
+                           cwd=folder, env={}, check=True)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

@@ -96,6 +96,7 @@ python3 -W error::ResourceWarning tools/test_activation_mail_ingestion.py
 node tools/test-import-engine-api.mjs
 node tools/test-import-engine-stock.mjs
 node tools/test-import-executor-lock.mjs
+node tools/test-business-import-phases.mjs
 node tools/test-historical-sales.mjs
 node tools/test-sales-vat.mjs
 node tools/test-distribution-sales.mjs

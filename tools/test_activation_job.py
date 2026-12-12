@@ -16,6 +16,40 @@ import activations
 from test_activations import fixture,row
 
 class JobTests(unittest.TestCase):
+ def test_full_integrity_is_mandatory_before_publication(self):
+  from activation_job import verify_ledger
+  with closing(sqlite3.connect(":memory:")) as db:
+   sql=[]
+   db.set_trace_callback(sql.append)
+   verify_ledger(db)
+   self.assertIn("PRAGMA integrity_check",sql)
+   self.assertIn("PRAGMA foreign_key_check",sql)
+   db.executescript("CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(id INTEGER REFERENCES parent(id)); INSERT INTO child VALUES(1);")
+   with self.assertRaisesRegex(ValueError,"Invalid ledger"):
+    verify_ledger(db)
+
+ def test_nested_trace_counts_outer_duration_once(self):
+  import import_trace as trace
+  with patch.object(trace, "_enabled", True), patch.object(trace, "_phases", []), patch.object(trace.time, "perf_counter", side_effect=[0,1,3,4,5,6]):
+   with trace.phase("outer"):
+    with trace.phase("inner"):
+     pass
+   with trace.phase("next"):
+    pass
+   self.assertEqual([p["seconds"] for p in trace.snapshot()], [2,4,1])
+   self.assertEqual(trace.payload()["totalSeconds"],5)
+
+ def test_diagnostic_write_error_preserves_fallback(self):
+  import io, os, import_trace
+  stream=io.StringIO()
+  class Full(io.StringIO):
+   def write(self, text):
+    raise OSError("no space")
+  with patch.object(import_trace, "_enabled", True), patch.dict(os.environ, {import_trace.FILE_ENVIRONMENT:"trace.json"}), patch.object(import_trace, "open", side_effect=lambda *a, **k: Full(), create=True):
+   document=import_trace.dump(stream)
+  self.assertEqual(json.loads(stream.getvalue().removeprefix("import-trace ")),document)
+
+
  def test_explicit_excel_date_repair_preserves_imports_movements_and_blank_sale(self):
   with tempfile.TemporaryDirectory() as folder:
    root=Path(folder);data=root/'data'

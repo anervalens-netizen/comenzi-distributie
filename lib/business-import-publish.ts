@@ -132,7 +132,7 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
   }finally{stream.destroy();}
 }
 
-function locateResults(directory:string,context:ImportStage){
+export function locateResults(directory:string,context:ImportStage){
   if(context.kind==='sales_location')return;
   const digi=context.kind.endsWith('_digi'),root=join(directory,'data',digi?'digi':''),current=realpathSync(join(root,'current'));
   if(!current.startsWith(join(root,'generations')+'/'))throw Error('Private generation escaped stage');

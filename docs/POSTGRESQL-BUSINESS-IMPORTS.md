@@ -76,3 +76,44 @@ credential isolation. These tests do not replace actual PostgreSQL transaction,
 permission, rollback, source-CAS, original-file and receipt tests. Production
 cutover also requires the full migration parity/recovery proof and authenticated
 application verification.
+
+## Phase profile
+
+A staged business import has four phases, and only one of them is proportional
+to the imported rows:
+
+1. immutable projection copying - the private snapshot of every projected schema;
+2. private calculation - the parsers and the reconciliation, in disposable
+   SQLite copies;
+3. typed delta generation - the difference between the snapshot and the
+   calculated result;
+4. PostgreSQL publication - the application of that difference.
+
+`tools/bench-business-import-phases.mjs` measures the four phases separately on
+an isolated synthetic fixture (`tools/business_import_phase_fixture.py`): a
+wholly synthetic projection, a synthetic source and an isolated PostgreSQL
+cluster that the harness creates, uses and removes. The harness prints one
+canonical digest of the semantic result - the ledger, the derived report and
+the focus evidence, without the values of a single run - so an optimization
+cannot change a derived result silently. `tools/test-business-import-phases.mjs`
+freezes that digest.
+
+The private calculation writes its own phase trace when `MOBIUP_IMPORT_TRACE=1`
+is set: the stage copy, the parse and write of the source, the reconciliation,
+the facts rebuild, the verification, the report and the publication. The trace
+holds phase names, durations and process counters only.
+
+### Benchmark isolation
+
+Run the benchmark with Node. Each invocation creates a private subdirectory of
+`--base` and cleans only its own files. With `--keep`, stderr reports the
+directory to pass to a subsequent `--reuse-fixture --base <directory>` run.
+Fixture generation requires an empty directory. PostgreSQL publication uses a
+private Unix socket and a disposable cluster when server binaries are available.
+Specify a server directory with `--postgres-bin`, or supply initdb, postgres
+and pg_ctl together via PATH. Without a local server the publication is
+explicitly reported as skipped. For the synthetic Vodafone case, the harness
+loads historical ledger, report and Focus rows before timing the delta. After
+commit it compares each table with the calculated SQLite result, counting
+duplicate rows. These two steps are outside the publication measurement.
+If shutdown cannot be verified, inspect the retained directory before cleanup.

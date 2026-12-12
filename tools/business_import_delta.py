@@ -17,6 +17,8 @@ import struct
 import sys
 import time
 
+import import_trace
+
 FORMAT = 'comenzi-business-import-delta-v1'
 MAX_LINE = 48 * 1024**2
 HISTORY_REFERENCE_LINE = 96 * 1024**2
@@ -99,71 +101,72 @@ def build(context_path, *, reserve=RESERVE):
             try:
                 for table in schema['tables']:
                     name = table['name']
-                    line_limit = HISTORY_REFERENCE_LINE if key == 'history' and name == 'history_references' else MAX_LINE
-                    row_limit = (64 if key == 'history' and name == 'history_references' else 32) * 1024**2
-                    for db in (before, after): db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, row_limit)
-                    if key == 'history' and name == 'history_revision': continue
-                    columns = table['columns']; names = ','.join(identifier(c['name']) for c in columns)
-                    select = 'SELECT ' + names + ' FROM ' + identifier(name)
-                    actual = [r[1] for r in after.execute('PRAGMA table_xinfo(' + identifier(name) + ')')]
-                    if actual != [c['name'] for c in columns]: raise ValueError('Staged schema differs from its manifest')
-                    pk = table['primaryKey']
-                    indexes = [next(n for n, c in enumerate(columns) if c['name'] == p) for p in pk]
-                    # NULL PKs are legal in some original SQLite tables. Such a
-                    # table uses exact multiset comparison and atomic replacement.
-                    keyed = bool(pk) and not any(db.execute('SELECT 1 FROM ' + identifier(name) + ' WHERE ' +
-                        ' OR '.join(identifier(p) + ' IS NULL' for p in pk) + ' LIMIT 1').fetchone() for db in (before, after))
-                    emitted = False
-                    def begin(mode):
-                        nonlocal tables, emitted
-                        if emitted: return
-                        emit({'kind': 'table', 'schema': key, 'table': name, 'mode': mode})
-                        emitted = True; tables += 1
-                    if keyed:
-                        predicate = ' AND '.join(identifier(p) + ' COLLATE BINARY IS ?' for p in pk)
-                        lookup = select + ' WHERE ' + predicate
-                        # Bounded indexed probes avoid keeping business rows or
-                        # a complete primary-key set in application memory.
-                        for previous in before.execute(select):
-                            previous_wire = wire(previous, columns)
-                            values = tuple(previous[i] for i in indexes)
-                            found = after.execute(lookup, values).fetchmany(2)
-                            if len(found) > 1: raise ValueError('Staged primary key is not unique')
-                            if not found:
-                                begin('keyed'); emit({'kind': 'delete', 'cells': [previous_wire[i] for i in indexes]}); changes += 1
-                            elif previous_wire != wire(found[0], columns):
-                                begin('keyed'); emit({'kind': 'upsert', 'cells': wire(found[0], columns)}); changes += 1
-                        for current in after.execute(select):
-                            current_wire = wire(current, columns)
-                            if not before.execute(lookup, tuple(current[i] for i in indexes)).fetchone():
-                                begin('keyed'); emit({'kind': 'upsert', 'cells': current_wire}); changes += 1
-                    else:
-                        # External SQLite sort contains only SHA256 row digests.
-                        # Multiplicities are retained, including equal NULL rows.
-                        scratch = sqlite3.connect(root / 'delta-digests.sqlite')
-                        try:
-                            scratch.execute('PRAGMA journal_mode=OFF'); scratch.execute('PRAGMA cache_size=-4096')
-                            scratch.execute('CREATE TABLE IF NOT EXISTS hashes(side INTEGER,h BLOB)')
-                            scratch.execute('DELETE FROM hashes')
-                            counts = []
-                            for side, db in enumerate((before, after)):
-                                count = 0
-                                for row in db.execute(select):
-                                    scratch.execute('INSERT INTO hashes VALUES(?,?)', (side, hashlib.sha256(raw(wire(row, columns))).digest()))
-                                    count += 1
-                                    if count % 8192 == 0 and (time.monotonic() > deadline or shutil.disk_usage(root).free < reserve):
-                                        raise ValueError('Delta comparison resource bound exceeded')
-                                counts.append(count)
-                            h = []
-                            for side in range(2):
-                                digest_rows = hashlib.sha256()
-                                for (value,) in scratch.execute('SELECT h FROM hashes WHERE side=? ORDER BY h', (side,)): digest_rows.update(value)
-                                h.append(digest_rows.digest())
-                            if counts[0] != counts[1] or h[0] != h[1]:
-                                begin('replace'); emit({'kind': 'clear'})
-                                for row in after.execute(select): emit({'kind': 'insert', 'cells': wire(row, columns)}); changes += 1
-                        finally: scratch.close()
-                    if emitted: emit({'kind': 'end_table'})
+                    with import_trace.phase('delta table '+key+'.'+name):
+                        line_limit = HISTORY_REFERENCE_LINE if key == 'history' and name == 'history_references' else MAX_LINE
+                        row_limit = (64 if key == 'history' and name == 'history_references' else 32) * 1024**2
+                        for db in (before, after): db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, row_limit)
+                        if key == 'history' and name == 'history_revision': continue
+                        columns = table['columns']; names = ','.join(identifier(c['name']) for c in columns)
+                        select = 'SELECT ' + names + ' FROM ' + identifier(name)
+                        actual = [r[1] for r in after.execute('PRAGMA table_xinfo(' + identifier(name) + ')')]
+                        if actual != [c['name'] for c in columns]: raise ValueError('Staged schema differs from its manifest')
+                        pk = table['primaryKey']
+                        indexes = [next(n for n, c in enumerate(columns) if c['name'] == p) for p in pk]
+                        # NULL PKs are legal in some original SQLite tables. Such a
+                        # table uses exact multiset comparison and atomic replacement.
+                        keyed = bool(pk) and not any(db.execute('SELECT 1 FROM ' + identifier(name) + ' WHERE ' +
+                            ' OR '.join(identifier(p) + ' IS NULL' for p in pk) + ' LIMIT 1').fetchone() for db in (before, after))
+                        emitted = False
+                        def begin(mode):
+                            nonlocal tables, emitted
+                            if emitted: return
+                            emit({'kind': 'table', 'schema': key, 'table': name, 'mode': mode})
+                            emitted = True; tables += 1
+                        if keyed:
+                            predicate = ' AND '.join(identifier(p) + ' COLLATE BINARY IS ?' for p in pk)
+                            lookup = select + ' WHERE ' + predicate
+                            # Bounded indexed probes avoid keeping business rows or
+                            # a complete primary-key set in application memory.
+                            for previous in before.execute(select):
+                                previous_wire = wire(previous, columns)
+                                values = tuple(previous[i] for i in indexes)
+                                found = after.execute(lookup, values).fetchmany(2)
+                                if len(found) > 1: raise ValueError('Staged primary key is not unique')
+                                if not found:
+                                    begin('keyed'); emit({'kind': 'delete', 'cells': [previous_wire[i] for i in indexes]}); changes += 1
+                                elif previous_wire != wire(found[0], columns):
+                                    begin('keyed'); emit({'kind': 'upsert', 'cells': wire(found[0], columns)}); changes += 1
+                            for current in after.execute(select):
+                                current_wire = wire(current, columns)
+                                if not before.execute(lookup, tuple(current[i] for i in indexes)).fetchone():
+                                    begin('keyed'); emit({'kind': 'upsert', 'cells': current_wire}); changes += 1
+                        else:
+                            # External SQLite sort contains only SHA256 row digests.
+                            # Multiplicities are retained, including equal NULL rows.
+                            scratch = sqlite3.connect(root / 'delta-digests.sqlite')
+                            try:
+                                scratch.execute('PRAGMA journal_mode=OFF'); scratch.execute('PRAGMA cache_size=-4096')
+                                scratch.execute('CREATE TABLE IF NOT EXISTS hashes(side INTEGER,h BLOB)')
+                                scratch.execute('DELETE FROM hashes')
+                                counts = []
+                                for side, db in enumerate((before, after)):
+                                    count = 0
+                                    for row in db.execute(select):
+                                        scratch.execute('INSERT INTO hashes VALUES(?,?)', (side, hashlib.sha256(raw(wire(row, columns))).digest()))
+                                        count += 1
+                                        if count % 8192 == 0 and (time.monotonic() > deadline or shutil.disk_usage(root).free < reserve):
+                                            raise ValueError('Delta comparison resource bound exceeded')
+                                    counts.append(count)
+                                h = []
+                                for side in range(2):
+                                    digest_rows = hashlib.sha256()
+                                    for (value,) in scratch.execute('SELECT h FROM hashes WHERE side=? ORDER BY h', (side,)): digest_rows.update(value)
+                                    h.append(digest_rows.digest())
+                                if counts[0] != counts[1] or h[0] != h[1]:
+                                    begin('replace'); emit({'kind': 'clear'})
+                                    for row in after.execute(select): emit({'kind': 'insert', 'cells': wire(row, columns)}); changes += 1
+                            finally: scratch.close()
+                        if emitted: emit({'kind': 'end_table'})
             finally: before.close(); after.close()
         emit({'kind': 'end', 'tables': tables, 'changes': changes})
         stream.flush(); os.fsync(stream.fileno())
@@ -177,7 +180,9 @@ def build(context_path, *, reserve=RESERVE):
 
 if __name__ == '__main__':
     os.umask(0o077)
-    try: print(json.dumps(build(sys.argv[1]), separators=(',', ':')))
+    try:
+        print(json.dumps(build(sys.argv[1]), separators=(',', ':')))
+        import_trace.dump()
     except Exception as error:
         print(type(error).__name__ + ': ' + str(error), file=sys.stderr)
         sys.exit(1)
