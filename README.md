@@ -302,7 +302,7 @@ The [public Agents SDK 0.23.1](https://github.com/openai/openai-agents-js/releas
 pins Core to 0.22.0-alpha.3 and imports the Core subpaths `utils/tool-schema`
 and `model-retry`, which Core 0.23.1 does not export. Keep the official alpha
 family together for the current manager runtime. The separate `openai` Responses
-API client is pinned to 7.68.0.
+API client is pinned to 7.74.0.
 
 ## Analize SQL și Python pentru manageri
 
@@ -716,7 +716,7 @@ available. Unknown components, data bindings and extra messages are rejected.
 
 The InformationCard and ReportTable catalogs use the official A2UI 1.0 message
 processor and React surface renderer from `@a2ui/web_core` and `@a2ui/react`
-0.17.0. Stored cards and new cards follow the same bounds and scope checks. The
+0.18.0 and 0.17.1 respectively. Stored cards and new cards follow the same bounds and scope checks. The
 application validates literal fields with Zod 4 before the processor runs. A2UI
 still depends on Zod 3, whose
 [GHSA-mrhx-c7xc-m3w5 advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
