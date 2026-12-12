@@ -48,7 +48,7 @@ try{
         const names=unrelated.get(path);assert(names,'Unrecognized fixture boundary '+path);
         return {loader:'js',contents:names.map(name=>name==='postgresBusinessEnabled'
           ?'export const postgresBusinessEnabled=()=>false;'
-          :`export const ${name}=()=>{throw new Error('Unexpected unrelated service: ${name}');};`).join('\n')};
+          :`export const ${name}=()=>{const probe=globalThis.__agentAccountFixture.routeProbe;if(probe)return probe('${name}');throw new Error('Unexpected unrelated service: ${name}');};`).join('\n')};
       });
     },
   }]});
@@ -73,6 +73,51 @@ try{
     session.run(digest('synthetic-agent-session-2'),target,Date.now()+3600000);
     database.prepare('INSERT INTO login_attempts VALUES(?,3,?)').run('account:'+target,Date.now()+3600000);
     if(assigned)database.prepare('INSERT INTO manager_agents VALUES(?,?)').run(actor,target);
+  }
+  // Exercise the real GET dispatcher, session validation and Node meter together.
+  // Stub only the feature services for this probe, before the existing account tests.
+  reset('global');
+  const realNow=Date.now;
+  let clock=realNow(),meterRoute;
+  try {
+    Date.now=()=>clock;
+    meterRoute=await import(pathToFileURL(output).href+'?meter');
+  } finally { Date.now=realNow; }
+  const handlers=[
+    ['partner/search','search','searchPartnerCompanies'],
+    ['partner/lookup','lookup','partnerLocations'],
+    ['partner/browse','browse','browsePartners'],
+    ['partner/map','map','mapPartners'],
+    ['partner/summary','summary','portfolioSummary'],
+    ['partner/portfolio','portfolio','portfolio'],
+    ['activations','activations','activationReport'],
+    ['vodafone/bonuses','bonuses','vodafoneBonusResponse'],
+  ];
+  const outputLines=[],originalInfo=console.info;
+  try {
+    console.info=line=>outputLines.push(line);
+    for(const [path,label,handler] of handlers){
+      const called=[];
+      fixture.routeProbe=name=>{
+        if(name==='isVodafoneFocusView'||name==='isVodafoneOverview')return false;
+        called.push(name);
+        return name==='vodafoneBonusResponse'?new Response('{}'):{};
+      };
+      const result=await meterRoute.GET(new Request('https://synthetic.invalid/api/'+path,{headers:{Cookie:'mobiup_session='+actorToken}}));
+      assert.equal(result.status,200,path);
+      assert.deepEqual(called,[handler]);
+      clock+=300000;
+      await meterRoute.GET(new Request('https://synthetic.invalid/api/health'));
+      assert.equal(outputLines.length,1);
+      const line=outputLines.pop();
+      assert.match(line,/^ComenziPerfV1 /);
+      const {rows}=JSON.parse(line.slice('ComenziPerfV1 '.length));
+      assert.deepEqual(Object.keys(rows),[label]);
+      assert.equal(rows[label].ok.reduce((a,b)=>a+b),1);
+    }
+  } finally {
+    console.info=originalInfo;
+    delete fixture.routeProbe;
   }
   const snapshot=()=>({
     target:database.prepare('SELECT * FROM users WHERE id=?').get(target),

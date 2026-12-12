@@ -897,7 +897,12 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
   }
   fail(404,'Pagina solicitată nu există.');
 }
-async function run(req: Request) { return requestIdentity.run({},()=>timedResponse(async()=>{try { return await dispatch(req); } catch(err) { return handleError(err); }})); }
+async function run(req: Request) {
+  return requestIdentity.run({},()=>timedResponse(async noteError=>{
+    try { return await dispatch(req); }
+    catch(err) { noteError?.(err); return handleError(err); }
+  },runtimeKind==='node'?req:undefined));
+}
 export const GET=run;
 export const POST=run;
 export const PUT=run;
