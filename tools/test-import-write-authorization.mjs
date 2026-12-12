@@ -51,10 +51,36 @@ try {
   const child=spawnSync(process.execPath,['-e',`const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync(process.argv[1]);d.exec('PRAGMA busy_timeout=50');try{d.exec('DELETE FROM sessions');process.exit(0)}catch(e){process.exit(3)}`,join(dir,'mobiup.sqlite')]);
   assert.equal(child.status,3,'logout must serialize behind the authorization lock');check();
  });
- app.prepare('UPDATE sessions SET expires_at=?').run(Date.now()+40);
- assert.throws(()=>withImportAuthorization(req,user,check=>{
-  ledger.exec('BEGIN IMMEDIATE');try{ledger.exec("INSERT INTO imports VALUES('expired')");const end=Date.now()+70;while(Date.now()<end){}check();ledger.exec('COMMIT');}catch(e){ledger.exec('ROLLBACK');throw e;}
- }),e=>e.status===401);
- assert.equal(ledger.prepare('SELECT count(*) n FROM imports').get().n,1,'expiry during write rolls back ledger');
+ // Advance only this test process's clock. Wall-clock corrections must not
+ // make the expiry check pass early or keep the session alive after the write.
+ const realNow=Date.now;
+ const expiresAt=realNow()+60_000;
+ app.prepare('UPDATE sessions SET expires_at=?').run(expiresAt);
+ try {
+   let now=expiresAt-1;
+   Date.now=()=>now;
+   for(const offset of [0,1]){
+     now=expiresAt-1;
+     let reachedWrite=false;
+     assert.throws(()=>withImportAuthorization(req,user,check=>{
+       ledger.exec('BEGIN IMMEDIATE');
+       try {
+         ledger.exec("INSERT INTO imports VALUES('expired')");
+         check();
+         reachedWrite=true;
+         now=expiresAt+offset;
+         check();
+         ledger.exec('COMMIT');
+       } catch(e) {
+         ledger.exec('ROLLBACK');
+         throw e;
+       }
+     }),e=>e.status===401);
+     assert.equal(reachedWrite,true,'the session must remain valid until the final check');
+     assert.equal(ledger.prepare('SELECT count(*) n FROM imports').get().n,1,'expiry during write rolls back ledger');
+   }
+ } finally {
+   Date.now=realNow;
+ }
  console.log('PASS: stock guarded CAS, sales authorization, revocation/profile/expiry, and cross-process write serialization.');
 } finally {app.close();ledger.close();rmSync(dir,{recursive:true,force:true});}
