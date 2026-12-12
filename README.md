@@ -416,6 +416,22 @@ a gap as partial. An idle process can delay a flush and a restart discards its
 last unflushed window. Do not treat missing or duplicated windows as evidence
 of low latency or zero errors.
 
+Decode the JSON following the prefix as follows. `start` is the UTC window
+start in Unix milliseconds. `partial` flags incomplete coverage. `rows` maps
+each observed label to its counters. The labels `search`, `lookup`, `browse`,
+`map`, `summary` and `portfolio` use the corresponding `/api/partner/<label>`
+path. `activations` uses `/api/activations` and `bonuses` uses `/api/vodafone/bonuses`.
+
+The 22 entries in `ok` are disjoint counts. Inclusive upper bounds in ms are
+10, 25, 50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000,
+7500, 10000, 15000, 20000, 30000 and 60000. Index 21 counts durations above
+60000 ms. `pending` counts 202, `denied` counts 401/403 and `client` counts
+remaining 4xx responses. Among 5xx responses, `sql` and `connect` recognize
+only specific PostgreSQL statement and connection timeout messages.
+Unrecognized failures, including SQLite 5xx errors, count as `server`.
+`other` counts all remaining responses. A change to the bucket layout
+requires a new format version.
+
 See [the LAB harness guide](tools/performance/README.md) for repeatable report,
 bootstrap/search and inventory measurements. Artifacts are written only under
 ignored `work/performance/`. The report cache keeps bounded compact chunks within
