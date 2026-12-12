@@ -3,7 +3,13 @@
 import argparse
 import activation_versions as versions
 import fcntl
-import import_trace
+# The pinned recurring importer ships with activation_versions only.
+try:
+    from import_trace import phase as trace_phase
+except ModuleNotFoundError as exc:
+    if exc.name != 'import_trace':
+        raise
+    from contextlib import nullcontext as trace_phase
 import collections
 import datetime as dt
 from decimal import Decimal, InvalidOperation
@@ -719,7 +725,7 @@ def reconcile_imports(c, import_ids, *, movement_ids=()):
     c.executemany('INSERT OR IGNORE INTO affected_imei VALUES(?,?,?)',imeis)
     c.executemany('INSERT OR IGNORE INTO affected_serial VALUES(?,?,?)',serials)
     if import_ids or movement_ids or policy_changed:
-        with import_trace.phase('facts-rebuild'):
+        with trace_phase('facts-rebuild'):
             rebuild(c, incremental=True)
     c.execute("INSERT OR REPLACE INTO activation_meta VALUES('chronology_policy_version',?)",(CHRONOLOGY_POLICY_VERSION,))
     return {'full': False, 'serials': serials, 'imeis': imeis, 'sites': sites}
@@ -911,7 +917,7 @@ def _import_files(c, directory, paths, *, operator, nominal_period='', site_alia
                                   (sha, source.name, operator, nominal_period, VERSION, dt.datetime.now(dt.timezone.utc).isoformat())).lastrowid
                 c.execute('UPDATE activation_imports SET source_kind=?,source_at=?,period_start=?,period_end=?,company=? WHERE id=?',(source_kind,source_at,period_start,period_end,company,batch))
                 count = 0
-                with import_trace.phase('source-parse+write'):
+                with trace_phase('source-parse+write'):
                     records = versions.operator_records(Path(staged.name),workbook,operator) if source_kind=='operator' else workbook(staged.name)
                     for rn, raw in records:
                         if source_kind=='operator':

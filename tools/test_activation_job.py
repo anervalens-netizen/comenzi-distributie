@@ -16,6 +16,17 @@ import activations
 from test_activations import fixture,row
 
 class JobTests(unittest.TestCase):
+ def test_nested_trace_counts_outer_duration_once(self):
+  import import_trace as trace
+  with patch.object(trace, "_enabled", True), patch.object(trace, "_phases", []), patch.object(trace.time, "perf_counter", side_effect=[0,1,3,4,5,6]):
+   with trace.phase("outer"):
+    with trace.phase("inner"):
+     pass
+   with trace.phase("next"):
+    pass
+   self.assertEqual([p["seconds"] for p in trace.snapshot()], [2,4,1])
+   self.assertEqual(trace.payload()["totalSeconds"],5)
+
  def test_diagnostic_write_error_preserves_fallback(self):
   import io, os, import_trace
   stream=io.StringIO()

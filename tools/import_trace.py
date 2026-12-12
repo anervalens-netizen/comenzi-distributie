@@ -13,11 +13,13 @@ import os
 import sys
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 ENVIRONMENT = 'MOBIUP_IMPORT_TRACE'
 FILE_ENVIRONMENT = 'MOBIUP_IMPORT_TRACE_FILE'
 _enabled = os.environ.get(ENVIRONMENT, '').strip().lower() in ('1', 'true', 'yes', 'on')
 _phases = []
+_in_phase = ContextVar('in_import_phase', default=False)
 
 
 def enabled():
@@ -48,11 +50,14 @@ def phase(name):
     if not _enabled:
         yield
         return
+    outer = not _in_phase.get()
+    token = _in_phase.set(True)
     start = time.perf_counter()
     try:
         yield
     finally:
-        _phases.append((name, round(time.perf_counter() - start, 4)))
+        _in_phase.reset(token)
+        _phases.append((name, round(time.perf_counter() - start, 4), outer))
 
 
 def reset():
@@ -62,13 +67,13 @@ def reset():
 
 def snapshot():
     """Return the collected phases without writing them."""
-    return [{'phase': name, 'seconds': seconds} for name, seconds in _phases]
+    return [{'phase': name, 'seconds': seconds} for name, seconds, _ in _phases]
 
 
 def payload():
     """The measured document of this process."""
     counters = io_counters()
-    return {'phases': snapshot(), 'totalSeconds': round(sum(seconds for _, seconds in _phases), 4),
+    return {'phases': snapshot(), 'totalSeconds': round(sum(seconds for _, seconds, outer in _phases if outer), 4),
             'io': {key: counters.get(key, 0) for key in ('rchar', 'wchar', 'read_bytes', 'write_bytes', 'syscr', 'syscw')}}
 
 

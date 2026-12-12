@@ -687,7 +687,7 @@ of the projected ledger, the publication with the number of changed rows.
 
 `node tools/bench-business-import-phases.mjs --rows 18000 --history 6`
 measures the four phases separately on an isolated synthetic fixture and prints
-one canonical digest of the semantic result. `python3
+one canonical digest of the semantic result. `node
 tools/test-business-import-phases.mjs` freezes that digest, so an optimization
 cannot change a derived result silently. The private calculation writes its own
 phase trace when `MOBIUP_IMPORT_TRACE=1` is set; the trace holds phase names,
