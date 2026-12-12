@@ -11,6 +11,7 @@
 // import path was optimized. A change of a derived result must update this
 // expectation deliberately, in a reviewed commit.
 import assert from 'node:assert/strict';
+import {tmpdir} from 'node:os';
 import {existsSync,mkdtempSync,readdirSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {resolve, dirname} from 'node:path';
@@ -20,11 +21,11 @@ const tools=dirname(fileURLToPath(import.meta.url));
 const root=resolve(tools,'..');
 const FROZEN='0f1b1828cd5291e56c04746dc22fba2e0702c3665800df9c98e22b0fbd3a133e';
 
-const parent=mkdtempSync(resolve(root,'.phase-parent-'));
+const parent=mkdtempSync(resolve(tmpdir(),'.phase-parent-'));
 const sentinel=resolve(parent,'preexisting.txt');
 writeFileSync(sentinel,'preserve');
 try {
-const result=spawnSync(process.execPath,[resolve(tools,'bench-business-import-phases.mjs'),
+const result=spawnSync(process.execPath,['--import',resolve(tools,'test-phase-capacity.mjs'),resolve(tools,'bench-business-import-phases.mjs'),
   '--rows','500','--history','1','--history-rows','500','--label','golden-parity','--base',parent],
   {cwd:root,encoding:'utf8',maxBuffer:64*1024*1024,env:{...process.env,MOBIUP_IMPORT_TRACE:''}});
 if(result.status!==0)throw Error('The phase harness failed: '+(result.stderr||'')+(result.stdout||''));

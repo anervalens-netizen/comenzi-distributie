@@ -16,6 +16,17 @@ import activations
 from test_activations import fixture,row
 
 class JobTests(unittest.TestCase):
+ def test_diagnostic_write_error_preserves_fallback(self):
+  import io, os, import_trace
+  stream=io.StringIO()
+  class Full(io.StringIO):
+   def write(self, text):
+    raise OSError("no space")
+  with patch.object(import_trace, "_enabled", True), patch.dict(os.environ, {import_trace.FILE_ENVIRONMENT:"trace.json"}), patch.object(import_trace, "open", side_effect=lambda *a, **k: Full(), create=True):
+   document=import_trace.dump(stream)
+  self.assertEqual(json.loads(stream.getvalue().removeprefix("import-trace ")),document)
+
+
  def test_explicit_excel_date_repair_preserves_imports_movements_and_blank_sale(self):
   with tempfile.TemporaryDirectory() as folder:
    root=Path(folder);data=root/'data'

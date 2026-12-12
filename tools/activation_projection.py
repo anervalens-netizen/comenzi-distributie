@@ -89,11 +89,12 @@ def _facts(source, identities):
     return rows
 
 
-def insert_details(source,target,where='',params=()):
+def insert_details(source,target,*,affected=False):
     source.row_factory=sqlite3.Row
     query=('SELECT f.*,EXISTS(SELECT 1 FROM activation_effective_movements m WHERE m.company=f.company AND m.provider=f.provider AND m.serial=f.serial AND m.is_tr=1) is_tr '
-           'FROM activation_facts f'+where)
-    cursor=source.execute(query,params)
+           'FROM '+('affected_serial s CROSS JOIN activation_facts f USING(company,provider,serial)'
+                    if affected else 'activation_facts f'))
+    cursor=source.execute(query)
     while True:
         facts=cursor.fetchmany(CHUNK)
         if not facts:break
@@ -119,13 +120,15 @@ def insert_details(source,target,where='',params=()):
             target.execute('INSERT INTO details VALUES('+','.join('?'*20)+')',(ident,f['company'],f['provider'],f['serial'],f['activation_date'],f['month'],f['candidate_site'] or '',f['item_type'] or 'OTHER',f['item_code'] or '',evidence.get('observation',{}).get('county',''),evidence.get('observation',{}).get('handset',''),int(contradictory),point_key,client,point,raw.get('Denumire Client','') or ('Partener generic / persoane fizice' if client=='CLIENTGEN' else 'Punct de verificat'),m['movement_date'] if m else None,f['status'],f['reasons'],f['is_tr']))
 
 
-def insert_cohorts(source,target,where='',params=()):
+def insert_cohorts(source,target,*,affected=False):
     source.row_factory=sqlite3.Row
-    query=('SELECT activation_effective_movements.* FROM activation_effective_movements'+where+
+    tables = ('affected_imei a CROSS JOIN activation_effective_movements USING(company,provider,imei)'
+              if affected else 'activation_effective_movements')
+    query=('SELECT activation_effective_movements.* FROM '+tables+
            ' ORDER BY activation_effective_movements.company,activation_effective_movements.provider,activation_effective_movements.imei,activation_effective_movements.movement_id')
     import itertools
     groups=[]
-    for _,group in itertools.groupby(source.execute(query,params),key=lambda r:(r['company'],r['provider'],r['imei'])):
+    for _,group in itertools.groupby(source.execute(query),key=lambda r:(r['company'],r['provider'],r['imei'])):
         groups.append(list(group))
         if len(groups)>=CHUNK:
             _insert_cohort_groups(source,target,groups);groups=[]

@@ -159,15 +159,15 @@ def _build_report_incremental(root,delta,expected_generation,rules):
         target.execute('DELETE FROM details WHERE id IN (SELECT id FROM affected_id)')
         target.execute('DELETE FROM cohorts WHERE id IN (SELECT id FROM affected_cohort)')
         rows=source.execute("""SELECT f.company,f.provider,f.serial,f.provider,f.month,f.item_type,f.candidate_site,f.activation_date
-            FROM activation_facts f JOIN affected_serial s ON s.company=f.company AND s.provider=f.provider AND s.serial=f.serial
+            FROM affected_serial s CROSS JOIN activation_facts f USING(company,provider,serial)
             WHERE EXISTS(SELECT 1 FROM activation_effective_movements m WHERE m.company=f.company AND m.provider=f.provider AND m.serial=f.serial AND m.is_tr=1)""")
         for row in rows:
             ident=_identity(row[0],row[1],row[2])
             target.execute('INSERT INTO monthly_contributions VALUES(?,?,?,?,?,?)',(ident,row[3],row[4],row[5],row[6],row[7]))
             monthly_keys.add((row[3],row[4] if row[4] is not None else '',row[5] if row[5] is not None else 'OTHER',row[6] if row[6] is not None else ''))
-        insert_details(source,target,' JOIN affected_serial s ON s.company=f.company AND s.provider=f.provider AND s.serial=f.serial')
+        insert_details(source,target,affected=True)
         dimension_keys.update(target.execute('SELECT '+dimcols+' FROM details WHERE id IN (SELECT id FROM affected_id)').fetchall())
-        insert_cohorts(source,target,' JOIN affected_imei a ON a.company=activation_effective_movements.company AND a.provider=activation_effective_movements.provider AND a.imei=activation_effective_movements.imei')
+        insert_cohorts(source,target,affected=True)
         for site in sites:
             if not site:continue
             target.execute('DELETE FROM sites WHERE site=?',(site,))

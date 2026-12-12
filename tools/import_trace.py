@@ -80,8 +80,8 @@ def dump(stream=None):
     target = os.environ.get(FILE_ENVIRONMENT, '').strip()
     if target:
         try:
-            with open(target, 'w') as stream:
-                json.dump(document, stream, separators=(',', ':'))
+            with open(target, 'w') as trace_file:
+                json.dump(document, trace_file, separators=(',', ':'))
             return document
         except OSError:
             pass
