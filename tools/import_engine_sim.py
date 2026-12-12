@@ -10,6 +10,9 @@ import import_trace
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 publication_possible=False
 
+class MailSourceRejected(ValueError):
+ """The immutable workbook failed a deterministic mail preview check."""
+
 def digest(path):
  with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
 
@@ -95,6 +98,47 @@ def environment(job, reconcile):
   reference_digest=hashlib.sha256(json.dumps(sorted(aliases.items())).encode()).hexdigest()
  return provider,internal,root,current,settings,row[0],rules,aliases,reference_digest
 
+def mail_report_disposition(db, source, company, rows):
+ # The same immutable snapshot supplies the preview and publication check.
+ # Compare by activation identity because larger totals can hide missing SIMs.
+ if db.execute("SELECT 1 FROM activation_imports WHERE sha256=? AND status='complete' AND source_kind='operator' AND lower(company)=lower(?)",
+               (source['sha256'],company)).fetchone():
+  return 'duplicate'
+ start,end,as_of=(source[k] for k in ('date_start','date_end','source_at'))
+ if not rows or start[:7]!=end[:7] or start[-2:]!='01' or max(rows.values())!=end:
+  return 'partial'
+ # Bound the canonical comparison to this company's operator reports with overlapping coverage.
+ previous=db.execute('''SELECT id,period_start,period_end,source_at FROM activation_imports
+   WHERE status='complete' AND source_kind='operator' AND lower(company)=lower(?)
+     AND period_end>=? AND period_start<=?
+   ORDER BY period_end DESC,source_at DESC,id''',(company,start,end)).fetchall()
+ if not previous:return 'eligible'
+ cutoff=previous[0][2]
+ if cutoff>end or max(item[3] for item in previous)>as_of:return 'older'
+ if cutoff==end:return 'same-cutoff'
+ canonical={}
+ for ident,prior_start,_,observed_at in previous:
+  if prior_start<start:return 'partial'
+  observations=db.execute('SELECT serial,activation_date FROM activation_observations WHERE import_id=?',(ident,))
+  for serial,day in observations:
+   saved=canonical.get(serial)
+   if saved is None or observed_at>saved[0]:
+    canonical[serial]=(observed_at,{day})
+   elif observed_at==saved[0]:
+    saved[1].add(day)
+ for serial,(_,days) in canonical.items():
+  if len(days)!=1 or serial not in rows or rows[serial] not in days:return 'partial'
+ return 'eligible'
+
+def mail_report_rows(path,provider,company,start,end):
+ rows={}
+ for _,record in activations.versions.operator_records(path,activations.workbook,provider):
+  serial,day,_,_=activations.versions.operator_values(record,provider,company)
+  if serial in rows or not start<=day<=end:
+   raise ValueError('Invalid mail report activation identities')
+  rows[serial]=day
+ return rows
+
 def run(request,stage_only=False):
  global publication_possible
  publication_possible=False
@@ -102,6 +146,8 @@ def run(request,stage_only=False):
   from business_import_stage import validate_private_stage
   validate_private_stage()
  job=request['job'];source=job['source'];action=request['action'];action_id=request['action_id']
+ mail=job.get('channel')=='mail'
+ rejection=MailSourceRejected if mail and action=='preview' else ValueError
  if str(uuid.UUID(job['id']))!=job['id'] or str(uuid.UUID(action_id))!=action_id:raise ValueError('Invalid operation ID')
  provider,internal,root,current,settings,raw_rules,rules,aliases,reference_digest=environment(job,request['mode']=='reconcile')
  if request['mode']=='reconcile':
@@ -120,11 +166,23 @@ def run(request,stage_only=False):
  path=folder/('source'+suffix)
  if path.is_symlink() or not path.is_file() or path.stat().st_size!=source['size'] or digest(path)!=source['sha256']:raise ValueError('Invalid frozen source')
  company='Vodafone' if job['kind']=='sim_activations_vodafone' else (job.get('payload') or {}).get('company','')
- if not internal and (not isinstance(company,str) or not company.strip() or company!=company.strip()):raise ValueError('Missing company')
- if suffix=='.xlsx':
-  period=metadata_period(path,'SIM' if internal else 'activari' if provider=='digi' else 'Detailed SIM')
-  if period is not None and period!=(start,end):raise ValueError('Workbook period mismatch')
+ if not internal and (not isinstance(company,str) or not company.strip() or company!=company.strip()):raise rejection('Missing company')
+ if mail and (internal or suffix!='.xlsx'):raise rejection('Mail requires an operator workbook')
+ try:
+  if suffix=='.xlsx':
+   period=metadata_period(path,'SIM' if internal else 'activari' if provider=='digi' else 'Detailed SIM')
+   if period is not None and period!=(start,end):raise ValueError('Workbook period mismatch')
+  if mail:rows=mail_report_rows(path,provider,company,start,end)
+ except (ValueError,KeyError,zipfile.BadZipFile,ET.ParseError) as error:
+  if rejection is MailSourceRejected:raise MailSourceRejected('Invalid immutable mail workbook') from error
+  raise
+ disposition=None
+ if mail:
+  with ro(current/'activations.sqlite') as c:disposition=mail_report_disposition(c,source,company,rows)
+  if action=='commit' and disposition!='eligible':raise ValueError('Mail report is held by canonical coverage')
  if action=='preview':
+  if mail and disposition!='eligible':
+   return {'state':'ready','preview':{'mailDisposition':disposition,'provider':provider}}
   count=0;earliest=None;latest=None;issues=0;digi_serials=set()
   if internal:
    records=activations.workbook(path)
@@ -163,8 +221,8 @@ def run(request,stage_only=False):
   provenance=('internal' if internal else 'operator',source_at,start,end,'' if internal else company)
   if prior and provider=='digi' and not internal and prior[4].casefold()==company.casefold():
    provenance=(*provenance[:4],prior[4])
-  if prior and tuple(prior)!=provenance:raise ValueError('Source provenance conflict')
-  return {'state':'ready','preview':{'provider':provider,'sourceKind':provenance[0],'sourceAt':source_at,**({'company':company} if not internal else {}),**digi_reconciliation,'rows':count,'rowsWithIssues':issues,'observedStart':earliest,'observedEnd':latest,'alreadyImported':bool(prior),'generation':current.name,'rulesSha256':hashlib.sha256(raw_rules.encode()).hexdigest()}}
+  if prior and tuple(prior)!=provenance:raise rejection('Source provenance conflict')
+  return {'state':'ready','preview':{'provider':provider,'sourceKind':provenance[0],'sourceAt':source_at,**({'company':company} if not internal else {}),**digi_reconciliation,**({'mailDisposition':disposition} if mail else {}),'rows':count,'rowsWithIssues':issues,'observedStart':earliest,'observedEnd':latest,'alreadyImported':bool(prior),'generation':current.name,'rulesSha256':hashlib.sha256(raw_rules.encode()).hexdigest()}}
  if action!='commit':raise ValueError('Invalid action')
  preview=job.get('preview') or {}
  if preview.get('provider')!=provider or preview.get('generation')!=current.name or preview.get('rulesSha256')!=hashlib.sha256(raw_rules.encode()).hexdigest():raise ValueError('Preview expired')

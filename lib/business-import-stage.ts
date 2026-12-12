@@ -12,7 +12,7 @@ import type {BusinessDatabaseKey} from './business-runtime';
 import {historyFileGeneration,historyLogicalRevision} from './history-source-generation';
 
 export type StagedImportRequest={mode:'execute'|'reconcile';action:'preview'|'commit';action_id:string;
-  directHistory?:boolean;job:{id:string;kind:string;actor:{id:string;[key:string]:unknown};
+  directHistory?:boolean;job:{id:string;kind:string;channel?:string;actor:{id:string;[key:string]:unknown};
     source:{filename:string;sha256:string;size:number;date_start?:string;date_end?:string;source_at?:string};
     payload?:Record<string,unknown>;preview?:Record<string,unknown>;options?:Record<string,unknown>}};
 export type StagedImportResult={state:string;preview?:Record<string,unknown>;result?:Record<string,unknown>;

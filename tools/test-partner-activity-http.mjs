@@ -9,6 +9,8 @@ import {build} from './test-node-bundle.mjs';
 const root=resolve('work/qa'),historyDir=join(root,'client-history'),temp=mkdtempSync(join(tmpdir(),'activity-http-'));
 if(existsSync(historyDir))throw new Error('Test requires absent isolated history fixture.');
 const app=new DatabaseSync(join(root,'mobiup.sqlite')),sessions={};
+// The isolated HTTP server may briefly hold the writer while the test seeds customers.
+app.exec('PRAGMA busy_timeout=5000');
 for(const id of ['qa-agent1','qa-agent2','qa-regional','qa-manager']){
  const token=randomUUID();sessions[id]='mobiup_session='+token;
  app.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+3600000);

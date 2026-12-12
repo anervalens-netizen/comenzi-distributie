@@ -1,3 +1,4 @@
+import {customerFieldSql} from './customer-read-sql';
 import {sqlQuery,safeSqlInteger} from './sql-database';
 import { db, fail } from './server';
 import { normalizeCui } from './partner-identity';
@@ -28,7 +29,7 @@ async function activeCompanies():Promise<IndexedCompany[]>{
   if(cached?.revision===revision)return cached.companies;
   // Project only three fields; no address, contact, phone, mail or portfolio scope
   // ever enters the search cache. Recheck the revision before exposing results.
-  const rows=(await db().prepare(sqlQuery('read',"SELECT id,coalesce(json_extract(data,'$.name'),'') name,coalesce(json_extract(data,'$.cui'),'') cui FROM customers WHERE active=1",`SELECT id,COALESCE(application.business_json_value(data,ARRAY['name']),'""'::json) name,COALESCE(application.business_json_value(data,ARRAY['cui']),'""'::json) cui FROM application.customers WHERE active=1`)).all<SearchRow>()).results;
+  const rows=(await db().prepare(sqlQuery('read',"SELECT id,coalesce(json_extract(data,'$.name'),'') name,coalesce(json_extract(data,'$.cui'),'') cui FROM customers WHERE active=1",`SELECT id,COALESCE(${customerFieldSql('name','value')},'""'::json) name,COALESCE(${customerFieldSql('cui','value')},'""'::json) cui FROM application.customers c WHERE active=1`)).all<SearchRow>()).results;
   const after=await db().prepare(revisionSql).first<{revision:number|string;generation?:string}>();
   if(!after||JSON.stringify([after.generation??null,safeSqlInteger(after.revision)])!==revision)fail(503,'CRM a fost actualizat în timpul căutării. Reîncearcă.');
   const companies=new Map<string,IndexedCompany>();

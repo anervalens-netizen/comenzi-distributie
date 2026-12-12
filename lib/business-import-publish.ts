@@ -10,6 +10,7 @@ import {validateStorageManifest,storageIdentifier,type StorageTable} from './bus
 import {sqlQuery,type SqlReader,type SqlWriter,type SqlValue} from './sql-database';
 import type {BusinessDatabaseKey} from './business-runtime';
 import type {ImportAuthorization} from './import-write-authorization';
+import {activationMailKindForId} from './activation-mail-authority';
 import {assertStageIdentity,prepareStage,publishStageArchives,readStage,runStageProcess,saveStage,
   stageDirectory,stageDependencyKeys,stageSourceVersion,verifySource,type ImportStage,type StagedImportRequest,type StagedImportResult} from './business-import-stage';
 import {withImportStageLock,withAvailableImportStageLock,cleanupPublishedStage} from './business-import-stage';
@@ -21,7 +22,13 @@ const write=(text:string)=>sqlQuery('write','INSERT INTO business_import_unavail
 function authorization(request:StagedImportRequest):ImportAuthorization{
   const payload=request.job.payload||{};
   const value=(request.action==='commit'?payload.commit_authorization:payload.preview_authorization||payload.authorization) as ImportAuthorization;
-  if(!value||value.userId!==request.job.actor.id||request.job.kind.startsWith('sim_')&&value.managerScope!=='global')throw Error('Import actor is not authorized');
+  const {job}=request;
+  if(!value||value.userId!==job.actor.id)throw Error('Import actor is not authorized');
+  if(job.channel==='mail'){
+    if(job.kind!==activationMailKindForId(job.actor.id)||job.actor.type!=='service'||value.managerScope!=='assigned'){
+      throw Error('Mail actor is not authorized');
+    }
+  }else if(job.kind.startsWith('sim_')&&value.managerScope!=='global')throw Error('Import actor is not authorized');
   return value;
 }
 async function savedReceipt(transaction:SqlReader,request:StagedImportRequest):Promise<StagedImportResult|null>{
@@ -171,10 +178,18 @@ async function executeLockedPostgresImport(request:StagedImportRequest):Promise<
     if(!fresh){rmSync(directory,{recursive:true});({directory,context}=await prepareStage(request));}
     await runtime.database.read(async tx=>{await authority(tx);await assertSource(tx,context);});
     const result=await runStageProcess(directory,'business_import_stage.py',request,900,true) as StagedImportResult;
+    if(request.job.channel==='mail'&&result.state==='failed'&&result.error?.code==='mail_source_rejected'){
+      rmSync(directory,{recursive:true});
+      return result;
+    }
     if(result.state!=='ready'||!result.preview)throw Error('Private preview failed');
     await runtime.database.read(async tx=>{await authority(tx);await assertSource(tx,context);});
+    if(request.job.channel==='mail'&&result.preview.mailDisposition!=='eligible'){
+      rmSync(directory,{recursive:true});
+    }
     return {...result,preview:{...result.preview,businessSourceVersion:context.sourceVersion}};
   }
+  if(request.job.channel==='mail'&&request.job.preview?.mailDisposition!=='eligible')throw Error('Mail report is held by canonical coverage');
   const directory=stageDirectory(request.job.id),context=readStage(directory);assertStageIdentity(context,request);
   if(context.phase!=='preview'||request.job.preview?.businessSourceVersion!==context.sourceVersion)throw Error('Import preview must be reconciled or renewed');
   await verifySource(request);

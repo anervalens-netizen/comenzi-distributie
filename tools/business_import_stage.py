@@ -42,7 +42,13 @@ def run(request):
         import import_engine_history as history_adapter
         return history_adapter.run(request, stage_only=True)
     import import_engine_sim as sim_adapter
-    return sim_adapter.run(request, stage_only=True)
+    try:
+        return sim_adapter.run(request, stage_only=True)
+    except sim_adapter.MailSourceRejected:
+        if request['action'] != 'preview' or job.get('channel') != 'mail':
+            raise
+        return {'state': 'failed', 'error': {'code': 'mail_source_rejected',
+                'message': 'Fișierul original nu a trecut verificarea previzualizării din mail.'}}
 
 
 if __name__ == '__main__':

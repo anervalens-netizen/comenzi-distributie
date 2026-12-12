@@ -302,7 +302,7 @@ The [public Agents SDK 0.23.1](https://github.com/openai/openai-agents-js/releas
 pins Core to 0.22.0-alpha.3 and imports the Core subpaths `utils/tool-schema`
 and `model-retry`, which Core 0.23.1 does not export. Keep the official alpha
 family together for the current manager runtime. The separate `openai` Responses
-API client is pinned to 7.68.0.
+API client is pinned to 7.74.0.
 
 ## Analize SQL și Python pentru manageri
 
@@ -396,7 +396,7 @@ The bridge uses integer cents and exclusive partitions: raw source = consumers +
 
 The derived activity format is version 8 and requires the supported activity-snapshot rebuild after upgrading. Existing source history is read-only. Version 7 projections are rejected as stale by new readers until rebuilt; previous readers can rebuild their own derivative format after rollback. Source revision, immutable identity reference, effective period, import coverage and live portfolio revision accompany the reconciliation/export. Current CRM membership is re-read even when immutable source totals are cached.
 
-## Synthetic performance measurements
+## API timing and synthetic performance measurements
 
 API responses expose `Server-Timing: app;dur=…` for elapsed handler time,
 including response construction. This response-local measurement records no
@@ -404,6 +404,33 @@ identifiers or query strings and creates no telemetry store. It excludes proxy,
 network transfer and browser rendering; it is not SQL-only time or a measure
 of when a screen becomes usable. Authentication errors retain the same timing
 shape and existing no-store policy.
+
+On Node, the API also emits one bounded `ComenziPerfV1` log line per observed
+five-minute window, on the next completed API response. Only eight fixed GET
+routes contribute. The latency histogram counts successful responses except
+202. Separate counters cover pending requests, access denials, other client
+errors, known SQL and connection timeouts, other server errors and other statuses.
+These count HTTP responses, not individual queries. No request values or error
+messages are logged by the meter. Treat the first window and the window after
+a gap as partial. An idle process can delay a flush and a restart discards its
+last unflushed window. Do not treat missing or duplicated windows as evidence
+of low latency or zero errors.
+
+Decode the JSON following the prefix as follows. `start` is the UTC window
+start in Unix milliseconds. `partial` flags incomplete coverage. `rows` maps
+each observed label to its counters. The labels `search`, `lookup`, `browse`,
+`map`, `summary` and `portfolio` use the corresponding `/api/partner/<label>`
+path. `activations` uses `/api/activations` and `bonuses` uses `/api/vodafone/bonuses`.
+
+The 22 entries in `ok` are disjoint counts. Inclusive upper bounds in ms are
+10, 25, 50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000,
+7500, 10000, 15000, 20000, 30000 and 60000. Index 21 counts durations above
+60000 ms. `pending` counts 202, `denied` counts 401/403 and `client` counts
+remaining 4xx responses. Among 5xx responses, `sql` and `connect` recognize
+only specific PostgreSQL statement and connection timeout messages.
+Unrecognized failures, including SQLite 5xx errors, count as `server`.
+`other` counts all remaining responses. A change to the bucket layout
+requires a new format version.
 
 See [the LAB harness guide](tools/performance/README.md) for repeatable report,
 bootstrap/search and inventory measurements. Artifacts are written only under
@@ -453,6 +480,44 @@ SQLite and verifies normalized values in application code; it adds no startup in
 See [offline CRM location repair](tools/CRM_LOCATION_REPAIR.md) for backup-verified
 county overrides and evidence-preserving aliases. Historical payloads remain immutable;
 existing history screens do not combine activity across retired aliases.
+
+### Scheduled operator mail imports
+
+Comenzi can accept activation workbooks through the existing import journal
+with `MOBIUP_ACTIVATION_MAIL_ENABLED=1`. The two reserved application accounts
+`service.activation.mail.vodafone` and `service.activation.mail.digi` each use
+a separate secret and an assigned manager identity with an empty portfolio. They can submit, read and confirm only their own operator's
+mail jobs. The Node application must use the PostgreSQL business backend for
+the worker's verified receipt.
+
+Install the `mobiup-activation-mail@.service` and timer templates with one
+instance per operator. Provide separate system accounts
+`mobiup-activation-mail-vodafone` and `mobiup-activation-mail-digi`. The timers
+run hourly on weekdays from 10:00 through 18:00 in Europe/Bucharest. Provide
+DKIM, DNS and Office document decryption dependencies in the root-managed
+worker Python path. Keep the instance's `mailbox.env`, credential files and
+`config.json` in its private configuration directory. The environment
+contains `CHECK_POP_HOST`, `CHECK_POP_PORT` and `POP3_USERNAME`. The JSON
+contains `operator`, the loopback `application_url`, `company`, a
+timezone-aware ISO `start`, the exact report `subject` without forwarding prefixes, and exact
+`senders` and optional `forwarders` address allowlists. Vodafone also needs
+a `workbook_company` filename label and a `workbook-password` credential in
+an instance drop-in.
+
+The worker verifies an aligned DKIM signature covering the original message
+and workbook. A Digi forward requires an allowed, signed forwarder and a
+separately signed original attached as a message. The import preview compares
+each authenticated workbook with canonical operator coverage. A matching
+source hash, an older or same-cutoff workbook, or an extension that omits
+previous activation identities is held without publishing. Only a pinned
+eligible preview can be confirmed. The existing PostgreSQL publication fence
+rechecks the source revision before writing. A persistent local operation
+keeps the original UUID and exact confirmation across restarts. The engine
+retries transient preview failures on its existing action. If retries are
+exhausted, the original operation and workbook stay in private state for
+reconciliation. A definitive workbook rejection is recorded and the next
+mailbox scan can proceed. Temporary mail checks are retried in bounded
+batches. An uncertain commit stays held for receipt reconciliation.
 
 ## Activation ledger (development)
 
@@ -694,7 +759,7 @@ available. Unknown components, data bindings and extra messages are rejected.
 
 The InformationCard and ReportTable catalogs use the official A2UI 1.0 message
 processor and React surface renderer from `@a2ui/web_core` and `@a2ui/react`
-0.17.0. Stored cards and new cards follow the same bounds and scope checks. The
+0.18.0 and 0.17.1 respectively. Stored cards and new cards follow the same bounds and scope checks. The
 application validates literal fields with Zod 4 before the processor runs. A2UI
 still depends on Zod 3, whose
 [GHSA-mrhx-c7xc-m3w5 advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)

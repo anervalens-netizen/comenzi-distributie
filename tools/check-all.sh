@@ -9,6 +9,7 @@ wait_ready(){ local port="$1"; for _ in $(seq 1 40); do curl -fsS "http://127.0.
 start_server(){ local data="$1" port="$2" log="$3"; MOBIUP_DATA_DIR="$data" HOST=127.0.0.1 PORT="$port" NODE_ENV=production node dist/standalone/server.js >"$log" 2>&1 & pids+=("$!"); wait_ready "$port"; }
 stop_last(){ local i=$((${#pids[@]}-1)); kill "${pids[$i]}" 2>/dev/null || true; wait "${pids[$i]}" 2>/dev/null || true; unset 'pids[$i]'; pids=("${pids[@]}"); }
 
+node tools/test-request-meter.mjs
 node tools/test-sql-adapter.mjs
 node tools/test-sql-postgres-faults.mjs
 
@@ -91,6 +92,7 @@ python3 -W error::ResourceWarning tools/test_digi_operator.py
 python3 -W error::ResourceWarning tools/test_activation_chronology.py
 python3 -W error::ResourceWarning tools/test_activation_job.py
 python3 -W error::ResourceWarning tools/test_import_engine_sim.py
+python3 -W error::ResourceWarning tools/test_activation_mail_ingestion.py
 node tools/test-import-engine-api.mjs
 node tools/test-import-engine-stock.mjs
 node tools/test-import-executor-lock.mjs
