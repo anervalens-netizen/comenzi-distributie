@@ -208,8 +208,23 @@ try {
   await button('Solicită confirmarea managerului','.review-dialog');
   await wait(`fixture.requests.filter(req=>req.path.endsWith('/limit-approval')).length===${approvalPostsBefore+1}`,'updated draft approval was submitted');
   await wait("document.querySelector('.review-dialog .order-limit-title')?.textContent.includes('În așteptarea managerului')",'updated draft creates a new pending request');
-  await evaluate("Object.assign(fixture.approval,{status:'rejected',comment:'Synthetic manager feedback',decidedByName:'Synthetic manager',decidedAt:fixture.order.createdAt})");
-  await button('Actualizează starea','.review-dialog');
+  // The approval POST also starts a limits refresh. Let that read observe pending
+  // before making the synthetic decision and clicking in one browser turn.
+  const limitRead="r=>r.path==='orders/'+fixture.order.id+'/limits'&&r.method==='GET'";
+  await wait(`(()=>{
+    const post=fixture.requests.findLastIndex(r=>r.path==='orders/'+fixture.order.id+'/limit-approval'&&r.method==='POST');
+    const refresh=[...document.querySelectorAll('.review-dialog button')].find(b=>b.textContent.includes('Actualizează starea'));
+    return post>=0&&fixture.requests.slice(post+1).some(${limitRead})&&refresh&&!refresh.disabled;
+  })()`,'pending request revalidated and refresh enabled');
+  const beforeRefresh=await evaluate(`(()=>{
+    const refresh=[...document.querySelectorAll('.review-dialog button')].find(b=>b.textContent.includes('Actualizează starea'));
+    if(!refresh||refresh.disabled)throw Error('Refresh must still be actionable');
+    const before=fixture.requests.filter(${limitRead}).length;
+    Object.assign(fixture.approval,{status:'rejected',comment:'Synthetic manager feedback',decidedByName:'Synthetic manager',decidedAt:fixture.order.createdAt});
+    refresh.click();
+    return before;
+  })()`);
+  await wait(`fixture.requests.filter(${limitRead}).length>${beforeRefresh}`,'manual refresh reads current limits');
   await wait("document.querySelector('.review-dialog .order-limit-title')?.textContent.includes('Confirmare respinsă')",'manual refresh surfaces the rejection');
   assert.equal(await evaluate("document.querySelector('.review-dialog .order-limit-controls')?.textContent.includes('Synthetic manager feedback')"),true);
   assert.equal(await evaluate("[...document.querySelectorAll('.review-dialog button')].some(node=>node.textContent.includes('Solicită confirmarea managerului'))"),false,'The same rejected snapshot cannot create another request');
