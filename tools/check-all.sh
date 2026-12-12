@@ -174,6 +174,7 @@ node tools/test-cloudflare-module-graph.mjs
 node tools/test-stock-cloudflare.mjs
 npm run build:server
 node tools/test-import-engine-sales.mjs
+node tools/test-rsc-assets.mjs
 node tools/test-runtime-packaging.mjs
 node tools/test-manager-ai-native-runtime.mjs
 node tools/test-real-worker-maps.mjs

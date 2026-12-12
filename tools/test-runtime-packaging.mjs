@@ -53,6 +53,14 @@ try {
       assert.match(body, /<body[ >]/i);
       assert.match(body, /<\/html>/i);
       assert(!body.includes('ERR_MODULE_NOT_FOUND'), 'SSR module failure');
+      const assets = new Set(Array.from(body.matchAll(/(?:href|src)="(\/_next\/static\/[^"]+\.(?:js|css))"/g), match => match[1]));
+      assert(assets.size, 'Expected static resources in the HTML');
+      for (const asset of assets) {
+        const preload = await fetch(`http://127.0.0.1:${port}${asset}`, {redirect:'error', signal:AbortSignal.timeout(10000)});
+        assert.equal(preload.status, 200, 'Unavailable SSR dependency: ' + asset);
+        assert.match(preload.headers.get('content-type') ?? '', asset.endsWith('.js') ? /javascript/i : /text\/css/i);
+        assert((await preload.arrayBuffer()).byteLength > 0, 'Empty SSR dependency');
+      }
     } else if (path.includes('__rsc')) {
       assert.match(response.headers.get('content-type') ?? '', /text\/x-component/);
       assert(!/\n[0-9a-f]+:E\{/.test(body), 'RSC error envelope');
