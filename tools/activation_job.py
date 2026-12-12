@@ -71,19 +71,9 @@ def report_counts(path):
 
 
 def verify_ledger(connection):
-    """Structural and relational verification of the staged ledger.
-
-    Every published generation was verified before its publication and the
-    staged ledger is a byte-faithful SQLite backup of that verified parent, so
-    the inherited pages do not need a second exhaustive index-versus-table
-    verification on every import. quick_check validates the page structure of
-    the whole copy, foreign_key_check validates the relations and the imported
-    batches are verified against their parsed row counts. Set
-    MOBIUP_IMPORT_FULL_INTEGRITY=1 to keep the exhaustive integrity_check.
-    """
-    if os.environ.get('MOBIUP_IMPORT_FULL_INTEGRITY','').strip().lower() in ('1','true','yes','on'):
-        if connection.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('Invalid ledger')
-    if connection.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Invalid ledger')
+    """Check all staged ledger pages, index entries, uniqueness and relations."""
+    if [row[0] for row in connection.execute('PRAGMA integrity_check')]!=['ok']:
+        raise ValueError('Invalid ledger')
     if connection.execute('PRAGMA foreign_key_check').fetchall():raise ValueError('Invalid ledger')
 
 
@@ -98,7 +88,7 @@ def verify_report(path,generation,rebuilt):
     try:
         meta=dict(connection.execute('SELECT key,value FROM report_meta'))
         if meta.get('sourceGeneration')!=generation:raise ValueError('Invalid activation report')
-        if rebuilt and connection.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('Invalid activation report')
+        if rebuilt and [row[0] for row in connection.execute('PRAGMA integrity_check')]!=['ok']:raise ValueError('Invalid activation report')
     finally:
         connection.close()
     return activations.digest(path)
