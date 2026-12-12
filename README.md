@@ -396,7 +396,7 @@ The bridge uses integer cents and exclusive partitions: raw source = consumers +
 
 The derived activity format is version 8 and requires the supported activity-snapshot rebuild after upgrading. Existing source history is read-only. Version 7 projections are rejected as stale by new readers until rebuilt; previous readers can rebuild their own derivative format after rollback. Source revision, immutable identity reference, effective period, import coverage and live portfolio revision accompany the reconciliation/export. Current CRM membership is re-read even when immutable source totals are cached.
 
-## Synthetic performance measurements
+## API timing and synthetic performance measurements
 
 API responses expose `Server-Timing: app;dur=…` for elapsed handler time,
 including response construction. This response-local measurement records no
@@ -404,6 +404,17 @@ identifiers or query strings and creates no telemetry store. It excludes proxy,
 network transfer and browser rendering; it is not SQL-only time or a measure
 of when a screen becomes usable. Authentication errors retain the same timing
 shape and existing no-store policy.
+
+On Node, the API also emits one bounded `ComenziPerfV1` log line per observed
+five-minute window, on the next completed API response. Only eight fixed GET
+routes contribute. The latency histogram counts successful responses except
+202. Separate counters cover pending requests, access denials, other client
+errors, known SQL and connection timeouts, other server errors and other statuses.
+These count HTTP responses, not individual queries. No request values or error
+messages are logged by the meter. Treat the first window and the window after
+a gap as partial. An idle process can delay a flush and a restart discards its
+last unflushed window. Do not treat missing or duplicated windows as evidence
+of low latency or zero errors.
 
 See [the LAB harness guide](tools/performance/README.md) for repeatable report,
 bootstrap/search and inventory measurements. Artifacts are written only under
