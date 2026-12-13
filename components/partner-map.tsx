@@ -79,8 +79,7 @@ export default function PartnerMap({
     let cancelled = false,
       styleLoaded = false,
       popup: Popup | undefined,
-      hover: Popup | undefined,
-      observer: ResizeObserver | undefined;
+      hover: Popup | undefined;
     const health = createMapResourceHealth((degraded) => {
       if (!cancelled)
         setResourceError(
@@ -99,6 +98,8 @@ export default function PartnerMap({
         setResourceError('');
         // V6 ESM workers must go through Vite's worker pipeline, including shared code.
         L.setWorkerUrl(workerUrl);
+        // MapLibre observes container size itself. A second resize() emits
+        // another moveend, including while the initial points are in flight.
         const m = new L.Map({
           container: host.current,
           style: styleUrl,
@@ -118,15 +119,6 @@ export default function PartnerMap({
           new L.NavigationControl({ showCompass: false }),
           'top-right',
         );
-        let previousWidth=0, previousHeight=0;
-        observer = new ResizeObserver(() => {
-          const element=host.current;
-          if (!activeRef.current || !element) return;
-          const {width,height}=element.getBoundingClientRect();
-          if (!width || !height || (width===previousWidth && height===previousHeight)) return;
-          previousWidth=width; previousHeight=height; m.resize();
-        });
-        observer.observe(host.current);
         m.on('error', (event) => {
           if (cancelled) return;
           if (!styleLoaded) {
@@ -334,7 +326,6 @@ export default function PartnerMap({
     return () => {
       cancelled = true;
       health.dispose();
-      observer?.disconnect();
       hover?.remove();
       popup?.remove();
       if(map.current){captureView(map.current);map.current.remove();}
@@ -346,9 +337,9 @@ export default function PartnerMap({
   useEffect(() => {
     const m = map.current;
     if (!ready || !m || !active) return;
-    let cancelled = false,
-      controller: AbortController | undefined,
-      timer: ReturnType<typeof setTimeout>;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
     const source = () => m.getSource(SOURCE) as GeoJSONSource | undefined;
     if(datasetScope.current!==filters){retainedData.current=null;void source()?.setData(empty()).catch(()=>{});if(host.current)host.current.dataset.featureCount='0';}
     else if(retainedData.current)void source()?.setData(retainedData.current).catch(()=>{});
@@ -369,61 +360,87 @@ export default function PartnerMap({
       );
     else m.jumpTo({ center: [24.96, 45.94], zoom: 5.5 });
     captureView(m);
-    let loadedArea:MapBounds|undefined;let loadedZoom=-1;
+    type Area = { zoom: number; bounds: MapBounds };
+    let loaded: Area | undefined;
+    let pending = false, queued = false;
+    const coversView = ({ zoom, bounds }: Area) => {
+      const visible = m.getBounds();
+      return zoom === Math.floor(m.getZoom()) &&
+        Math.max(-180, visible.getWest()) >= bounds[0] &&
+        Math.max(-90, visible.getSouth()) >= bounds[1] &&
+        Math.min(180, visible.getEast()) <= bounds[2] &&
+        Math.min(90, visible.getNorth()) <= bounds[3];
+    };
     const fetchArea = async () => {
-      if (!activeRef.current || !host.current?.clientWidth || !host.current.clientHeight) return;
-      const visible=m.getBounds();
-      if (loadedArea && loadedZoom===Math.floor(m.getZoom()) && visible.getWest()>=loadedArea[0] && visible.getSouth()>=loadedArea[1] && visible.getEast()<=loadedArea[2] && visible.getNorth()<=loadedArea[3]) return;
-      controller?.abort();
-      const request = new AbortController();
-      controller = request;
+      if (signal.aborted || !activeRef.current || !host.current?.clientWidth || !host.current.clientHeight || m.isMoving()) return;
+      if (loaded && coversView(loaded)) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
-      const requestedZoom=Math.floor(m.getZoom());
+      // Aborting a fetch does not cancel the server's query. Keep one request
+      // per filter scope and reconcile the latest settled view on completion.
+      if (pending) {
+        queued = true;
+        return;
+      }
       const b = m.getBounds(),
         dx = (b.getEast() - b.getWest()) * 0.5,
         dy = (b.getNorth() - b.getSouth()) * 0.5;
-      const bbox = [
+      const area: Area = { zoom: Math.floor(m.getZoom()), bounds: [
         Math.max(-180, b.getWest() - dx),
         Math.max(-90, b.getSouth() - dy),
         Math.min(180, b.getEast() + dx),
         Math.min(90, b.getNorth() + dy),
-      ]
-        .map((n) => n.toFixed(6))
-        .join(',');
+      ] };
+      const bbox = area.bounds.map((n) => n.toFixed(6)).join(',');
+      pending = true;
+      queued = false;
       try {
         const data = await api<PartnerMapData>(
-          `partner/map?${filters}&bbox=${bbox}&zoom=${requestedZoom}`,
+          `partner/map?${filters}&bbox=${bbox}&zoom=${area.zoom}`,
           'GET',
           undefined,
-          request.signal,
+          signal,
         );
-        if (cancelled || request.signal.aborted) return;
-        const aggregated=data as PartnerMapData&{serverAggregated?:boolean};await source()?.setClusterOptions({cluster:!aggregated.serverAggregated});await source()?.setData(data);
-        if (cancelled || request.signal.aborted) return;
-        datasetScope.current=filters;retainedData.current=data;loadedZoom=requestedZoom;loadedArea=bbox.split(',').map(Number) as MapBounds;
+        if (signal.aborted || !coversView(area)) return;
+        const layer = source();
+        if (!layer) throw new Error('Stratul de parteneri nu este disponibil.');
+        const cluster = !data.serverAggregated;
+        if (layer.getClusterOptions().cluster !== cluster)
+          await layer.setClusterOptions({cluster});
+        if (signal.aborted || !coversView(area)) return;
+        loaded = undefined;
+        await layer.setData(data);
+        if (signal.aborted) return;
+        datasetScope.current = filters;
+        retainedData.current = data;
+        loaded = area;
         setDataError('');
         if (host.current)
           host.current.dataset.featureCount = String(data.features.length);
-        setLoading(false);
+        setLoading(!coversView(area));
       } catch (e) {
-        if (cancelled || request.signal.aborted) return;
+        if (signal.aborted || !coversView(area)) return;
         // Same filter/scope source remains visible and explicitly stale.
         setLoading(false);
         setDataError('Date neactualizate · '+(e as Error).message);
+      } finally {
+        pending = false;
+        if (queued && !signal.aborted && !coversView(area)) void fetchArea();
       }
     };
     const schedule = () => {
       if (!activeRef.current) return;
       clearTimeout(timer);
-      controller?.abort();
+      queued = false;
       timer = setTimeout(() => void fetchArea(), 180);
     };
     m.on('moveend', schedule);
     void fetchArea();
     return () => {
-      cancelled = true;
       clearTimeout(timer);
-      controller?.abort();
+      controller.abort();
       m.off('moveend', schedule);
     };
   }, [active, ready, filters, boundsKey, refreshKey]);

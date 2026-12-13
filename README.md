@@ -43,6 +43,19 @@ same-user cache trust boundary; it is not a signature against a compromised
 cache owner. It does not cache authorization, source revisions or report results.
 Database snapshot and live access-scope checks remain unchanged.
 
+## Commercial Focus and portfolio reads
+
+In PostgreSQL mode, commercial Focus reads sales and customer history through
+the same verified reporting publication. A missing sales month is distinct
+from a failed projection read. The application still resolves the offer and
+the authorized seller identities for each request.
+
+The initial unfiltered portfolio query computes distinct filter choices with
+the totals. A narrowed page cannot populate that cache. PostgreSQL can skip
+records that cannot contain the agent's warehouse before applying the existing
+membership check. The map keeps one pending viewport request per active filter
+selection and checks the latest visible area before displaying the result.
+
 ## Pure business differential checks
 
 The [isolated fixture adapter](tools/business-differential/README.md) compares

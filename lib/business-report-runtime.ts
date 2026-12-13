@@ -7,13 +7,15 @@ import { withinReportDeadline } from './business-projection-budget';
 import { VodafoneBonusPreparing } from './vodafone-bonus-preparing';
 
 export type BusinessReportOperation = 'activations' | 'combined-activations' | 'verify-sim' | 'client-sales'
-  | 'partner-sales' | 'partner-activity' | 'vodafone-bonus' | 'vodafone-ranking' | 'sales-view' | 'warm-vodafone-bonus';
+  | 'partner-sales' | 'partner-activity' | 'vodafone-bonus' | 'vodafone-ranking' | 'sales-view' | 'warm-vodafone-bonus'
+  | 'commercial-focus';
 type Task = {run: () => void;heavy:boolean};
 const pending: Task[] = [];
 let active = 0, activeHeavy=0, admitted = 0;
 const MAX_WORKERS = 2, MAX_PENDING = 12;
 export const vodafoneReportTimeoutMs = 11 * 60_000;
 const deadlines: Partial<Record<BusinessReportOperation, number>> = {
+  'commercial-focus': 10_000,
   'vodafone-bonus': vodafoneReportTimeoutMs, 'vodafone-ranking': 75_000, 'combined-activations': 25_000,
   'warm-vodafone-bonus': vodafoneReportTimeoutMs,
 };

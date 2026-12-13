@@ -13,6 +13,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const chrome=process.env.CHROME_BIN||'/usr/bin/google-chrome';
 const partners=Array.from({length:250},(_,index)=>({id:'synthetic-'+index,name:'Synthetic partner '+String(index).padStart(3,'0'),cui:'TEST-'+index,address:'Test street',city:'Test city',county:'Test county',route:'1',warehouseIds:['test'],latitude:45.5,longitude:24.5,positionSource:'manual',positionQuality:'exact',lastVisitedAt:null}));
 const requests=[];
+let heldMap;
 let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 await build({entryPoints:['node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs'],outfile:join(directory,'map-worker.js'),bundle:true,format:'esm',platform:'browser',logLevel:'silent'});
@@ -30,7 +31,13 @@ const server=createServer((request,response)=>{
    const data={partners:selected.slice(offset,offset+100),total:selected.length,located:selected.length,geocoded:0,nextOffset:offset+100<selected.length?offset+100:null,bounds:[24,45,25,46],facets:{counties:['Test county'],cities:['Test city'],routes:['1']},styleUrl:'/style.json',observedAt:'2026-10-01T00:00:00Z'};
    setTimeout(()=>response.end(JSON.stringify(data)),query==='slow'?1000:40);return;
   }
-  if(url.pathname==='/api/partner/map'){response.end(JSON.stringify({type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Point',coordinates:[24.5,45.5]},properties:{id:'synthetic-0',name:'Synthetic map point',approximate:false}}]}));return;}
+  if(url.pathname==='/api/partner/map'){
+   if(heldMap) {
+    // An obsolete viewport would visibly erase the current point if published.
+    heldMap.promise.then(()=>response.end(JSON.stringify({type:'FeatureCollection',features:[]})));
+   }else response.end(JSON.stringify({type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Point',coordinates:[24.5,45.5]},properties:{id:'synthetic-0',name:'Synthetic map point',approximate:false}}]}));
+   return;
+  }
   if(url.pathname==='/api/partner/summary'){response.end(JSON.stringify({partners}));return;}
   if(url.pathname==='/api/partner/planning'){response.end(JSON.stringify({week:url.searchParams.get('week'),plans:[],visits:[]}));return;}
   if(url.pathname==='/api/partner/activity'){response.end(JSON.stringify({state:'unavailable',message:'Synthetic activity fixture'}));return;}
@@ -88,6 +95,43 @@ try{
  await evaluate("document.querySelector('.maplibregl-canvas').focus();true");await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});await delay(850);
  check(since(smallPan,'/api/partner/map').length===0,'Small pan within padded bbox does not request duplicate GeoJSON');
  evidence.scenarios.containedNavigation={zoomRequests:1,panRequests:0};
+ // Hold the server response beyond the debounce, then produce real MapLibre
+ // moveend events within the requested area and return to the last loaded zoom.
+ const slowMap=mark(),loadedZoom=(await camera()).zoom;
+ heldMap=Promise.withResolvers();
+ await evaluate("document.querySelector('.maplibregl-ctrl-zoom-in').click();true");
+ await waitFor(()=>since(slowMap,'/api/partner/map').length>=1);
+ await waitFor("!!document.querySelector('output.partner-map-status')");
+ await evaluate("document.querySelector('.partner-map').style.setProperty('height','390px','important');true");
+ await delay(400);
+ await evaluate("document.querySelector('.maplibregl-canvas').focus();true");
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+ await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+ await delay(850);
+ check(since(slowMap,'/api/partner/map').length===1,'Resize and small pan share a slow padded request');
+ await evaluate("document.querySelector('.maplibregl-ctrl-zoom-out').click();true");
+ await waitFor(async()=>Math.abs((await camera()).zoom-loadedZoom)<1e-8);
+ await waitFor("!document.querySelector('output.partner-map-status')");
+ heldMap.resolve();heldMap=undefined;
+ await delay(550);
+ check(since(slowMap,'/api/partner/map').length===1,'Returning to a loaded area needs no additional GET');
+ check(await evaluate("document.querySelector('.partner-map').dataset.featureCount==='1'&&!document.querySelector('.partner-map-status')"),'An obsolete response leaves the loaded point visible without a stuck spinner');
+ evidence.scenarios.slowMap={requests:1,staleResponseIgnored:true};
+ const burst=mark();
+ heldMap=Promise.withResolvers();
+ for(let step=1;step<=3;step++){
+  await evaluate("document.querySelector('.maplibregl-ctrl-zoom-in').click();true");
+  await waitFor(async()=>Math.abs((await camera()).zoom-(loadedZoom+step))<1e-8);
+  if(step===1)await waitFor(()=>since(burst,'/api/partner/map').length>=1);
+  await delay(350);
+ }
+ check(since(burst,'/api/partner/map').length===1,'Only one GET runs while the server is busy across several zoom levels');
+ heldMap.resolve();heldMap=undefined;
+ await waitFor(()=>since(burst,'/api/partner/map').length>=2);
+ await waitFor("!document.querySelector('.partner-map-status')");
+ const burstZooms=since(burst,'/api/partner/map').map(r=>Number(r.params.zoom));
+ check(burstZooms.length===2&&burstZooms[1]===Math.floor(loadedZoom+3),'Only the final uncovered zoom is fetched after the slow request');
+ evidence.scenarios.queuedZooms=burstZooms;
  // Complete each camera transition and its debounced GET before the next click;
  // overlapping animations intentionally coalesce and do not test two transitions.
  const expanded=mark(),expandedZoom=(await camera()).zoom;
@@ -122,6 +166,7 @@ try{
  if(process.env.PERFORMANCE_EVIDENCE_PATH)writeFileSync(process.env.PERFORMANCE_EVIDENCE_PATH,JSON.stringify(evidence,null,2)+'\n',{mode:0o600});
  console.log(JSON.stringify(evidence,null,2));console.log(`PASS: ${checks} portfolio navigation performance checks.`);
 } finally{
+ heldMap?.resolve();
  await closeBrowser?.().catch(()=>{});socket?.close();
  const exited=new Promise(resolve=>child.exitCode!==null?resolve():child.once('exit',resolve));await Promise.race([exited,delay(2000)]);if(child.exitCode===null){const childPid=child.pid;if(typeof childPid==='number'&&Number.isInteger(childPid)&&childPid>0){try{process.kill(-childPid,'SIGTERM');}catch{}}else child.kill('SIGTERM');await exited;}
  await delay(200);await new Promise(resolve=>server.close(resolve));rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});

@@ -94,7 +94,19 @@ export async function runCoreJsonContract({core}){
   for(const raw of ['{"name":1.25}','{"name":9007199254740992}'])await assert.rejects(()=>database.read(tx=>tx.query(read(core,
    raw.includes('1.25')?"SELECT application.business_json_text($1,ARRAY['name']) AS value":"SELECT application.business_json_value($1,ARRAY['name']) AS value"),[raw])));
   checks.push({case:'real-text-and-unsafe-integer-refused',passed:true});
-  const memberships=['{"warehouseIds":["x","x","y"]}','{"warehouseIds":["2"]}','{}','{"warehouseIds":null}','{"warehouseIds":[]}',
+  for(const summary of ['{}','{"positionQuality":null}','{"positionQuality":"street_approximate"}',
+     '{"positionQuality":"exact","positionQuality":"other"}','{"positionQuality":"\\u0061"}','{"positionQuality":7}']){
+   const query=`SELECT ${core.customerFieldSql('positionQuality','value')} AS actual,
+     application.business_json_value(m.summary,ARRAY['positionQuality']) AS expected FROM (VALUES ($1::text)) m(summary)`;
+   const [row]=(await database.read(tx=>tx.query(read(core,query),[summary]))).rows;
+   assert.deepEqual(row.actual,row.expected);
+  }
+  checks.push({case:'map-projected-position-quality',passed:true});
+  const memberships=[
+   '{"warehouseIds":["\\u0078"]}','{"warehouseIds":["foreign"],"comment":"x"}',
+   '{"warehouseIds":["x-other"]}','{"warehouseIds":["other","x"]}',
+   JSON.stringify({warehouseIds:['a"b','c\\d','é','']}),
+   '{"warehouseIds":["x","x","y"]}','{"warehouseIds":["2"]}','{}','{"warehouseIds":null}','{"warehouseIds":[]}',
    '{"warehouseIds":["x",2,true,null,{"x":1,"x":2}]}','{"warehouseIds":{"first":"x","second":2}}',
    '{"warehouseIds":"[\\"x\\",2]"}','{"warehouseIds":["first"],"warehouseIds":["last"]}'];
   for(const raw of memberships){
@@ -102,7 +114,7 @@ export async function runCoreJsonContract({core}){
    const actual=await database.read(tx=>tx.query(read(core,'SELECT kind,value FROM application.business_customer_members($1,$2)'),[raw,'fallback']));
    const query=`SELECT ${core.customerScopeSql('agent',2)} AS visible,
     ${core.customerScopeSql('filter',3)} AS selected FROM (VALUES ($1::text,'fallback'::text)) c(data,warehouse_id)`;
-   for(const key of ['x','2','first','last','fallback']){
+   for(const key of ['x','2','first','last','fallback','a"b','c\\d','é','']){
     const fast=await database.read(tx=>tx.query(read(core,query),[raw,key,JSON.stringify([key])]));
     const hit=expected.some(row=>row.kind==='text'&&row.value===key);
     assert.deepEqual(fast.rows,[{visible:hit,selected:hit}]);

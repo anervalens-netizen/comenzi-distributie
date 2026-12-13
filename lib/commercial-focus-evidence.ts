@@ -24,7 +24,8 @@ export function focusExcludedDocument(document: string, partner: string, raw: st
 export function focusHistoryEvidence(directory: string, month: string, codes: readonly string[]) {
   const history = resolve(directory, 'client-history', 'client-sales-history.sqlite');
   const counts = new Map<string, {total: number; excluded: number}>();
-  if (!existsSync(history)) return counts;
+  // Losing the projected history must not silently include excluded documents.
+  if (process.env.MOBIUP_REPORT_PROJECTION !== '1' && !existsSync(history)) return counts;
   const database = new DatabaseSync(history, {readOnly: true});
   try {
     const rows = database.prepare(`
