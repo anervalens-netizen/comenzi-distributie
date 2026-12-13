@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {build} from 'esbuild';
+import {build} from './test-node-bundle.mjs';
 
+process.env.MOBIUP_DATABASE_ENGINE = 'sqlite';
 const {outputFiles} = await build({
   stdin: {resolveDir: process.cwd(), contents: "export * from './lib/commercial-focus.ts'; export * from './lib/commercial-focus-store.ts'; export * from './lib/commercial-focus-runtime-node.ts';"},
   bundle: true, platform: 'node', format: 'esm', write: false,
@@ -87,12 +88,71 @@ try {
 
   await build({entryPoints: ['lib/commercial-focus-worker.ts'], outfile: join(work, 'commercial-focus-worker.mjs'),
     bundle: true, platform: 'node', format: 'esm'});
+  await build({entryPoints: ['lib/business-report-worker.ts'], outfile: join(work, 'business-report-worker.mjs'),
+    bundle: true, platform: 'node', format: 'esm'});
+  // Keep the API, engine selector, report queue, worker and publication check real.
+  // Only the authenticated directory and the PostgreSQL snapshot provider are fixtures.
+  const fixtures = new Map([
+    ['#mobiup-runtime', "export const runtimeKind='node';"],
+    ['./server', 'export const isGlobalManager=()=>false; export function fail(status,message){throw Object.assign(Error(message),{status});}'],
+    ['./manager-scope', 'export const managerFilter=async user=>user.role==="manager"?{agentIds:["agent-b"]}:null;'],
+    ['./distribution-config', 'export const readDistributionRules=async()=>({assignments:globalThis.focusFixture.primary.map(a=>({userId:a.id,siteCode:a.siteCode}))});'],
+    ['./sales-server', 'export const salesActorIdentities=async()=>globalThis.focusFixture;'],
+    ['./business-projection-node', `
+      export const getBusinessProjection=async()=>({directory:globalThis.focusFixture.directory, version:'published'});
+      export const businessReportingVersion=async()=>globalThis.focusFixture.current;`],
+  ]);
+  const projected = await build({
+    stdin: {resolveDir: process.cwd(), contents: "export {commercialFocus} from './lib/commercial-focus-api'; export {readFocusSalesAsync} from './lib/commercial-focus-runtime-node';"},
+    bundle: true, platform: 'node', format: 'esm', write: false,
+    alias: {'#mobiup-commercial-focus-runtime': resolve('lib/commercial-focus-runtime-node.ts')},
+    plugins: [{name: 'synthetic-focus', setup(plugin) {
+      plugin.onResolve({filter: /.*/}, ({path}) => fixtures.has(path) ? {path, namespace: 'fixture'} : undefined);
+      plugin.onLoad({filter: /.*/, namespace: 'fixture'}, ({path}) => ({contents: fixtures.get(path)}));
+    }}],
+  });
   const previousDirectory = process.cwd();
   process.chdir(work);
   try {
     assert.deepEqual(await readFocusSalesAsync('2026-08', itemCodes, identities, selected, work), sales);
     assert.equal(await readFocusSalesAsync('2026-07', itemCodes, identities, selected, work), null);
+
+    // The local data directory contains the policy and no current sales import.
+    const local = join(work, 'local');
+    mkdirSync(local);
+    writeFileSync(join(local, 'vodafone-commercial-focus-rules.json'), JSON.stringify(fixture));
+    process.env.MOBIUP_DATA_DIR = local;
+    delete process.env.MOBIUP_COMMERCIAL_FOCUS_RULES;
+    process.env.MOBIUP_DATABASE_ENGINE = 'postgresql';
+    process.env.MOBIUP_POSTGRES_URL = 'postgresql://example.invalid/synthetic';
+    process.env.MOBIUP_POSTGRES_DATABASE = 'synthetic';
+    globalThis.focusFixture = {directory: work, current: 'published', identities,
+      primary: [actor, {id: 'agent-b', siteCode: 'SITE-B', name: 'Agent B'}]};
+    const pg = await import('data:text/javascript;base64,' + Buffer.from(projected.outputFiles[0].text).toString('base64'));
+    const agent = {...actor, role: 'agent'};
+    const params = new URLSearchParams({month: '2026-08'});
+    const read = () => pg.commercialFocus(agent, params, async () => agent);
+    assert.deepEqual(await pg.readFocusSalesAsync('2026-08', itemCodes, identities, selected, local), sales);
+    const result = await read();
+    assert.equal(result.state, 'ready');
+    assert.deepEqual(result.sellers, [report]);
+    assert.equal(result.excludedRows, 3);
+    assert.equal(result.lastDate, '2026-08-31');
+    const manager = await pg.commercialFocus({id: 'assigned', role: 'manager'}, params);
+    assert.deepEqual(manager.sellers.map(s => [s.id, s.units]), [['agent-b', 8]]);
+    assert.equal((await pg.commercialFocus(agent, new URLSearchParams({month: '2026-07'}))).state, 'no-sales');
+    await assert.rejects(pg.commercialFocus(agent, params, async () => ({...agent, id: 'agent-b'})), {status: 409});
+    globalThis.focusFixture.current = 'changed';
+    await assert.rejects(read(), {status: 503});
+    globalThis.focusFixture.current = 'published';
+    for (const component of ['sales.sqlite', 'client-history/client-sales-history.sqlite']) {
+      const path = join(work, component);
+      renameSync(path, path + '.missing');
+      try { await assert.rejects(read(), {status: 503}); }
+      finally { renameSync(path + '.missing', path); }
+    }
   } finally {
+    delete globalThis.focusFixture;
     process.chdir(previousDirectory);
   }
 } finally {
@@ -100,4 +160,4 @@ try {
   db.close();
   rmSync(work, {recursive: true, force: true});
 }
-console.log('PASS Focus monthly import, scoped seller and owner alias, returns, inclusive targets, and zero-rate phones.');
+console.log('PASS Focus SQLite and projected sales, history exclusions, scopes, targets and publication changes.');

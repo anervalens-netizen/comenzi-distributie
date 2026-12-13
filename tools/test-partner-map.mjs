@@ -41,11 +41,22 @@ try {
     const id='facet-http-'+i,address='Synthetic address',city='Synthetic city';
     insert.run(id,'g-5',JSON.stringify({id,warehouseId:'g-5',warehouseIds:['g-5'],name:'Facet HTTP '+i,cui:'SYNTH'+i,address,city,county,route}));profile.run(id,44,25,hash(JSON.stringify([address,city,county])));
   }
+  // The initial, unfiltered request folds the facets into the totals read.
+  const initial=(await call('/browse')).data;
+  assert.equal(initial.partners.length,100);
+  assert(initial.facets.cities.includes('Synthetic city'));
+  assert(initial.facets.cities.includes('Brașov'));
+  assert(initial.facets.routes.includes('scale'));
+  assert(initial.facets.routes.includes('11'));
+  assert(!initial.facets.routes.includes('1, 11'));
+  assert(!(await call('/browse','qa-agent2')).data.facets.routes.includes('scale'));
   for(const county of ['OLT','Olt','Iasi','Iași','Bucuresti','Municipiul Bucuresti','SB','Sibiu']){
     const query='q=Facet+HTTP&county='+encodeURIComponent(county),browse=(await call('/browse?'+query)).data,map=(await call('/map?'+query)).data;
     assert.equal(browse.total,2);assert.deepEqual(map.features.map(p=>p.id).sort(),browse.partners.map(p=>p.id).sort());
   }
   const routeRead=(await call('/browse?q=Facet+HTTP&route=1')).data;
+  assert.deepEqual(routeRead.facets,initial.facets,'a filter must not shrink or replace the facet catalog');
+  assert.deepEqual((await call('/browse?county=OLT')).data.facets.cities.filter(c=>c==='Brașov'),[]);
   assert.deepEqual(routeRead.partners.map(p=>p.id),['facet-http-0','facet-http-1','facet-http-2','facet-http-6']);
   assert.equal((await call('/map?q=Facet+HTTP&route=1')).data.features.length,4);
   assert(!routeRead.facets.routes.some(r=>r.includes(',')));assert.equal(routeRead.facets.counties.filter(c=>c==='Olt').length,1);
@@ -83,6 +94,7 @@ try {
   assert.equal((await call('/map?q=Map+scale')).data.features.length,24999,'changed address invalidates old geocoding');
   db.prepare("UPDATE users SET warehouse_id='g-3' WHERE id='qa-agent1'").run();
   assert.equal((await call('/map?q=Map+scale')).data.features.length,0,'no cross-scope cache after role/warehouse changes');
+  assert(!(await call('/browse')).data.facets.routes.includes('scale'),'cached facets also respect warehouse reassignment');
   db.prepare("UPDATE users SET warehouse_id='g-5' WHERE id='qa-agent1'").run();
   const gzipBytes=gzipSync(whole.raw).length;
   assert(gzipBytes<1024*1024,'25k map response under 1MiB gzipped');

@@ -16,7 +16,8 @@ const sellerKey = (site: string, warehouse: string) => JSON.stringify([salesSite
 export function readFocusSales(month: string, codes: readonly string[], identities: readonly FocusIdentity[],
   selected: ReadonlySet<string>, directory = process.env.MOBIUP_DATA_DIR || './work/server-data'): FocusSales | null {
   const path = resolve(directory, 'sales.sqlite');
-  if (!existsSync(path)) return null;
+  // A missing projection file is an error. Only a missing month means no sales.
+  if (process.env.MOBIUP_REPORT_PROJECTION !== '1' && !existsSync(path)) return null;
   const owners = new Map<string, string | null>();
   for (const seller of identities) {
     if (!seller.siteCode || !seller.warehouseName) continue;

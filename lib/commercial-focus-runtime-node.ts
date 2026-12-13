@@ -1,12 +1,20 @@
 import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
+import {postgresBusinessEnabled} from './business-runtime-node';
+import {requestBusinessReport} from './business-report-runtime';
 import {readFocusSales, type FocusSales} from './commercial-focus-store';
 
 const active = new Map<string, Promise<FocusSales | null>>();
 let tail = Promise.resolve();
 
 export async function readFocusSalesAsync(...input: Parameters<typeof readFocusSales>) {
+  if (postgresBusinessEnabled()) {
+    // Both sales and customer history must come from the same verified publication.
+    // Only the standalone SQLite reader accepts a caller-supplied directory.
+    const [month, codes, identities, selected] = input;
+    return requestBusinessReport<FocusSales | null>('commercial-focus', [month, codes, identities, selected]);
+  }
   const script = ['commercial-focus-worker.mjs', 'dist/standalone/commercial-focus-worker.mjs']
     .map(path => resolve(path)).find(existsSync);
   if (!script && process.env.NODE_ENV === 'development') return readFocusSales(...input);

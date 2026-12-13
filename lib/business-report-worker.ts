@@ -8,6 +8,7 @@ import { readActivitySnapshotAsync } from './partner-activity-snapshot';
 import { readVodafoneBonus,warmVodafoneBonusLedger } from './vodafone-bonus-node';
 import { readVodafoneSim0Ranking } from './vodafone-activation-ranking-node';
 import { getSalesViewSnapshot } from './sales-store';
+import { readFocusSales } from './commercial-focus-store';
 import { VodafoneBonusPreparing } from './vodafone-bonus-preparing';
 import { ActivationPartnerProjectionChanged } from './activation-portfolio';
 import type { BusinessReportOperation } from './business-report-runtime';
@@ -34,6 +35,10 @@ async function calculate() {
     case 'warm-vodafone-bonus': return warmVodafoneBonusLedger({...args[0] as Parameters<typeof warmVodafoneBonusLedger>[0],directory:process.env.MOBIUP_DATA_DIR,activationDirectory:process.env.MOBIUP_ACTIVATIONS_DIR});
     case 'vodafone-ranking': return readVodafoneSim0Ranking({...args[0] as Parameters<typeof readVodafoneSim0Ranking>[0], directory: process.env.MOBIUP_DATA_DIR, activationDirectory: process.env.MOBIUP_ACTIVATIONS_DIR});
     case 'sales-view': return getSalesViewSnapshot(...args as Parameters<typeof getSalesViewSnapshot>);
+    case 'commercial-focus': {
+      const [month, codes, identities, selected] = args as Parameters<typeof readFocusSales>;
+      return readFocusSales(month, codes, identities, selected);
+    }
     default: throw new Error('Unknown business report operation');
   }
 }

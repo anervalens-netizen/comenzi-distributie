@@ -52,6 +52,7 @@ export async function readyReadModel(){
 }
 export function selectedSql(user:User,params:URLSearchParams,warehouseIds?:string[],bbox?:[number,number,number,number],cutoff?:number){
  const scope=partnerScopeForWarehouses(user,warehouseIds),args:(string|number)[]=[...scope.args],where=['c.active=1',scope.sql],pgWhere=['c.active=1',scope.postgresql()];
+ const scopePredicateCount=where.length;
  const parameter=(value:string|number)=>{args.push(value);return '$'+args.length;};
  for(const key of ['q','county','city','route'])if((params.get(key)?.length||0)>300)fail(400,'Filtrul este prea lung.');
  const q=params.get('q')||'',city=(params.get('city')||'').trim(),county=params.get('county')||'',route=params.get('route')||'',position=params.get('position')||'',days=params.get('days')||'';
@@ -69,7 +70,7 @@ export function selectedSql(user:User,params:URLSearchParams,warehouseIds?:strin
  if(days==='never'){where.push("(m.last_visited_at IS NULL OR m.last_visited_at='')");pgWhere.push("(m.last_visited_at IS NULL OR m.last_visited_at='')");}
  else if(days){where.push('julianday(m.last_visited_at)<=julianday(?)-?');const at=parameter(new Date(cutoff??paginationClock(params)).toISOString()),amount=parameter(Number(days));pgWhere.push(`CASE WHEN pg_input_is_valid(m.last_visited_at,'timestamp with time zone') THEN extract(epoch FROM m.last_visited_at::timestamptz)<=extract(epoch FROM ${at}::timestamptz)-${amount}::double precision*86400 ELSE FALSE END`);}
  if(bbox){where.push(`m.latitude BETWEEN ? AND ? AND ${bbox[0]<=bbox[2]?'m.longitude BETWEEN ? AND ?':'(m.longitude>=? OR m.longitude<=?)'}`);const south=parameter(bbox[1]),north=parameter(bbox[3]),west=parameter(bbox[0]),east=parameter(bbox[2]);pgWhere.push(`m.latitude BETWEEN ${south} AND ${north} AND ${bbox[0]<=bbox[2]?`m.longitude BETWEEN ${west} AND ${east}`:`(m.longitude>=${west} OR m.longitude<=${east})`}`);}
- return {from:'portfolio_read_rows m JOIN customers c ON c.id=m.id',where:where.join(' AND '),args,postgresql:{from:'"application".portfolio_read_rows m JOIN "application".customers c ON c.id=m.id',where:pgWhere.join(' AND ')}};
+ return {unfiltered:where.length===scopePredicateCount,from:'portfolio_read_rows m JOIN customers c ON c.id=m.id',where:where.join(' AND '),args,postgresql:{from:'"application".portfolio_read_rows m JOIN "application".customers c ON c.id=m.id',where:pgWhere.join(' AND ')}};
 }
 export async function selectedSummaries(user:User,params:URLSearchParams,warehouseIds?:string[],bbox?:[number,number,number,number]){
  await readyReadModel();const q=selectedSql(user,params,warehouseIds,bbox);readModelMetrics.queries++;
@@ -92,18 +93,32 @@ export async function selectedBillingCandidates(user:User,params:URLSearchParams
  if(!usesClock(params))candidateCache.put(key,version,result,30000);
  return result;
 }
-async function browseFacets(user:User,warehouseIds:string[]|undefined,county:string,version:string):Promise<Browse['facets']>{
- const key=JSON.stringify([scopeKey(user,warehouseIds),county]);
- const cached=facetCache.get<Browse['facets']>(key,version);
- if(cached){readModelMetrics.facetHits++;return cached;}
- readModelMetrics.facetMisses++;
+type Facets = Browse['facets'];
+type Totals = {
+ total:number; located:number; geocoded:number|null;
+ west:number|null; south:number|null; east:number|null; north:number|null;
+ counties?:string; cities?:string; routes?:string;
+};
+function sortedFacets(counties:string[],cities:string[],routes:string[]):Facets {
+ const compare=(a:string,b:string)=>a.localeCompare(b,'ro');
+ return {counties:counties.sort(compare),cities:cities.sort(compare),
+  routes:[...new Set(routes.sort(compare).flatMap(routeTokens))].sort(compare)};
+}
+// The unfiltered landing page needs the same authorized rows for totals and
+// dropdowns. Aggregate only distinct labels, never the full customer records.
+function facetColumns(postgres:boolean) {
+ const columns = [['county','counties'],['city','cities'],['route','routes']];
+ return columns.map(([field,alias])=>{
+  const aggregate=postgres?'json_agg':'json_group_array';
+  const sql=`${aggregate}(DISTINCT m.${field}) FILTER (WHERE m.${field} IS NOT NULL AND m.${field}<>'')`;
+  return `,${postgres?`COALESCE((${sql})::text,'[]')`:sql} AS ${alias}`;
+ }).join('');
+}
+async function browseFacets(user:User,warehouseIds:string[]|undefined,county:string):Promise<Facets>{
  const scope=selectedSql(user,new URLSearchParams(),warehouseIds);
  const local=selectedSql(user,new URLSearchParams(county?{county}:{}),warehouseIds);
- const values=async(field:'county'|'city'|'route',q:typeof scope)=>(await db().prepare(sqlQuery('read',`SELECT DISTINCT m.${field} value FROM ${q.from} WHERE ${q.where} AND m.${field} IS NOT NULL AND m.${field}<>''`,`SELECT DISTINCT m.${field} value FROM ${q.postgresql.from} WHERE ${q.postgresql.where} AND m.${field} IS NOT NULL AND m.${field}<>''`)).bind(...q.args).all<{value:string}>()).results.map(r=>r.value).sort((a,b)=>a.localeCompare(b,'ro'));
- const result={counties:await values('county',scope),cities:await values('city',local),routes:[...new Set((await values('route',local)).flatMap(routeTokens))].sort((a,b)=>a.localeCompare(b,'ro'))};
- // A concurrent mutation must never publish mixed-generation facets.
- if(version===await portfolioVersion())facetCache.put(key,version,result,60000);
- return result;
+ const values=async(field:'county'|'city'|'route',q:typeof scope)=>(await db().prepare(sqlQuery('read',`SELECT DISTINCT m.${field} value FROM ${q.from} WHERE ${q.where} AND m.${field} IS NOT NULL AND m.${field}<>''`,`SELECT DISTINCT m.${field} value FROM ${q.postgresql.from} WHERE ${q.postgresql.where} AND m.${field} IS NOT NULL AND m.${field}<>''`)).bind(...q.args).all<{value:string}>()).results.map(r=>r.value);
+ return sortedFacets(await values('county',scope),await values('city',local),await values('route',local));
 }
 export async function pagedBrowse(user:User,params:URLSearchParams,warehouseIds:string[]|undefined,offset:number,limit:number,selectedIds?:string[],attempt=0,sourceRevision?:string,cutoff?:number):Promise<Browse>{
  await readyReadModel();
@@ -122,17 +137,34 @@ export async function pagedBrowse(user:User,params:URLSearchParams,warehouseIds:
  if(cached&&version===await portfolioVersion())return cached;
  const q=selectedSql(user,params,warehouseIds);
  if(selectedIds!==undefined){q.where+=' AND m.id IN (SELECT value FROM json_each(?))';q.args.push(JSON.stringify(selectedIds));q.postgresql.where+=` AND m.id IN (SELECT value FROM json_array_elements_text($${q.args.length}::json) AS ids(value))`;}
- const totals=await db().prepare(sqlQuery('read',`SELECT COUNT(*) total,COUNT(m.latitude) located,SUM(CASE WHEN m.position_source='geocoding' THEN 1 ELSE 0 END) geocoded,MIN(m.longitude) west,MIN(m.latitude) south,MAX(m.longitude) east,MAX(m.latitude) north FROM ${q.from} WHERE ${q.where}`,`SELECT COUNT(*) total,COUNT(m.latitude) located,SUM(CASE WHEN m.position_source='geocoding' THEN 1 ELSE 0 END) geocoded,MIN(m.longitude) west,MIN(m.latitude) south,MAX(m.longitude) east,MAX(m.latitude) north FROM ${q.postgresql.from} WHERE ${q.postgresql.where}`)).bind(...q.args).first<{total:number;located:number;geocoded:number;west:number|null;south:number|null;east:number|null;north:number|null}>();
- if(totals){totals.total=safeSqlInteger(totals.total);totals.located=safeSqlInteger(totals.located);totals.geocoded=totals.geocoded===null?0:safeSqlInteger(totals.geocoded);}
+ const county=params.get('county')||'';
+ const facetKey=JSON.stringify([scopeKey(user,warehouseIds),county]);
+ const cachedFacets=facetCache.get<Facets>(facetKey,version);
+ if(cachedFacets)readModelMetrics.facetHits++;else readModelMetrics.facetMisses++;
+ // A filtered result (including an explicitly empty billing selection) cannot
+ // supply the available choices. Inspect the predicates built by selectedSql.
+ const inlineFacets=!cachedFacets && q.unfiltered && selectedIds===undefined;
+ const aggregate=`SELECT COUNT(*) total,COUNT(m.latitude) located,SUM(CASE WHEN m.position_source='geocoding' THEN 1 ELSE 0 END) geocoded,MIN(m.longitude) west,MIN(m.latitude) south,MAX(m.longitude) east,MAX(m.latitude) north`;
+ const totals=await db().prepare(sqlQuery('read',
+   `${aggregate}${inlineFacets?facetColumns(false):''} FROM ${q.from} WHERE ${q.where}`,
+   `${aggregate}${inlineFacets?facetColumns(true):''} FROM ${q.postgresql.from} WHERE ${q.postgresql.where}`
+ )).bind(...q.args).first<Totals>();
+ if(!totals)throw new Error('Missing portfolio totals');
+ totals.total=safeSqlInteger(totals.total);totals.located=safeSqlInteger(totals.located);
+ totals.geocoded=totals.geocoded===null?0:safeSqlInteger(totals.geocoded);
  const page=await db().prepare(sqlQuery('read',`SELECT m.summary FROM ${q.from} WHERE ${q.where} ORDER BY m.name,m.id LIMIT ? OFFSET ?`,`SELECT m.summary FROM ${q.postgresql.from} WHERE ${q.postgresql.where} ORDER BY m.name NULLS FIRST,m.id LIMIT $${q.args.length+1} OFFSET $${q.args.length+2}`)).bind(...q.args,limit,offset).all<{summary:string}>();
- const facets=await browseFacets(user,warehouseIds,params.get('county')||'',version);
+ const facets=cachedFacets ?? (inlineFacets
+   ? sortedFacets(JSON.parse(totals.counties!),JSON.parse(totals.cities!),JSON.parse(totals.routes!))
+   : await browseFacets(user,warehouseIds,county));
  const styleUrl=configured?.value?.trim()||'https://tiles.openfreemap.org/styles/positron';
  if(!styleUrl.startsWith('https://')&&!/^\/(?!\/)/.test(styleUrl))fail(500,'Configurația hărții este invalidă.');
- const result:Browse={revision,facetVersion:2,partners:page.results.map(r=>JSON.parse(r.summary)),total:totals!.total,located:totals!.located,geocoded:totals!.geocoded||0,nextOffset:offset+limit<totals!.total?offset+limit:null,bounds:totals!.west===null?null:[totals!.west,totals!.south!,totals!.east!,totals!.north!],facets,styleUrl,observedAt:new Date().toISOString()};
+ const result:Browse={revision,facetVersion:2,partners:page.results.map(r=>JSON.parse(r.summary)),total:totals.total,located:totals.located,geocoded:totals.geocoded||0,nextOffset:offset+limit<totals.total?offset+limit:null,bounds:totals.west===null?null:[totals.west,totals.south!,totals.east!,totals.north!],facets,styleUrl,observedAt:new Date().toISOString()};
  if(version!==await portfolioVersion()){
   if(attempt>=2)fail(503,'Portofoliul se modifică. Reîncearcă.');
   return pagedBrowse(user,requestedParams,warehouseIds,offset,limit,selectedIds,attempt+1,sourceRevision,clock);
  }
+ // Publish both caches only after checking the data and scope revision.
+ if(!cachedFacets)facetCache.put(facetKey,version,facets,60000);
  if(!usesClock(params))cache.put(key,version+configuredRevision,result,30000);
  return result;
 }

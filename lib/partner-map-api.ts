@@ -1,3 +1,4 @@
+import {customerFieldSql} from './customer-read-sql';
 import {sqlQuery} from './sql-database';
 import {businessReportSourceVersion} from './business-report-source';
 import {paginationRevision,paginationClock} from './pagination-revision';
@@ -129,7 +130,7 @@ async function mapPartnersRead(
   const period=params.get('salesPeriod')||'';if(!validBillingPeriod(period))fail(400,'Perioada de facturare este invalidă.');
   await readyReadModel();const version=await portfolioVersion();const query=selectedSql(user,params,scope?.warehouseIds,bbox);query.where+=' AND m.latitude IS NOT NULL AND m.longitude IS NOT NULL';query.postgresql.where+=' AND m.latitude IS NOT NULL AND m.longitude IS NOT NULL';
   if(period){const ids=(await billingSelection(await selectedBillingCandidates(user,params,scope?.warehouseIds,bbox),params)).map(p=>p.id);query.where+=' AND m.id IN (SELECT value FROM json_each(?))';query.args.push(JSON.stringify(ids));query.postgresql.where+=` AND m.id IN (SELECT value FROM json_array_elements_text($${query.args.length}::json) AS ids(value))`;}
-  const points=(await db().prepare(sqlQuery('read',`SELECT m.id,m.name,m.latitude,m.longitude,json_extract(m.summary,'$.positionQuality') quality FROM ${query.from} WHERE ${query.where} ORDER BY m.id`,`SELECT m.id,m.name,m.latitude,m.longitude,application.business_json_value(m.summary,ARRAY['positionQuality']) quality FROM ${query.postgresql.from} WHERE ${query.postgresql.where} ORDER BY m.id`)).bind(...query.args).all<{id:string;name:string;latitude:number;longitude:number;quality:string|null}>()).results;
+  const points=(await db().prepare(sqlQuery('read',`SELECT m.id,m.name,m.latitude,m.longitude,json_extract(m.summary,'$.positionQuality') quality FROM ${query.from} WHERE ${query.where} ORDER BY m.id`,`SELECT m.id,m.name,m.latitude,m.longitude,${customerFieldSql('positionQuality','value')} quality FROM ${query.postgresql.from} WHERE ${query.postgresql.where} ORDER BY m.id`)).bind(...query.args).all<{id:string;name:string;latitude:number;longitude:number;quality:string|null}>()).results;
   if(zoom===undefined&&points.length>50000)fail(413,'Prea multe puncte în această zonă. Mărește harta sau restrânge filtrele.');
   const data:PartnerMapData={type:'FeatureCollection',features:points.map(p=>({type:'Feature',id:p.id,geometry:{type:'Point',coordinates:[p.longitude,p.latitude]},properties:{id:p.id,name:p.name,approximate:!!p.quality?.endsWith('_approximate')}}))};
   if(version!==await portfolioVersion()){if(attempt>=2)fail(503,'Portofoliul se modifică. Reîncearcă.');return mapPartnersRead(user,params,attempt+1);}
