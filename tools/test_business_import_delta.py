@@ -46,6 +46,49 @@ class ImportDeltaTest(unittest.TestCase):
         self.assertEqual(events[4]['cells'][0], ['i', str(2**53+1)])
         self.assertEqual(events[4]['cells'][3], ['b', 'AP8='])
 
+    def test_aligned_composite_key_update_append_and_noop(self):
+        from unittest.mock import patch
+        columns = [{'name': name, 'affinity': 'text', 'nullable': False} for name in ('a', 'b', 'v')]
+        create = 'CREATE TABLE facts(a TEXT, b TEXT, v TEXT, PRIMARY KEY(b,a))'
+        rows = [('z', 'x', 'old'), ('a', 'x', 'same')]
+        for after in [rows, [('z', 'x', 'new'), rows[1], ('a', 'y', 'append')]]:
+            root = self.stage(create, columns, rows, after, ['b', 'a'])
+            with patch.object(delta, 'wire', wraps=delta.wire) as encode:
+                receipt, events = self.events(root)
+            values = [] if after == rows else [after[0], after[-1]]
+            self.assertEqual(encode.call_count, len(values))
+            self.assertEqual(receipt['changes'], len(values))
+            self.assertEqual([e['cells'] for e in events if e['kind'] == 'upsert'],
+                             [delta.wire(row, columns) for row in values])
+
+    def test_reordered_suffix_delete_insert_and_update(self):
+        columns = [{'name': name, 'affinity': 'text', 'nullable': False} for name in ('id', 'v')]
+        create = 'CREATE TABLE facts(id TEXT PRIMARY KEY, v TEXT)'
+        before = [('a', '1'), ('b', '2'), ('c', '3'), ('d', '4')]
+        after = [('a', '1'), ('d', '4'), ('e', '5'), ('b', 'new')]
+        _, events = self.events(self.stage(create, columns, before, after, ['id']))
+        self.assertEqual(events[2:-2], [
+            {'kind': 'upsert', 'cells': delta.wire(after[-1], columns)},
+            {'kind': 'delete', 'cells': [delta.cell('c', columns[0])]},
+            {'kind': 'upsert', 'cells': delta.wire(after[2], columns)}])
+
+    def test_equal_values_still_require_valid_storage_and_text(self):
+        columns = [{'name': 'id', 'affinity': 'integer', 'nullable': False},
+                   {'name': 'v', 'affinity': 'text', 'nullable': False}]
+        for value in (None, 'a\0b', 1):
+            rows = [(1, value)]
+            root = self.stage('CREATE TABLE facts(id INTEGER PRIMARY KEY, v)', columns, rows, rows, ['id'])
+            with self.assertRaises(ValueError): self.events(root)
+        columns[1]['affinity'] = 'real'
+        root = self.stage('CREATE TABLE facts(id INTEGER PRIMARY KEY, v)', columns, [(1, 1.0)], [(1, 1)], ['id'])
+        with self.assertRaises(ValueError): self.events(root)
+        self.assertFalse(delta.same_row((1, -0.0), (1, 0.0), columns))
+
+    def test_manifest_key_without_unique_constraint_does_not_skip_duplicate(self):
+        columns = [{'name': 'id', 'affinity': 'integer', 'nullable': False}]
+        root = self.stage('CREATE TABLE facts(id INTEGER)', columns, [(1,)], [(1,), (1,)], ['id'])
+        with self.assertRaisesRegex(ValueError, 'not unique'): self.events(root)
+
     def test_duplicate_null_multiset_replacement(self):
         columns = [{'name': 'code', 'affinity': 'text', 'nullable': True}]
         root = self.stage('CREATE TABLE facts(code TEXT)', columns, [(None,), (None,), ('001',)], [(None,), ('001',), ('001',)], [])

@@ -32,22 +32,44 @@ def identifier(value):
     return '"' + value + '"'
 
 
-def cell(value, column):
-    kind = 'null' if value is None else {int: 'integer', float: 'real', str: 'text', bytes: 'blob'}.get(type(value))
-    if kind == 'null':
+STORAGE = {int: 'integer', float: 'real', str: 'text', bytes: 'blob'}
+
+
+def validate(value, column):
+    if value is None:
         if not column['nullable']: raise ValueError('Unexpected NULL in staged data')
-        return ['n']
+        return 'null'
+    kind = STORAGE.get(type(value))
     if kind != column['affinity']: raise ValueError('Staged storage class differs from the qualified column')
-    if kind == 'integer':
-        if not -(2**63) <= value < 2**63: raise ValueError('Integer outside int64')
-        return ['i', str(value)]
-    if kind == 'real':
-        if not math.isfinite(value): raise ValueError('Non-finite staged real')
-        return ['r', struct.pack('>d', value).hex()]
-    if kind == 'text':
-        if '\0' in value: raise ValueError('PostgreSQL cannot preserve NUL text')
-        value = value.encode('utf-8', errors='strict')
+    if kind == 'integer' and not -(2**63) <= value < 2**63: raise ValueError('Integer outside int64')
+    if kind == 'real' and not math.isfinite(value): raise ValueError('Non-finite staged real')
+    if kind == 'text' and '\0' in value: raise ValueError('PostgreSQL cannot preserve NUL text')
+    return kind
+
+
+def cell(value, column):
+    kind = validate(value, column)
+    if kind == 'null': return ['n']
+    if kind == 'integer': return ['i', str(value)]
+    if kind == 'real': return ['r', struct.pack('>d', value).hex()]
+    if kind == 'text': value = value.encode('utf-8', errors='strict')
     return ['t' if kind == 'text' else 'b', base64.b64encode(value).decode('ascii')]
+
+
+def same_row(previous, current, columns):
+    # SQLite already decoded TEXT as strict UTF-8. Equal Python numbers can
+    # differ in storage class or the sign bit of zero on the wire.
+    if previous != current: return False
+    for old, new, column in zip(previous, current, columns, strict=True):
+        if type(old) is not type(new): return False
+        if validate(old, column) == 'real' and old == 0 and math.copysign(1, old) != math.copysign(1, new):
+            return False
+    return True
+
+
+def declared_key(db, name):
+    info = db.execute('PRAGMA table_xinfo(' + identifier(name) + ')')
+    return [column for _, column in sorted((row[5], row[1]) for row in info if row[5])]
 
 
 def wire(row, columns): return [cell(v, c) for v, c in zip(row, columns, strict=True)]
@@ -125,21 +147,36 @@ def build(context_path, *, reserve=RESERVE):
                         if keyed:
                             predicate = ' AND '.join(identifier(p) + ' COLLATE BINARY IS ?' for p in pk)
                             lookup = select + ' WHERE ' + predicate
-                            # Bounded indexed probes avoid keeping business rows or
-                            # a complete primary-key set in application memory.
+                            # In append-heavy imports both scans usually visit the
+                            # same keys in the same order. Only consume aligned pairs
+                            # while uniqueness is guaranteed on both sides. Never
+                            # rely on scan order after the first key mismatch.
+                            aligned = all(declared_key(db, name) == pk for db in (before, after))
+                            following = after.execute(select) if aligned else None
                             for previous in before.execute(select):
-                                previous_wire = wire(previous, columns)
-                                values = tuple(previous[i] for i in indexes)
-                                found = after.execute(lookup, values).fetchmany(2)
-                                if len(found) > 1: raise ValueError('Staged primary key is not unique')
-                                if not found:
+                                if aligned:
+                                    current = next(following, None)
+                                    if current is None or any(previous[i] != current[i] for i in indexes):
+                                        aligned = False
+                                        following.close()
+                                if not aligned:
+                                    values = tuple(previous[i] for i in indexes)
+                                    found = after.execute(lookup, values).fetchmany(2)
+                                    if len(found) > 1: raise ValueError('Staged primary key is not unique')
+                                    current = found[0] if found else None
+                                if current is None:
+                                    previous_wire = wire(previous, columns)
                                     begin('keyed'); emit({'kind': 'delete', 'cells': [previous_wire[i] for i in indexes]}); changes += 1
-                                elif previous_wire != wire(found[0], columns):
-                                    begin('keyed'); emit({'kind': 'upsert', 'cells': wire(found[0], columns)}); changes += 1
-                            for current in after.execute(select):
-                                current_wire = wire(current, columns)
-                                if not before.execute(lookup, tuple(current[i] for i in indexes)).fetchone():
-                                    begin('keyed'); emit({'kind': 'upsert', 'cells': current_wire}); changes += 1
+                                elif not same_row(previous, current, columns):
+                                    for value, column in zip(previous, columns, strict=True): validate(value, column)
+                                    begin('keyed'); emit({'kind': 'upsert', 'cells': wire(current, columns)}); changes += 1
+                            # If fully aligned, only the unconsumed suffix is new.
+                            # Otherwise probe the original snapshot for every key.
+                            for current in following if aligned else after.execute(select):
+                                if aligned or not before.execute(lookup, tuple(current[i] for i in indexes)).fetchone():
+                                    begin('keyed'); emit({'kind': 'upsert', 'cells': wire(current, columns)}); changes += 1
+                                else:
+                                    for value, column in zip(current, columns, strict=True): validate(value, column)
                         else:
                             # External SQLite sort contains only SHA256 row digests.
                             # Multiplicities are retained, including equal NULL rows.

@@ -117,3 +117,14 @@ loads historical ledger, report and Focus rows before timing the delta. After
 commit it compares each table with the calculated SQLite result, counting
 duplicate rows. These two steps are outside the publication measurement.
 If shutdown cannot be verified, inspect the retained directory before cleanup.
+
+### Keyed snapshot comparison
+
+For non-null keys declared as the primary key in both snapshots, the delta
+reader walks two cursors together while the keys match. It validates unchanged
+values without serializing them. If the baseline ends first, the remaining
+rows are inserts. A missing or differently ordered key switches the rest of
+the comparison to indexed lookups and a full pass for new keys. This keeps
+the original event order without assuming any particular SQLite scan order.
+Tables without a usable key still use the multiset comparison. This optimization
+still reads the historical rows and requires no change log or persistent cache.
