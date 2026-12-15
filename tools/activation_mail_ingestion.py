@@ -19,7 +19,7 @@ import time
 import unicodedata
 import uuid
 import zipfile
-from email.utils import parseaddr, parsedate_to_datetime
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -93,16 +93,52 @@ def normalized(text):
 
 def sender(message):
     values = message.get_all('From', [])
-    return parseaddr(str(values[0]))[1].casefold() if len(values) == 1 else ''
+    if len(values) != 1 or values[0].defects or len(values[0].addresses) != 1:
+        return ''
+    return values[0].addresses[0].addr_spec.casefold()
 
 
-def permitted(message, allowlist, subject):
+def permitted(message, allowlist, subject, *, digi=False):
     subjects = message.get_all('Subject', [])
     if len(subjects) != 1:
         return False
     actual = normalized(str(subjects[0])).strip()
     actual = re.sub(r'^(?:(?:fw|fwd|re):\s*)+', '', actual)
-    return sender(message) in allowlist and actual == subject
+    if sender(message) not in allowlist:
+        return False
+    if actual == subject:
+        return True
+    words = set(re.findall(r'[^\W_]+', actual))
+    return digi and 'vodafone' not in words and bool(words & {'activari', 'activarile', 'activare'})
+
+
+def direct_report(message, config):
+    return permitted(message, config['senders'], config['subject'], digi=config['operator'] == 'digi')
+
+
+def local_submission(message, config):
+    # Only trust the configured mailbox's own Postfix submission trace immediately
+    # beneath its two loopback filter hops. Never search lower, sender-supplied headers.
+    host = config.get('trusted_submission_host')
+    address = sender(message)
+    if config['operator'] != 'digi' or not host or address not in config['senders']:
+        return False
+    paths = message.get_all('Return-Path', [])
+    if not address or len(paths) != 1 or str(paths[0]).casefold() != f'<{address}>':
+        return False
+    hops = [' '.join(value.split()) for key, value in message.raw_items() if key.lower() == 'received']
+    if len(hops) < 3:
+        return False
+    mx = re.escape(host)
+    loopback = r'\[127\.0\.0\.1\]'
+    relay = rf'by {mx} \({mx}\) with'
+    received = (
+        rf'from localhost \(localhost {loopback}\) {relay} ESMTP',
+        rf'from {mx} \({loopback}\) by localhost \({mx} {loopback}\) \(amavisd-new, port \d+\) with ESMTP',
+        rf'from [\w.-]+ \([\w.-]+ \[[\da-f:.]+\]\) \(Authenticated sender: {re.escape(address)}\) {relay} ESMTPS?A',
+    )
+    return all(re.fullmatch(pattern + r' id [\w-]+; [^;]+', hop, re.I | re.ASCII)
+               for pattern, hop in zip(received, hops))
 
 
 def dns_key(name, timeout=5):
@@ -167,8 +203,9 @@ def workbook_attachment(message):
 
 def authenticate(raw, message, config):
     require(not any(part.defects for part in message.walk()), 'malformed-message')
-    if permitted(message, config['senders'], config['subject']):
-        require(signed_message(raw, message), 'original-signature-unverified')
+    if direct_report(message, config):
+        require(local_submission(message, config) or signed_message(raw, message),
+                'original-signature-unverified')
         return workbook_attachment(message)
     require(config['operator'] == 'digi' and permitted(message, config['forwarders'], config['subject']),
             'sender-not-authorized')
@@ -415,10 +452,11 @@ def scan(state, config, temporary, now):
             number = int(number)
             _, lines, _ = client.top(number, 0)
             envelope = email.message_from_bytes(b'\r\n'.join(lines) + b'\r\n', policy=email.policy.default)
-            if not permitted(envelope, config['senders'] | config['forwarders'], config['subject']):
-                seen[uid] = now.isoformat()
-                continue
             try:
+                if not (direct_report(envelope, config) or
+                        permitted(envelope, config['forwarders'], config['subject'])):
+                    seen[uid] = now.isoformat()
+                    continue
                 received = wire_date(envelope)
                 if received < first:
                     seen[uid] = now.isoformat()

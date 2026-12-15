@@ -517,10 +517,18 @@ timezone-aware ISO `start`, the exact report `subject` without forwarding prefix
 a `workbook_company` filename label and a `workbook-password` credential in
 an instance drop-in.
 
-The worker verifies an aligned DKIM signature covering the original message
-and workbook. A Digi forward requires an allowed, signed forwarder and a
-separately signed original attached as a message. The import preview compares
-each authenticated workbook with canonical operator coverage. A matching
+The default authority is aligned DKIM covering the message and workbook.
+For Digi, a listed sender can submit a workbook directly, including an inline
+forward. The exact subject or a Romanian activation term (activări, activările,
+activare) is accepted regardless of accents, case, dates or word order.
+Variant subjects mentioning Vodafone are excluded. On a mailbox that prepends
+two known local Postfix/Amavis filter hops, set the private Digi option
+`trusted_submission_host` to the submitting mail host to also accept local
+SMTP authentication. This requires the exact trusted trace prefix, authenticated
+account, envelope sender and From address to agree. Do not enable this on
+a mailbox that does not insert those headers itself. Other Digi forwarders
+still require the exact subject, signed forward and signed attached original.
+The import preview compares each authenticated workbook with canonical operator coverage. A matching
 source hash, an older or same-cutoff workbook, or an extension that omits
 previous activation identities is held without publishing. Only a pinned
 eligible preview can be confirmed. The existing PostgreSQL publication fence
