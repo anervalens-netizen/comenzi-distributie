@@ -161,6 +161,37 @@ try{
  const visitFormReady=()=>evaluate("!!document.querySelector('.partner-visits textarea')&&!document.querySelector('.partner-visits textarea').disabled&&!document.querySelector('.partner-visits button.primary').disabled");
  await waitFor(visitFormReady,'visit form ready for editing');
  const fillVisit=(selector,value)=>evaluate(`const input=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(input.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));`);
+ // A read-only visit to a partner creates no draft. Simulate an old client
+ // that stored a GET, then change the profile independently on the server.
+ check(await evaluate("!(await m.readWork('agent','partner','point'))"),'GET does not dirty the profile');
+ await evaluate(`root.unmount();window.sheetPath='partner/portfolio/point';
+  const original=(await transport(sheetPath,'GET')).partner;
+  await m.saveWork('agent','partner','point',original);
+  await transport(sheetPath,'PATCH',{...original,phone:'222'});
+  mountPartner();`);
+ await waitFor(visitFormReady,'reopened partner');
+ check(await evaluate("document.querySelector('fieldset input[type=tel]').value==='222'"),'fresh revision defeats legacy read');
+ await fillVisit('fieldset input[type=tel]','333');
+ await waitFor(()=>evaluate("(await m.readWork('agent','partner','point'))?.phone==='333'"),'edited contact persisted');
+ await evaluate('root.unmount();mountPartner()');
+ await waitFor(visitFormReady,'reopened local draft');
+ check(await evaluate("document.querySelector('fieldset input[type=tel]').value==='333'"),'local edit restored');
+ await evaluate(`window.realPatchFetch=window.fetch;
+  window.fetch=(url,options)=>options?.method==='PATCH'?Promise.resolve(Response.json({})):realPatchFetch(url,options);
+  document.querySelector('fieldset input[type=tel]').form.requestSubmit();`);
+ await waitFor(()=>evaluate("document.body.innerText.includes('Confirmarea fișei este incompletă')"),'incomplete response');
+ check(await evaluate("window.fetch=realPatchFetch;(await m.readWork('agent','partner','point')).phone==='333' && (await m.snapshot('agent',sheetPath)).value.partner.phone==='222'"),'invalid ACK preserves both draft and snapshot');
+ await evaluate("document.querySelector('fieldset input[type=tel]').form.requestSubmit()");
+ await waitFor(()=>evaluate("!(await m.readWork('agent','partner','point')) && !document.querySelector('fieldset').disabled"),'saved draft retired');
+ check(await evaluate("(await transport(sheetPath,'GET')).partner.phone==='333' && !(await m.readWork('agent','partner','point'))"),'saved form is not repersisted');
+ check(await evaluate("(await m.snapshot('agent',sheetPath)).value.partner.phone==='333'"),'offline reopen sees confirmed phone');
+ check(await evaluate(`const sent=(await transport(sheetPath,'GET')).partner;
+  const newer={...sent,phone:'444'};
+  await m.savePartnerEdit('agent','point',undefined,newer);
+  await m.confirmPartnerEdit('agent','point',sent);
+  const retained=await m.readWork('agent','partner','point');
+  await m.confirmPartnerEdit('agent','point',newer);
+  retained.phone==='444'`),'late confirmation preserves a newer edit');
  const clickVisit=()=>evaluate("document.querySelector('.partner-visits button.primary').click()");
  await fillVisit('.partner-visits textarea','Keep entered note');await fillVisit('.partner-follow-up-fields input:not([type=date])','Keep next step');await fillVisit('.partner-follow-up-fields input[type=date]','2026-10-10');await clickVisit();
  await waitFor(()=>evaluate("document.body.innerText.includes('luni până vineri')"),'Saturday validation');
@@ -246,7 +277,7 @@ try{
  // guarded replacement transaction, with fresh authorization and revision.
  check(await evaluate("const remote=(await transport(path,'GET')).partner;const next={...remote,contact:'Chosen contact'};const old=(await m.pendingOperations('agent'))[0];await m.resolveQueuedWork({userId:'agent',path,method:'PATCH',remote,body:next,local:{scope:'partner',id:'point',value:next},transport,active:m.currentLocalWorkUserId});const replacement=(await m.pendingOperations('agent'))[0];await replay();replacement.id!==old.id&&(await m.pendingOperations('agent')).length===0&&(await transport(path,'GET')).partner.contact==='Chosen contact'"),'T02 profile choice replaces blocked operation and confirms chosen fields');
  for(const choice of ['local','remote']){
-  check(await evaluate(`const date='2026-10-0${choice==='local'?'5':'6'}',week='2026-10-05',payload={date,stops:[],revision:0};await m.enqueue('agent','partner/planning','PUT',payload,{scope:'plans',id:week,value:{[date]:[]}});const remote=await transport('partner/planning','PUT',{date,stops:['point'],revision:0});await replay();const old=(await m.pendingOperations('agent'))[0];const body={...remote,stops:[]};await m.resolveQueuedWork({userId:'agent',path:'partner/planning',method:'PUT',remote,body:'${choice}'==='local'?body:null,local:{scope:'plans',id:week,value:{[date]:'${choice}'==='local'?[]:remote.stops}},transport,active:m.currentLocalWorkUserId});await replay();const current=(await transport('partner/planning?week='+week,'GET')).plans.find(p=>p.date===date);(await m.pendingOperations('agent')).length===0&&current.stops.length===('${choice}'==='local'?0:1)&&(await m.readWork('agent','plans',week))[date].length===current.stops.length&&(await m.readWork('agent','resolved-operation',old.id)).id===old.id`),'T02 day-plan '+choice+' reconciles queue and local work');
+  check(await evaluate(`const date='2026-10-0${choice==='local'?'5':'6'}',week='2026-10-05',payload={date,stops:[],revision:0};await m.enqueue('agent','partner/planning','PUT',payload,{scope:'plans',id:week,value:{[date]:[]}});const remote=await transport('partner/planning','PUT',{date,stops:['point'],revision:0});await replay();const old=(await m.pendingOperations('agent'))[0];const body={...remote,stops:[]};await m.resolveQueuedWork({userId:'agent',path:'partner/planning',method:'PUT',remote,body:'${choice}'==='local'?body:null,local:{scope:'plans',id:week,value:'${choice}'==='local'?{[date]:[]}:{}},transport,active:m.currentLocalWorkUserId});await replay();const current=(await transport('partner/planning?week='+week,'GET')).plans.find(p=>p.date===date);(await m.pendingOperations('agent')).length===0&&current.stops.length===('${choice}'==='local'?0:1)&&(await m.readWork('agent','plans',week))[date]===undefined&&(await m.readWork('agent','resolved-operation',old.id)).id===old.id`),'T02 day-plan '+choice+' reconciles queue and local work');
  }
  await db.prepare("UPDATE customers SET warehouse_id='moved',data=json_set(data,'$.warehouseIds',json_array('moved')) WHERE id='point'").run();
  await evaluate("window.deniedId=crypto.randomUUID();await m.enqueue('agent',path+'/visits','POST',{id:deniedId,notes:'Revoked'});await replay();");

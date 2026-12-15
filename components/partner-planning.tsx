@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { currentLocalWorkUserId } from '@/lib/local-work';
 import { resolvePlanDraft } from '@/lib/plan-recovery';
 import { QueuedWorkRecovery } from '@/components/queued-work-recovery';
-import { enqueue, readWork, saveWork } from '@/lib/offline-work';
+import { confirmPlanDay, editPlanDay, enqueue, readWork } from '@/lib/offline-work';
 import { api, ApiError } from '@/lib/client-api';
 import type { PartnerSummary as PortfolioPartner } from '@/lib/partner-map-types';
 type Plan = { date: string; stops: string[]; revision: number };
@@ -82,7 +82,7 @@ export function PartnerPlanning({
       setDraft(d => {
         if (JSON.stringify(d[plan.date]) !== JSON.stringify(plan.stops)) return d;
         const next = {...d}; delete next[plan.date];
-        void saveWork(currentLocalWorkUserId(), 'plans', week, next).catch(e => setError(e.message));
+        // The outbox acknowledgement has already reconciled durable work.
         return next;
       });
       setNotice('Planul zilei a fost sincronizat.');
@@ -96,7 +96,8 @@ export function PartnerPlanning({
   const stops = (date: string) =>
     draft[date] ?? data?.plans.find((p) => p.date === date)?.stops ?? [];
   const change = (date: string, value: string[]) => {
-    setDraft((d) => {const next={...d,[date]:value};void saveWork(currentLocalWorkUserId(),'plans',week,next).catch(e=>setError(e.message));return next;});
+    setDraft(d=>({...d,[date]:value}));
+    void editPlanDay(currentLocalWorkUserId(),date,value).catch(e=>setError(e.message));
     setNotice('');
   };
   const dirty = Object.keys(draft).length > 0;
@@ -115,27 +116,31 @@ export function PartnerPlanning({
     setBusy(true);
     setError('');
     setNotice('');
+    const owner=currentLocalWorkUserId();
     const payload={date,stops:stops(date),revision:data?.plans.find(p=>p.date===date)?.revision??0};
     try {
-      const plan = await api<Plan>('partner/planning', 'PUT', {
-        date,
-        stops: stops(date),
-        revision: data?.plans.find((p) => p.date === date)?.revision ?? 0,
-      });
+      const plan = await api<Plan>('partner/planning','PUT',payload);
+      if(owner!==currentLocalWorkUserId())return;
+      if(plan?.date!==date||!Number.isSafeInteger(plan.revision)||JSON.stringify(plan.stops)!==JSON.stringify(payload.stops)){
+        setError('Confirmarea planului este incompletă. Verifică versiunea serverului.');
+        return;
+      }
+      try{await confirmPlanDay(owner,plan);}
+      catch(storage){setError('Plan salvat pe server. '+(storage as Error).message);return;}
       setData((d) =>
         d
           ? { ...d, plans: [...d.plans.filter((p) => p.date !== date), plan] }
           : d,
       );
       setDraft((d) => {
+        if(d[date]!==draft[date])return d;
         const next = { ...d };
         delete next[date];
-        void saveWork(currentLocalWorkUserId(),'plans',week,next).catch(e=>setError(e.message));
         return next;
       });
       setNotice('Planul zilei a fost sincronizat.');
     } catch (e) {
-      if(!(e instanceof ApiError)||e.status>=500){try{await enqueue(currentLocalWorkUserId(),'partner/planning','PUT',payload,{scope:'plans',id:week,value:draft});setNotice('Plan salvat pe telefon · În așteptare.');}catch(storage){setError((storage as Error).message);}}else setError((e as Error).message);
+      if(!(e instanceof ApiError)||e.status>=500){try{if(owner!==currentLocalWorkUserId())return;await enqueue(owner,'partner/planning','PUT',payload,{scope:'plans',id:week,value:draft});setNotice('Plan salvat pe telefon · În așteptare.');}catch(storage){setError((storage as Error).message);}}else setError((e as Error).message);
     } finally {
       setBusy(false);
     }

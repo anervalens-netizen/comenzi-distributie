@@ -45,7 +45,10 @@ def run(request,stage_only=False):
   source=job['source']
   if request.get('directHistory') is True and stage_only:
    source={**source,'date_start':summary['from'],'date_end':summary['through']}
-  if summary['firstDate']<source['date_start'] or summary['lastDate']>source['date_end'] or (not summary['inferredPeriod'] and (summary['from'],summary['through'])!=(source['date_start'],source['date_end'])):
+  # Empty reports have a validated explicit period but no observed dates.
+  outside=summary['rows']>0 and (summary['firstDate']<source['date_start'] or summary['lastDate']>source['date_end'])
+  mismatched=not summary['inferredPeriod'] and (summary['from'],summary['through'])!=(source['date_start'],source['date_end'])
+  if outside or mismatched:
    raise ValueError('Perioada declarată nu corespunde datelor din fișier.')
   lock_path=root/'client-history'/'.upload.lock'
   with lock_path.open('a') as lock:

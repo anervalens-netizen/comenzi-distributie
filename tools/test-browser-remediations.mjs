@@ -1,14 +1,54 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
+import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-const origin=process.env.BROWSER_TEST_ORIGIN||'http://127.0.0.1:3014';
 const chrome=process.env.CHROME_BIN||'/usr/bin/google-chrome';
-const {password}=JSON.parse(readFileSync('work/stock-qa-20260914/credentials.json','utf8'));
+const password=randomBytes(20).toString('base64url');
+
+// This scenario modifies accounts, inventory, plans and visit history. Seed a
+// new standalone instance for each run, even when the stock QA server is up.
+function seed(db) {
+  const salt=randomBytes(16).toString('hex');
+  const hash='scrypt:'+salt+':'+scryptSync(password,salt,32,{N:32768,r:8,p:3,maxmem:40*1024*1024}).toString('hex');
+  const addUser=db.prepare('INSERT INTO users (id,username,name,role,manager_scope,warehouse_id,password_hash,must_change_password,warehouse_name,site_code) VALUES (?,?,?,?,?,?,?,0,?,?)');
+  for(const [id,role,warehouse,name,site] of [
+    ['stock-manager','manager',null,'Manager QA',''],
+    ['stock-agent','agent','g-5','GESTIUNE TR Bucuresti 01 Agent Exemplu','1138'],
+    ['stock-agent2','agent','g-3','GESTIUNE TR Bacau 02','1158'],
+  ])addUser.run(id,id,name,role,role==='manager'?'global':'assigned',warehouse,hash,name,site);
+  const stock={warehouseId:'g-5',importedAt:new Date().toISOString(),filename:'stock.xls',
+    rows:[{code:'DEMOACC2',name:'Produs A',quantity:12},{code:'ERP-ONLY',name:'Produs doar ERP',quantity:0}]};
+  db.prepare("INSERT INTO settings (key,value) VALUES ('agent-stock-v1',?)").run(JSON.stringify({
+    warehouses:{'g-5':stock},mappings:{},history:[],
+  }));
+  for(const id of ['browser-ph-located','browser-ph-unlocated']){
+    const point={id,warehouseId:'g-5',warehouseIds:['g-5'],name:id,cui:'TEST-PH',address:'Strada Test 1',city:'București',county:'București',route:'browser'};
+    db.prepare('INSERT INTO customers(id,warehouse_id,data,active) VALUES(?,?,?,1)').run(id,'g-5',JSON.stringify(point));
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM partner_day_plans').get().n,0,'Expected a fresh planning fixture');
+}
+
+async function stopChild(child) {
+  if(!child?.pid||child.exitCode!==null||child.signalCode!==null)return;
+  const exited=new Promise(done=>child.once('exit',done));
+  child.kill();
+  const watchdog=setTimeout(()=>child.kill('SIGKILL'),3000);
+  try{await exited;}finally{clearTimeout(watchdog);}
+}
+
+assert.equal(JSON.parse(readFileSync('resources/resource-mode.json','utf8')).mode,'synthetic');
+mkdirSync('work',{recursive:true});
+const host='127.0.0.1';
+const probe=createServer();
+await new Promise((done,reject)=>probe.once('error',reject).listen(0,host,done));
+const serverPort=probe.address().port;
+await new Promise(done=>probe.close(done));
+const origin='http://'+host+':'+serverPort;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
@@ -68,32 +108,41 @@ async function newPartner(cdp){
   await cdp.evaluate("window.confirm=()=>true;[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Cerere nouă')).click()");
   return waitFor(()=>cdp.evaluate(`document.querySelector('[name=requestId]').value!==${JSON.stringify(oldId)}&&document.querySelector('[name=requestId]').value`),'new request ID');
 }
-const cookie=await loginApi();
-const globalCookie=await loginApi('stock-manager'),regionalUsername=`browser-${randomUUID()}`;
-await api('admin/managers',globalCookie,'POST',{name:'Browser regional QA',username:regionalUsername,password,agentIds:['stock-agent']});
-await api('admin/manager-mail',await loginApi(regionalUsername),'PUT',{partner:'browser@example.invalid'});
-const inventoryA=(await api('inventory',cookie,'POST',{id:randomUUID(),warehouseId:'g-5',scope:'all',value:''})).inventory;
-await sleep(10);
-const inventoryB=(await api('inventory',cookie,'POST',{id:randomUUID(),warehouseId:'g-5',scope:'product',value:'DEMOACC2'})).inventory;
-const deletedDraft=(await api('orders',cookie,'POST',{id:randomUUID(),kind:'combined',agentId:'stock-agent'})).order;
-const partnerDb=new DatabaseSync('work/stock-qa-20260914/mobiup.sqlite');
-partnerDb.prepare("DELETE FROM partner_day_plans WHERE agent_id='stock-agent'").run();
-for(const id of ['browser-ph-located','browser-ph-unlocated'])partnerDb.prepare('INSERT OR REPLACE INTO customers(id,warehouse_id,data,active) VALUES(?,?,?,1)').run(id,'g-5',JSON.stringify({id,warehouseId:'g-5',warehouseIds:['g-5'],name:id,cui:'TEST-PH',address:'Strada Test 1',city:'București',county:'București',route:'browser'}));
-partnerDb.close();
-const located=(await api('partner/portfolio/browser-ph-located',cookie)).partner;
-await api('partner/portfolio/browser-ph-located',cookie,'PATCH',{...located,latitude:44.43,longitude:26.1,positionSource:'manual',positionAccuracy:null});
-const approximateDb=new DatabaseSync('work/stock-qa-20260914/mobiup.sqlite');
-approximateDb.prepare("UPDATE partner_profiles SET position_source='geocoding',position_provider='geoapify',position_metadata=? WHERE customer_id='browser-ph-located'").run(JSON.stringify({positionQuality:'street_approximate'}));
-approximateDb.close();
-check((await api('partner/portfolio/browser-ph-located',cookie)).partner.positionQuality==='street_approximate','API exposes approximation quality');
-const stalePartnerId=randomUUID();
-const profile=mkdtempSync(join(tmpdir(),'comenzi-browser-'));
-const chromeProcess=spawn(chrome,['--headless=new','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage','--no-sandbox','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',`--user-data-dir=${profile}`,origin],{stdio:['ignore','ignore','pipe']});
-let chromeError,chromeStderr='';
-chromeProcess.on('error',error=>{chromeError=error;});
-chromeProcess.stderr.on('data',chunk=>{chromeStderr=(chromeStderr+chunk.toString()).slice(-8000);});
-let socket;
+const directory=mkdtempSync(join(tmpdir(),'comenzi-remediations-'));
+let server,chromeProcess,db,socket;
 try {
+  server=spawn(process.execPath,['dist/standalone/server.js'],{
+    env:{PATH:process.env.PATH,HOST:host,PORT:String(serverPort),MOBIUP_DATA_DIR:directory,NODE_ENV:'production'},
+    stdio:['ignore','ignore','inherit'],
+  });
+  let serverError;
+  server.on('error',error=>{serverError=error;});
+  await waitFor(async()=>{
+    if(serverError)throw serverError;
+    if(server.exitCode!==null||server.signalCode!==null)throw new Error('Standalone server exited');
+    return (await fetch(origin+'/api/bootstrap',{signal:AbortSignal.timeout(2000)})).ok;
+  },'isolated standalone server');
+  db=new DatabaseSync(join(directory,'mobiup.sqlite'));
+  db.exec('PRAGMA busy_timeout=5000');
+  seed(db);
+  const cookie=await loginApi();
+  const globalCookie=await loginApi('stock-manager'),regionalUsername=`browser-${randomUUID()}`;
+  await api('admin/managers',globalCookie,'POST',{name:'Browser regional QA',username:regionalUsername,password,agentIds:['stock-agent']});
+  await api('admin/manager-mail',await loginApi(regionalUsername),'PUT',{partner:'browser@example.invalid'});
+  const inventoryA=(await api('inventory',cookie,'POST',{id:randomUUID(),warehouseId:'g-5',scope:'all',value:''})).inventory;
+  await sleep(10);
+  await api('inventory',cookie,'POST',{id:randomUUID(),warehouseId:'g-5',scope:'product',value:'DEMOACC2'});
+  const deletedDraft=(await api('orders',cookie,'POST',{id:randomUUID(),kind:'combined',agentId:'stock-agent'})).order;
+  const located=(await api('partner/portfolio/browser-ph-located',cookie)).partner;
+  await api('partner/portfolio/browser-ph-located',cookie,'PATCH',{...located,latitude:44.43,longitude:26.1,positionSource:'manual',positionAccuracy:null});
+  db.prepare("UPDATE partner_profiles SET position_source='geocoding',position_provider='geoapify',position_metadata=? WHERE customer_id='browser-ph-located'").run(JSON.stringify({positionQuality:'street_approximate'}));
+  check((await api('partner/portfolio/browser-ph-located',cookie)).partner.positionQuality==='street_approximate','API exposes approximation quality');
+  const stalePartnerId=randomUUID();
+  const profile=join(directory,'chrome');
+  chromeProcess=spawn(chrome,['--headless=new','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage','--no-sandbox','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',`--user-data-dir=${profile}`,origin],{stdio:['ignore','ignore','pipe']});
+  let chromeError,chromeStderr='';
+  chromeProcess.on('error',error=>{chromeError=error;});
+  chromeProcess.stderr.on('data',chunk=>{chromeStderr=(chromeStderr+chunk.toString()).slice(-8000);});
   let port;
   const deadline=Date.now()+30000;
   while(!port&&Date.now()<deadline){
@@ -437,7 +486,7 @@ try {
   await waitFor(()=>cdp.evaluate("document.querySelector('.partner-result')?.textContent.includes('R4 PREVIOUS MONTH')"),'R4 initial save');
   const r4Revision=Number(await cdp.evaluate("document.querySelector('[name=revision]').value"));
   const now=new Date(),previousMonthDate=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-1,15,10,0,0)).toISOString();
-  const r4Db=new DatabaseSync('work/stock-qa-20260914/mobiup.sqlite');r4Db.prepare('UPDATE partner_requests SET created_at=?,updated_at=?,confirmed_at=? WHERE id=?').run(previousMonthDate,previousMonthDate,previousMonthDate,r4Id);r4Db.close();
+  db.prepare('UPDATE partner_requests SET created_at=?,updated_at=?,confirmed_at=? WHERE id=?').run(previousMonthDate,previousMonthDate,previousMonthDate,r4Id);
   await fillPartner(cdp,'R4 LOCAL CHOICE');
   await cdp.evaluate("document.querySelector('.partner-form').requestSubmit()");
   await waitFor(()=>cdp.evaluate("!!document.querySelector('.partner-conflict')"),'Previous-month registration conflict is found by ID');
@@ -612,7 +661,7 @@ try {
   console.log(`PASS: ${checks} Chrome lifecycle/accessibility and audit regression checks.`);
 } finally {
   try{socket?.close();}catch{}
-  chromeProcess.kill('SIGTERM');
-  await Promise.allSettled([api(`inventory/${inventoryA.id}`,cookie,'DELETE',{revision:inventoryA.revision}),api(`inventory/${inventoryB.id}`,cookie,'DELETE',{revision:inventoryB.revision})]);
-  try{rmSync(profile,{recursive:true,force:true});}catch{}
+  await Promise.all([stopChild(chromeProcess),stopChild(server)]);
+  db?.close();
+  rmSync(directory,{recursive:true,force:true,maxRetries:5,retryDelay:100});
 }

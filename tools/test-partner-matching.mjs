@@ -28,6 +28,9 @@ try {
  assert.notEqual(category({address:'Main 22 Ap 2'}),'exact');
  assert.equal(rank(point,[{...point,cui:'900000002'}]).length,0);
  assert.equal(choose(point,[point],'').id,point.id);
+ // A stale "new" selection cannot bypass a newly discovered exact address.
+ assert.equal(choose(point,[point],'new').id,point.id);
+ assert.throws(()=>choose(point,[point,{...point,id:'partial',address:'Main'}],'new'),/duplicat/);
  assert.throws(()=>choose(point,[point,{...point,id:'synthetic-b'}],''));
  assert.throws(()=>choose(point,[{...point,address:'Main 24'}],''));
  assert.equal(choose(point,[{...point,address:'Main 24'}],'new'),undefined);
