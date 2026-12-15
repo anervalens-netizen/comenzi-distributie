@@ -1,3 +1,4 @@
+import {notificationTargets} from './notification-audience';
 import {commissionPreviewProfile} from './commission-preview-access';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {businessActor,businessApplication,businessIdentity,businessUser} from './business-application';
@@ -43,8 +44,10 @@ export async function businessLogin(req:Request):Promise<Response>{
   return response({user:await businessReportingProfile(businessUser(session.user))},200,{'Set-Cookie':cookie(req,token)});
 }
 function publishNotification(value:ApprovalMutation){
-  if(value.notification)for(const recipient of value.notification.recipients)
-    void sendNotificationPush(recipient,value.notification.eventKey).catch(()=>{});
+  if(!value.notification)return;
+  const {recipients,eventKey}=value.notification;
+  for(const target of notificationTargets(recipients,eventKey))
+    void sendNotificationPush(target.recipientId,target.eventKey).catch(()=>{});
 }
 
 /** Returns null only for another explicitly owned HTTP subsystem. */

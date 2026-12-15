@@ -1,3 +1,4 @@
+import { notificationTargets } from './notification-audience';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { readCatalog } from './catalog';
@@ -591,11 +592,10 @@ function approvalsNotifications(
   time: string,
   guard: Parameters<typeof notificationInsert>[1],
 ) {
-  return users.map((recipientId) =>
+  return notificationTargets(users, eventKey).map((target) =>
     notificationInsert(
       {
-        recipientId,
-        eventKey,
+        ...target,
         category: 'order',
         title,
         body: 'Comanda ' + order.number + ' · ' + message,
@@ -609,8 +609,8 @@ function approvalsNotifications(
 }
 
 function pushApprovalNotification(recipients: string[], eventKey: string) {
-  for (const recipient of recipients)
-    void sendNotificationPush(recipient, eventKey).catch(() => {});
+  for (const target of notificationTargets(recipients, eventKey))
+    void sendNotificationPush(target.recipientId, target.eventKey).catch(() => {});
 }
 
 export async function requestOrderLimitApproval(

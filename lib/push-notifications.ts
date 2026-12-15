@@ -155,13 +155,13 @@ export async function sendNotificationPush(recipientId:string,eventKey:string){
       JOIN push_subscriptions ps ON ps.user_id=recipient.id
       WHERE n.recipient_id=? AND n.event_key=? AND n.read_at IS NULL AND recipient.active=1
         AND (recipient.role='agent' OR (recipient.role='manager' AND recipient.must_change_password=0))
-        AND ${notificationRecipientScope}
+        AND ${notificationRecipientScope(recipientId)}
     `,`SELECT ps.endpoint,ps.p256dh,ps.auth,ps.user_id,ps.updated_at,n.id notification_id
       FROM "application".notifications n JOIN "application".users recipient ON recipient.id=n.recipient_id
       JOIN "application".push_subscriptions ps ON ps.user_id=recipient.id
       WHERE n.recipient_id=$1 AND n.event_key=$2 AND n.read_at IS NULL AND recipient.active=1
         AND (recipient.role='agent' OR (recipient.role='manager' AND recipient.must_change_password=0))
-        AND ${notificationRecipientScopePostgresql}`)).bind(recipientId,eventKey).all<PushRow&{notification_id:string}>();
+        AND ${notificationRecipientScopePostgresql(recipientId)}`)).bind(recipientId,eventKey).all<PushRow&{notification_id:string}>();
     if(!rows.results.length)return;
     await sendPush(rows.results,{
       title:'Comenzi Distribuție',body:'Ai o notificare nouă în aplicație.',

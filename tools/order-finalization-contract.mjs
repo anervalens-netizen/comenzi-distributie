@@ -1006,6 +1006,26 @@ export async function runOrderFinalizationContract(api, fixture) {
         (await read(`SELECT * FROM ${a}.notifications`)).rows.length,
         4,
       );
+
+      // Repeat the same decision contract with independent observer delivery enabled.
+      await reset();
+      const previous = process.env.MOBIUP_NOTIFICATION_MANAGER_ID;
+      try {
+        process.env.MOBIUP_NOTIFICATION_MANAGER_ID = global.userId;
+        await seed({ items: [{ ...products[0], quantity: 8 }], pieces: 8 });
+        const request = await limits().request(await actor(), ids.a, { revision: 1 });
+        assert.equal(request.request.status, 'pending');
+        assert.equal((await limits().request(await actor(), ids.a, { revision: 1 })).notification, null);
+        await assert.rejects(limits().decide(await actor(global), request.request.id,
+          { revision: 1, decision: 'approved' }), status(403));
+        await limits().decide(await actor(regional), request.request.id, { revision: 1, decision: 'approved' });
+        const rows = (await read(`SELECT * FROM ${a}.notifications`)).rows;
+        assert.equal(rows.length, 6);
+        assert.equal(rows.filter(n => n.recipient_id === global.userId && n.event_key.startsWith('observer:')).length, 2);
+      } finally {
+        if (previous === undefined) delete process.env.MOBIUP_NOTIFICATION_MANAGER_ID;
+        else process.env.MOBIUP_NOTIFICATION_MANAGER_ID = previous;
+      }
     },
   );
   await check('approval_is_consumed_in_the_same_order_commit', async () => {

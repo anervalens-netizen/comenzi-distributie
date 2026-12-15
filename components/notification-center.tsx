@@ -132,7 +132,13 @@ export function NotificationCenter({ onOpenTarget, canOpenTarget = true }: Targe
   const [offset, setOffset] = useState(0);
   const [feed, setFeed] = useState<{ path: string; value: NotificationFeed }>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [feedError, setFeedError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const error = actionError || feedError;
+  function clearErrors() {
+    setFeedError('');
+    setActionError('');
+  }
   const [retry, setRetry] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const pendingRead = useRef<AbortController>(null);
@@ -142,15 +148,34 @@ export function NotificationCenter({ onOpenTarget, canOpenTarget = true }: Targe
   const current = feed?.path === path ? feed.value : undefined;
 
   useEffect(() => {
-    const controller = new AbortController();
-    pendingRead.current = controller;
-    void requestFeed(path, 'GET', undefined, controller.signal)
-      .then(value => {
-        if (!controller.signal.aborted) setFeed({ path, value });
-      }).catch(error => {
-        if (!controller.signal.aborted) setError(errorMessage(error));
-      });
-    return () => controller.abort();
+    const load = () => {
+      pendingRead.current?.abort();
+      const controller = new AbortController();
+      pendingRead.current = controller;
+      void requestFeed(path, 'GET', undefined, controller.signal)
+        .then(value => {
+          if (controller.signal.aborted) return;
+          setFeedError('');
+          setFeed({ path, value });
+        }).catch(error => {
+          if (!controller.signal.aborted) setFeedError(errorMessage(error));
+        });
+    };
+    const refresh = () => {
+      if (document.visibilityState !== 'hidden' && !pendingAction.current) load();
+    };
+    load();
+    const interval = window.setInterval(refresh, 60_000);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      pendingRead.current?.abort();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [path, retry]);
 
   useEffect(() => {
@@ -161,9 +186,10 @@ export function NotificationCenter({ onOpenTarget, canOpenTarget = true }: Targe
   async function act(selection: { ids: string[] } | { all: true }, navigate?: NotificationItem) {
     if (busy) return;
     const controller = new AbortController();
+    pendingRead.current?.abort();
     pendingAction.current = controller;
     setBusy(true);
-    setError('');
+    clearErrors();
     try {
       const value = await requestFeed('notifications/read', 'POST', { ...selection, category, unread }, controller.signal);
       if (controller.signal.aborted) return;
@@ -175,16 +201,17 @@ export function NotificationCenter({ onOpenTarget, canOpenTarget = true }: Targe
       }
       window.dispatchEvent(new Event(FEED_CHANGED));
     } catch (error) {
-      if (!controller.signal.aborted) setError(errorMessage(error));
+      if (!controller.signal.aborted) setActionError(errorMessage(error));
       return;
     } finally {
+      if (pendingAction.current === controller) pendingAction.current = null;
       if (!controller.signal.aborted) setBusy(false);
     }
     if (navigate) onOpenTarget(navigate);
   }
 
   function move(next: number) {
-    setError('');
+    clearErrors();
     setOffset(next);
   }
   function open(item: NotificationItem) {
@@ -214,7 +241,7 @@ export function NotificationCenter({ onOpenTarget, canOpenTarget = true }: Targe
         </div>
       </div>
       {error && <div className="error-banner" role="alert">{error} <button type="button" className="quiet"
-        onClick={() => { setError(''); setRetry(value => value + 1); }}>Reîncarcă</button></div>}
+        onClick={() => { clearErrors(); setRetry(value => value + 1); }}>Reîncarcă</button></div>}
       {current?.items.length
         ? <ul className="notification-list">
           {current.items.map(item => <NotificationRow key={item.id} item={item} busy={busy} canOpenTarget={canOpenTarget}

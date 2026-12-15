@@ -13,6 +13,7 @@ const previous = Object.fromEntries(
   [
     'MOBIUP_DATA_DIR',
     'MOBIUP_USAGE_DISABLED',
+    'MOBIUP_NOTIFICATION_MANAGER_ID',
     'MOBIUP_ORDER_LIMIT_MANAGER_ID',
     'MOBIUP_ORDER_LIMIT_ADDITIONAL_MANAGER_IDS',
   ].map((key) => [key, process.env[key]]),
@@ -20,6 +21,7 @@ const previous = Object.fromEntries(
 const data = join(scratch, 'data');
 process.env.MOBIUP_DATA_DIR = data;
 process.env.MOBIUP_USAGE_DISABLED = '1';
+delete process.env.MOBIUP_NOTIFICATION_MANAGER_ID;
 let sql, sales;
 try {
   const bundle = join(scratch, 'route.mjs');
@@ -661,6 +663,24 @@ try {
   assert.equal(consumed.revision, 3);
   assert.equal(consumed.decidedAt, approved.decidedAt);
   assert.deepEqual(consumed.violations, approved.violations);
+
+  process.env.MOBIUP_NOTIFICATION_MANAGER_ID = 'manager-global';
+  const watched = order([['cap-charger', 26]]);
+  const watchedId = (await ask(watched, 1)).request.id;
+  const orderFeed = actor => call('GET', 'notifications/feed?category=order', actor);
+  const copies = async actor => (await orderFeed(actor)).items.filter(n => n.targetId === watchedId);
+  const [copy] = await copies('manager-global');
+  assert.ok(copy && !copy.readAt);
+  await decide(watchedId, 'manager-global', 'approved', 1, 403);
+  delete process.env.MOBIUP_NOTIFICATION_MANAGER_ID;
+  assert.equal((await copies('manager-global')).length, 0);
+  process.env.MOBIUP_NOTIFICATION_MANAGER_ID = 'manager-global';
+  await call('POST', 'notifications/read', 'manager-global', {ids:[copy.id]});
+  assert.ok((await copies('manager-global'))[0].readAt);
+  assert.equal((await copies('manager-one'))[0].readAt, null);
+  await decide(watchedId, 'manager-one');
+  assert.equal((await copies('manager-global')).length, 2);
+  delete process.env.MOBIUP_NOTIFICATION_MANAGER_ID;
 
   const revisionOrder = order([['cap-charger', 26]]);
   const revisionApproval = (await ask(revisionOrder, 1)).request;

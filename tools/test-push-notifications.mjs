@@ -290,6 +290,15 @@ try{
   sql.exec("DELETE FROM manager_agents WHERE manager_id='other-region'");
   await dispatchInbox('other-region','order-event');
   assert.equal(inboxPayloads.length,2,'A manager removed from the team receives no push');
+  sql.exec("UPDATE users SET manager_scope='global' WHERE id='other-region'; UPDATE notifications SET event_key='observer:order-event' WHERE id='synthetic-inbox-order'");
+  await dispatchInbox('other-region','observer:order-event');
+  assert.equal(inboxPayloads.length,2,'A global manager without observer configuration receives no copy');
+  process.env.MOBIUP_NOTIFICATION_MANAGER_ID='other-region';
+  await dispatchInbox('other-region','observer:order-event');
+  assert.equal(inboxPayloads.length,3,'Only the configured global manager receives the copy');
+  sql.exec("UPDATE users SET manager_scope='assigned' WHERE id='other-region'");
+  await dispatchInbox('other-region','observer:order-event');
+  assert.equal(inboxPayloads.length,3,'Demotion suppresses delivery of existing copies');
   assert.equal(globalThis.fetch,originalFetch,'Push delivery never replaces global fetch');
   console.log('PASS: push endpoint registration/storage policy, atomic cap, RFC8291 vector, independent decryption/VAPID verification, sender limits, Node TLS/workerd redirect refusal, audience selection and sanitized best-effort failure handling.');
 }finally{

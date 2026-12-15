@@ -1,3 +1,4 @@
+import { notificationTargets, copyRecipientSql } from './notification-audience';
 import { randomUUID } from 'node:crypto';
 import type { RequestActorSnapshot } from './authority-repository-async';
 import {
@@ -596,23 +597,25 @@ export class OrderLimitRepository {
       'INSERT INTO ' +
       this.schema +
       '.notifications(id,recipient_id,event_key,category,title,body,target_type,target_id,created_at) SELECT ';
-    for (const recipient of recipients)
+    for (const target of notificationTargets(recipients, eventKey)) {
+      const recipient = target.recipientId;
+      const scope = target.copy ? ' AND ' + copyRecipientSql : '';
       await tx.query(
         sqlQuery(
           'write',
           prefix +
             "?,?,?,'order',?,?,'order-approval',?,? FROM " +
             this.schema +
-            '.users recipient WHERE recipient.id=? AND recipient.active=1 ON CONFLICT(recipient_id,event_key) DO NOTHING',
+            '.users recipient WHERE recipient.id=? AND recipient.active=1' + scope + ' ON CONFLICT(recipient_id,event_key) DO NOTHING',
           prefix +
             "$1,$2,$3,'order',$4,$5,'order-approval',$6,$7 FROM " +
             this.schema +
-            '.users recipient WHERE recipient.id=$8 AND recipient.active=1 ON CONFLICT(recipient_id,event_key) DO NOTHING',
+            '.users recipient WHERE recipient.id=$8 AND recipient.active=1' + scope + ' ON CONFLICT(recipient_id,event_key) DO NOTHING',
         ),
         [
           randomUUID(),
           recipient,
-          eventKey,
+          target.eventKey,
           title,
           'Comanda ' + order.number + ' · ' + body,
           id,
@@ -620,6 +623,7 @@ export class OrderLimitRepository {
           recipient,
         ],
       );
+    }
     return { eventKey, recipients: [...recipients] };
   }
   getPolicy(
