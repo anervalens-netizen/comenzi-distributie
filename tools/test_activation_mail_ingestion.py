@@ -93,6 +93,107 @@ class WireAuthority(unittest.TestCase):
         self.assertEqual(worker.authenticate(self.outer.as_bytes(), self.outer, self.config),
                          ('example.xlsx', b'workbook bytes'))
 
+    def submitted(self, subject='FW: Raport activari'):
+        self.config.update(subject='raport activari', trusted_submission_host='mx.example.com')
+        msg = copy.deepcopy(self.original)
+        msg.replace_header('Subject', subject)
+        msg['Return-Path'] = '<source@example.com>'
+        for hop in (
+            'from localhost (localhost [127.0.0.1]) by mx.example.com (mx.example.com) with ESMTP',
+            'from mx.example.com ([127.0.0.1]) by localhost (mx.example.com [127.0.0.1]) '
+            '(amavisd-new, port 10024) with ESMTP',
+            'from client (unknown [192.0.2.1]) (Authenticated sender: source@example.com) '
+            'by mx.example.com (mx.example.com) with ESMTPA',
+        ):
+            msg['Received'] = hop + ' id ABC123; Mon, 05 Jan 2026 10:00:00 +0200'
+        return msg.as_bytes(policy=email.policy.SMTP)
+
+    @patch.object(worker, 'signed_message', side_effect=AssertionError('unexpected DNS lookup'))
+    def test_local_sender_with_ordinary_forward_and_subject_variants(self, _signature):
+        for subject in ('FW: Raport activari ', 'Activări Digi', 'Re: Fwd: DIGI_Activari_01-04',
+                        'Raport de activare SIM Digi', 'Activările DIGI 1–4 ianuarie'):
+            with self.subTest(subject=subject):
+                raw = self.submitted(subject)
+                msg = email.message_from_bytes(raw, policy=email.policy.default)
+                self.assertEqual(worker.authenticate(raw, msg, self.config), ('example.xlsx', b'workbook bytes'))
+
+    @patch.object(worker, 'signed_message', return_value=False)
+    def test_local_authority_is_bound_to_sender_relay_and_operator(self, _signature):
+        raw = self.submitted()
+        for candidate in (
+            raw.replace(b'ESMTPA', b'ESMTP'),
+            raw.replace(b'source@example.com)', b'other@example.com)'),
+            raw.replace(b'<source@', b'<other@'),
+            raw.replace(b'From: source@', b'From: other@'),
+            raw.replace(b'From: source@', b'From: other@example.com, source@'),
+            raw.replace(b'mx.example.com', b'mx.example.net'),
+            raw.replace(b'from localhost', b'from external'),
+            b'Received: from other by mx.example.com; Mon, 05 Jan 2026 10:00:00 +0200\r\n' + raw,
+            self.submitted('Dezactivări Digi'), self.submitted('Activări Vodafone'), self.submitted('Stoc Digi'),
+        ):
+            msg = email.message_from_bytes(candidate, policy=email.policy.default)
+            with self.assertRaises(worker.Held):
+                worker.authenticate(candidate, msg, self.config)
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        for override in ({'operator': 'vodafone'}, {'trusted_submission_host': None}):
+            with self.assertRaisesRegex(worker.Held, 'original-signature-unverified'):
+                worker.authenticate(raw, msg, {**self.config, **override})
+
+    def test_scan_stages_local_report_once(self):
+        raw = self.submitted('Digi - ACTIVĂRI 01-04')
+        client = Mock()
+        client.uidl.return_value = b'+OK', [b'1 local'], 0
+        client.top.return_value = client.retr.return_value = b'+OK', raw.splitlines(), 0
+        client.list.return_value = b'+OK 3000'
+        now = dt.datetime.fromisoformat('2026-01-05T11:00:00+02:00')
+        self.config.update(start='2026-01-01T00:00:00+02:00')
+        metadata = dict(sha256=worker.digest(b'workbook bytes'), date_start='2026-01-01',
+                        date_end='2026-01-04', source_at='2026-01-05')
+        with tempfile.TemporaryDirectory() as work, patch.object(worker, 'mailbox', lambda: contextlib.nullcontext(client)), \
+                patch.object(worker, 'inspect_workbook', return_value=(metadata, b'workbook bytes')) as inspect:
+            state = Path(work)
+            self.assertEqual(worker.scan(state, self.config, work, now)['mail']['uid'], 'local')
+            self.assertEqual((state / 'pending.xlsx').read_bytes(), b'workbook bytes')
+            self.assertIsNone(worker.scan(state, self.config, work, now))
+            inspect.assert_called_once()
+
+    @patch.object(worker, 'signed_message', return_value=True)
+    def test_signed_sender_with_raw_utf8_display_name(self, signature):
+        raw = self.original.as_bytes(policy=email.policy.SMTP).replace(
+            b'From: source@example.com', 'From: Știri <source@example.com>'.encode())
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        self.assertEqual(worker.authenticate(raw, msg, self.config), ('example.xlsx', b'workbook bytes'))
+        signature.assert_called_once()
+        bad = email.message_from_bytes(raw.replace(b'source@', 'sourcé@'.encode()), policy=email.policy.default)
+        self.assertEqual(worker.sender(bad), '')
+
+    @patch.object(worker, 'signed_message', return_value=True)
+    def test_listed_sender_can_supply_one_attached_report(self, signature):
+        self.outer.replace_header('From', 'source@example.com')
+        self.original.replace_header('From', 'different@example.org')
+        self.outer.add_attachment(self.original)
+        self.assertEqual(worker.authenticate(self.outer.as_bytes(), self.outer, self.config),
+                         ('example.xlsx', b'workbook bytes'))
+        signature.assert_called_once()
+        multiple = copy.deepcopy(self.outer)
+        multiple.add_attachment(self.original)
+        with self.assertRaisesRegex(worker.Held, 'ambiguous-workbook'):
+            worker.authenticate(multiple.as_bytes(), multiple, self.config)
+        self.outer.add_attachment(b'other', maintype='application', subtype='octet-stream', filename='other.xlsx')
+        with self.assertRaisesRegex(worker.Held, 'ambiguous-workbook'):
+            worker.authenticate(self.outer.as_bytes(), self.outer, self.config)
+
+    @patch.object(worker, 'signed_message', return_value=True)
+    def test_signed_original_accepts_variant_but_forwarder_still_needs_exact_subject(self, signature):
+        self.original.replace_header('Subject', 'Activări Digi')
+        self.outer.add_attachment(self.original)
+        self.assertEqual(worker.authenticate(self.outer.as_bytes(), self.outer, self.config),
+                         ('example.xlsx', b'workbook bytes'))
+        self.assertEqual(signature.call_count, 2)
+        self.outer.replace_header('Subject', 'Activări Digi')
+        with self.assertRaisesRegex(worker.Held, 'sender-not-authorized'):
+            worker.authenticate(self.outer.as_bytes(), self.outer, self.config)
+
     def test_ambiguous_subject_is_rejected(self):
         raw = b'Subject: Activari\r\n' + self.original.as_bytes(policy=email.policy.SMTP)
         malformed = email.message_from_bytes(raw, policy=email.policy.default)

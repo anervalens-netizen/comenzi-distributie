@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import datetime as dt
 import email
+import email.errors
 import email.policy
 import fcntl
 import hashlib
@@ -19,7 +20,7 @@ import time
 import unicodedata
 import uuid
 import zipfile
-from email.utils import parseaddr, parsedate_to_datetime
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -93,16 +94,59 @@ def normalized(text):
 
 def sender(message):
     values = message.get_all('From', [])
-    return parseaddr(str(values[0]))[1].casefold() if len(values) == 1 else ''
+    if len(values) != 1 or len(values[0].addresses) != 1:
+        return ''
+    # Raw UTF-8 in the display name can produce a decoding defect even
+    # when the actual mailbox is an unambiguous ASCII address.
+    if any(not isinstance(d, email.errors.UndecodableBytesDefect) for d in values[0].defects):
+        return ''
+    address = values[0].addresses[0]
+    if not address.username or not address.domain or not address.addr_spec.isascii():
+        return ''
+    return address.addr_spec.casefold()
 
 
-def permitted(message, allowlist, subject):
+def permitted(message, allowlist, subject, *, digi=False):
     subjects = message.get_all('Subject', [])
     if len(subjects) != 1:
         return False
     actual = normalized(str(subjects[0])).strip()
     actual = re.sub(r'^(?:(?:fw|fwd|re):\s*)+', '', actual)
-    return sender(message) in allowlist and actual == subject
+    if sender(message) not in allowlist:
+        return False
+    if actual == subject:
+        return True
+    words = set(re.findall(r'[^\W_]+', actual))
+    return digi and 'vodafone' not in words and bool(words & {'activari', 'activarile', 'activare'})
+
+
+def direct_report(message, config):
+    return permitted(message, config['senders'], config['subject'], digi=config['operator'] == 'digi')
+
+
+def local_submission(message, config):
+    # Only trust the configured mailbox's own Postfix submission trace immediately
+    # beneath its two loopback filter hops. Never search lower, sender-supplied headers.
+    host = config.get('trusted_submission_host')
+    address = sender(message)
+    if config['operator'] != 'digi' or not host or address not in config['senders']:
+        return False
+    paths = message.get_all('Return-Path', [])
+    if not address or len(paths) != 1 or str(paths[0]).casefold() != f'<{address}>':
+        return False
+    hops = [' '.join(value.split()) for key, value in message.raw_items() if key.lower() == 'received']
+    if len(hops) < 3:
+        return False
+    mx = re.escape(host)
+    loopback = r'\[127\.0\.0\.1\]'
+    relay = rf'by {mx} \({mx}\) with'
+    received = (
+        rf'from localhost \(localhost {loopback}\) {relay} ESMTP',
+        rf'from {mx} \({loopback}\) by localhost \({mx} {loopback}\) \(amavisd-new, port \d+\) with ESMTP',
+        rf'from [\w.-]+ \([\w.-]+ \[[\da-f:.]+\]\) \(Authenticated sender: {re.escape(address)}\) {relay} ESMTPS?A',
+    )
+    return all(re.fullmatch(pattern + r' id [\w-]+; [^;]+', hop, re.I | re.ASCII)
+               for pattern, hop in zip(received, hops))
 
 
 def dns_key(name, timeout=5):
@@ -146,10 +190,16 @@ def wire_date(message):
     return value
 
 
-def workbook_attachment(message):
-    # Do not walk into forwarded messages looking for outer attachments.
+def workbook_attachment(message, *, allow_attached_report=False):
+    # A listed Digi sender can supply the workbook directly or in one
+    # attached message. Count across both locations to reject conflicts.
+    if allow_attached_report:
+        originals = [part for part in message.walk() if part.get_content_type() == 'message/rfc822']
+        require(len(originals) <= 1 and all(len(part.get_payload()) == 1 for part in originals),
+                'ambiguous-workbook')
+
     def parts(item):
-        if item.get_content_type() == 'message/rfc822':
+        if item.get_content_type() == 'message/rfc822' and not allow_attached_report:
             return
         if item.is_multipart():
             for child in item.iter_parts():
@@ -167,9 +217,10 @@ def workbook_attachment(message):
 
 def authenticate(raw, message, config):
     require(not any(part.defects for part in message.walk()), 'malformed-message')
-    if permitted(message, config['senders'], config['subject']):
-        require(signed_message(raw, message), 'original-signature-unverified')
-        return workbook_attachment(message)
+    if direct_report(message, config):
+        require(local_submission(message, config) or signed_message(raw, message),
+                'original-signature-unverified')
+        return workbook_attachment(message, allow_attached_report=config['operator'] == 'digi')
     require(config['operator'] == 'digi' and permitted(message, config['forwarders'], config['subject']),
             'sender-not-authorized')
     require(signed_message(raw, message), 'forwarder-signature-unverified')
@@ -177,8 +228,8 @@ def authenticate(raw, message, config):
     require(len(originals) == 1 and len(originals[0].get_payload()) == 1, 'original-message-missing')
     original = originals[0].get_payload(0)
     original_raw = original.as_bytes(policy=email.policy.SMTP.clone(refold_source='none'))
-    require(permitted(original, config['senders'], config['subject'])
-            and signed_message(original_raw, original), 'original-signature-unverified')
+    require(direct_report(original, config) and signed_message(original_raw, original),
+            'original-signature-unverified')
     # The original's whole-body signature authenticates the workbook bytes.
     return workbook_attachment(original)
 
@@ -415,10 +466,11 @@ def scan(state, config, temporary, now):
             number = int(number)
             _, lines, _ = client.top(number, 0)
             envelope = email.message_from_bytes(b'\r\n'.join(lines) + b'\r\n', policy=email.policy.default)
-            if not permitted(envelope, config['senders'] | config['forwarders'], config['subject']):
-                seen[uid] = now.isoformat()
-                continue
             try:
+                if not (direct_report(envelope, config) or
+                        permitted(envelope, config['forwarders'], config['subject'])):
+                    seen[uid] = now.isoformat()
+                    continue
                 received = wire_date(envelope)
                 if received < first:
                     seen[uid] = now.isoformat()
