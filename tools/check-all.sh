@@ -258,6 +258,7 @@ node tools/test-client-sales-http.mjs
 node tools/test-client-history-import-http.mjs
 node tools/test-partner-map.mjs
 node tools/test-manager-workspace.mjs
+node tools/test-plan-recovery.mjs
 node tools/test-partner-planning.mjs
 stop_last
 
