@@ -171,7 +171,29 @@ try{
   mountPartner();`);
  await waitFor(visitFormReady,'reopened partner');
  check(await evaluate("document.querySelector('fieldset input[type=tel]').value==='222'"),'fresh revision defeats legacy read');
+ // Saving a fresh form without touching it can replace an older edited
+ // record when the request goes offline. Both records must survive.
+ const preserved=await evaluate(`root.unmount();const user='agent',fresh=(await transport(sheetPath,'GET')).partner;
+  const prior={...fresh,revision:fresh.revision-1,phone:'previous'};
+  await m.savePartnerEdit(user,'point',(await m.partnerWork(user,'point')).value,prior);
+  await m.enqueue(user,sheetPath,'PATCH',fresh,{scope:'partner',id:'point',value:fresh,expected:prior});
+  const stored=await m.partnerWork(user,'point');
+  const db=await new Promise(r=>{const q=indexedDB.open('mobiup-offline-v3',1);q.onsuccess=()=>r(q.result)});
+  const rows=await new Promise(r=>{const q=db.transaction('work').objectStore('work').getAll();q.onsuccess=()=>r(q.result)});db.close();
+  await replay();
+  [stored.edited,stored.value.phone,rows.find(row=>row.key.startsWith(user+'|recovered-partner|point|'))?.value.phone??null]`);
+ // A legacy GET can be value-equal to the server while references differ.
+ check(await evaluate("(await m.pendingOperationCount())===0 && !(await m.readWork('agent','partner','point'))"),'offline save clears only the submitted edit on replay');
+ await evaluate(`const unchanged=(await transport(sheetPath,'GET')).partner;
+  await m.saveWork('agent','partner','point',unchanged);mountPartner();`);
+ await waitFor(visitFormReady,'legacy partner with unchanged revision');
+ await evaluate("document.querySelector('fieldset input[type=tel]').form.requestSubmit()");
+ await waitFor(()=>evaluate("!(await m.readWork('agent','partner','point')) && !document.querySelector('fieldset').disabled"),'legacy reference retired');
  await fillVisit('fieldset input[type=tel]','333');
+ await waitFor(()=>evaluate("!!document.querySelector('.error-banner') || (await m.readWork('agent','partner','point'))?.phone==='333'"),'first edit after unchanged save');
+ const conflict=await evaluate("document.querySelector('.error-banner')?.textContent??''");
+ check(preserved[0]&&preserved[1]==='222'&&preserved[2]==='previous','enqueue archives the superseded profile before replacing it');
+ check(conflict==='', 'unchanged save retires the legacy reference before the next edit');
  await waitFor(()=>evaluate("(await m.readWork('agent','partner','point'))?.phone==='333'"),'edited contact persisted');
  await evaluate('root.unmount();mountPartner()');
  await waitFor(visitFormReady,'reopened local draft');

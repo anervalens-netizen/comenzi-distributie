@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -31,6 +32,18 @@ function seed(db) {
     db.prepare('INSERT INTO customers(id,warehouse_id,data,active) VALUES(?,?,?,1)').run(id,'g-5',JSON.stringify(point));
   }
   assert.equal(db.prepare('SELECT count(*) AS n FROM partner_day_plans').get().n,0,'Expected a fresh planning fixture');
+}
+
+async function removeFixture(directory) {
+  // A Chrome utility process can finish a profile write after the main
+  // process exits. Retry the whole directory and fail if anything remains.
+  for(let attempt=0;;attempt++){
+    try { await rm(directory,{recursive:true,force:true}); return; }
+    catch(error) {
+      if(attempt>=8||!['ENOTEMPTY','EBUSY','EPERM'].includes(error.code))throw error;
+      await sleep(100*(attempt+1));
+    }
+  }
 }
 
 async function stopChild(child) {
@@ -658,10 +671,10 @@ try {
   check(await cdp.evaluate("[...document.querySelectorAll('.settings-imports h2')].some(node=>node.textContent?.includes('Jurnal importuri'))"),'Durable import journal is visible');
   await waitFor(()=>cdp.evaluate("!!document.querySelector('.settings-imports [role=alert]')"),'explicit unavailable service status');
   check(await cdp.evaluate("!!document.querySelector('.settings-imports [role=alert]')"),'Missing import service is reported explicitly');
-  console.log(`PASS: ${checks} Chrome lifecycle/accessibility and audit regression checks.`);
 } finally {
   try{socket?.close();}catch{}
   await Promise.all([stopChild(chromeProcess),stopChild(server)]);
   db?.close();
-  rmSync(directory,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  await removeFixture(directory);
 }
+console.log(`PASS: ${checks} Chrome lifecycle/accessibility and audit regression checks.`);

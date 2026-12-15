@@ -611,7 +611,7 @@ export function PartnerSheet({
       try {
         if(detail)await saveSnapshot(owner,`partner/portfolio/${encodeURIComponent(id)}`,{...detail,partner:data.partner});
         const retired=await confirmPartnerEdit(owner,id,form);
-        if(retired&&storedForm.current===form)storedForm.current=undefined;
+        if(retired&&JSON.stringify(storedForm.current)===JSON.stringify(form))storedForm.current=undefined;
       } catch(storage) {
         setError('Salvat pe server. Copia locală nu a putut fi actualizată. '+(storage as Error).message);
       }

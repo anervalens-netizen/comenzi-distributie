@@ -445,11 +445,16 @@ export async function savePartnerEdit(userId:string,id:string,expected:Portfolio
   const store=tx.objectStore('work'),key=userId+'|partner|'+id;
   const row=await request(store.get(key));
   if(JSON.stringify(row?.value)!==JSON.stringify(expected))throw Object.assign(new Error('Fișa a fost modificată în altă filă. Redeschide fișa.'),{name:'PartnerEditConflict'});
-  if(row&&(row.value?.revision!==value.revision||row.value?.addressFingerprint!==value.addressFingerprint)){
-   await request(store.put({key:userId+'|recovered-partner|'+id+'|'+crypto.randomUUID(),value:row.value}));
-  }
-  await request(store.put({key,value,edited:true}));
+  await putPartnerEdit(store,userId,id,row?.value,value);
  });
+}
+// An offline save may submit a pristine server form without triggering an
+// input event first. Preserve any superseded edit in the same transaction.
+async function putPartnerEdit(store:IDBObjectStore,userId:string,id:string,previous:PortfolioPartner|undefined,value:PortfolioPartner){
+ if(previous&&(previous.revision!==value.revision||previous.addressFingerprint!==value.addressFingerprint)){
+  await request(store.put({key:userId+'|recovered-partner|'+id+'|'+crypto.randomUUID(),value:previous}));
+ }
+ await request(store.put({key:userId+'|partner|'+id,value,edited:true}));
 }
 export function validPartnerConfirmation(saved:unknown,id:string):saved is PortfolioPartner{
  return object(saved)&&saved.id===id&&Number.isSafeInteger(saved.revision)&&typeof saved.addressFingerprint==='string'
@@ -592,17 +597,17 @@ export async function enqueue(userId:string,path:string,method:string,body:unkno
   }
   if(local){
    const key=userId+'|'+local.scope+'|'+local.id;
-   if(local.scope==='partner'&&Object.hasOwn(local,'expected')){
-    const existing=await request(tx.objectStore('work').get(key));
-    if(JSON.stringify(existing?.value)!==JSON.stringify(local.expected))throw new Error('Fișa s-a schimbat în altă filă. Redeschide fișa.');
-   }
-   let value=local.value;
-   if(local.scope==='plans'&&path==='partner/planning'&&object(body)&&typeof body.date==='string'&&local.id===weekOf(body.date)){
-    const draft=(await request(tx.objectStore('work').get(key)))?.value;
+   const store=tx.objectStore('work');
+   if(local.scope==='partner'){
+    const existing=await request(store.get(key));
+    if(Object.hasOwn(local,'expected')&&JSON.stringify(existing?.value)!==JSON.stringify(local.expected))throw new Error('Fișa s-a schimbat în altă filă. Redeschide fișa.');
+    await putPartnerEdit(store,userId,local.id,existing?.value,local.value as PortfolioPartner);
+   }else if(local.scope==='plans'&&path==='partner/planning'&&object(body)&&typeof body.date==='string'&&local.id===weekOf(body.date)){
+    const draft=(await request(store.get(key)))?.value;
     if(draft?.[body.date]&&JSON.stringify(draft[body.date])!==JSON.stringify(body.stops))throw new Error('Planul s-a schimbat în altă filă. Redeschide planul.');
-    value={...(draft??(object(value)?value:{})),[body.date]:body.stops};
-   }
-   await request(tx.objectStore('work').put({key,value}));
+    const value={...(draft??(object(local.value)?local.value:{})),[body.date]:body.stops};
+    await request(store.put({key,value}));
+   }else await request(store.put({key,value:local.value}));
   }
   const all=await request(tx.objectStore('outbox').index('user').getAll(userId)) as PendingOperation[];
   if(local?.scope==='order'&&object(local.value)&&object(local.value.base)&&object(local.value.local))operation.orderWork=local.value as {base:Order;local:Order};
@@ -873,6 +878,7 @@ export async function resolveQueuedWork(options:{expectedWork?:unknown;expectedO
     for(const op of rows){await request(work.put({key:userId+'|resolved-operation|'+op.id,value:op}));await request(outbox.delete(op.id));}
     if(local.scope==='transfer'&&stored)await request(work.put({key:userId+'|recovered-transfer|'+local.id+'|'+crypto.randomUUID(),value:stored}));
     if((local.scope==='order'||local.scope==='transfer'||local.scope==='partner')&&body===null)await request(work.delete(key));
+    else if(local.scope==='partner')await putPartnerEdit(work,userId,local.id,stored as unknown as PortfolioPartner|undefined,local.value as PortfolioPartner);
     else await request(work.put({key,value:local.value}));
     if(body!==null){const op:PendingOperation={id:crypto.randomUUID(),userId,path,method,body,entity,created:Date.now(),attempts:0,next:0,state:'pending',...(local.scope==='order'?{orderWork:local.value as {base:Order;local:Order}}:local.scope==='transfer'?{transferWork:local.value as TransferWork}:{})};await request(outbox.put(op));}
    }));notify();
