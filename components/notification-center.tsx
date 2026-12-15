@@ -142,15 +142,32 @@ export function NotificationCenter({ onOpenTarget, canOpenTarget = true }: Targe
   const current = feed?.path === path ? feed.value : undefined;
 
   useEffect(() => {
-    const controller = new AbortController();
-    pendingRead.current = controller;
-    void requestFeed(path, 'GET', undefined, controller.signal)
-      .then(value => {
-        if (!controller.signal.aborted) setFeed({ path, value });
-      }).catch(error => {
-        if (!controller.signal.aborted) setError(errorMessage(error));
-      });
-    return () => controller.abort();
+    const load = () => {
+      pendingRead.current?.abort();
+      const controller = new AbortController();
+      pendingRead.current = controller;
+      void requestFeed(path, 'GET', undefined, controller.signal)
+        .then(value => {
+          if (!controller.signal.aborted) setFeed({ path, value });
+        }).catch(error => {
+          if (!controller.signal.aborted) setError(errorMessage(error));
+        });
+    };
+    const refresh = () => {
+      if (document.visibilityState !== 'hidden' && !pendingAction.current) load();
+    };
+    load();
+    const interval = window.setInterval(refresh, 60_000);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      pendingRead.current?.abort();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [path, retry]);
 
   useEffect(() => {
@@ -178,6 +195,7 @@ export function NotificationCenter({ onOpenTarget, canOpenTarget = true }: Targe
       if (!controller.signal.aborted) setError(errorMessage(error));
       return;
     } finally {
+      if (pendingAction.current === controller) pendingAction.current = null;
       if (!controller.signal.aborted) setBusy(false);
     }
     if (navigate) onOpenTarget(navigate);

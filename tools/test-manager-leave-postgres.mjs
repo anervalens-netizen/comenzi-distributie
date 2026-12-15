@@ -81,6 +81,7 @@ try {
   };
   const error=status=>e=>e.status===status;
   const {requester,approver,global,foreign,agent}=actors;
+  process.env.MOBIUP_NOTIFICATION_MANAGER_ID=global.id;
   const profile={legalName:'Synthetic Manager',employer:'Synthetic Company',holidayCalendar:'orthodox',extraHolidays:[],verified:true,revision:0};
   const own=(await call(requester,'GET','leave/my-profile')).body.profile;
   assert.equal(own.verified,false);assert.equal(own.revision,0);
@@ -117,6 +118,22 @@ try {
   assert.equal(globalProfile.verified,true);
   const globalDraft=(await call(global,'POST','leave',{id:randomUUID(),startDate:'2027-06-07',endDate:'2027-06-08'})).body.request;
   assert.equal(globalDraft.approverId,null);assert.equal((await call(global,'GET','leave?personal=1')).body.total,1);
-  console.log(JSON.stringify({status:'PASS',engine:'postgresql',checks:['self profile without HR or approver','manager create/edit/sign','no approval or notifications','personal isolation','own cancellation','global self-service']}));
+  await raw.query("INSERT INTO application.manager_agents(manager_id,agent_id) VALUES('approver','agent')");
+  await raw.query("INSERT INTO application.employee_profiles(user_id,legal_name,updated_at) VALUES('agent','Synthetic Agent','2027-01-01')");
+  await call(global,'PUT','leave/config',{to:'hr@example.invalid'});
+  await call(approver,'PUT','leave/profiles/agent',{...profile,legalName:'Synthetic Agent',revision:1,
+    email:'agent@example.invalid',approvers:[{id:approver.id,email:'manager@example.invalid'}]});
+  const request=(await call(agent,'POST','leave',{id:randomUUID(),startDate:'2027-07-12',endDate:'2027-07-14'})).body.request;
+  await call(agent,'POST','leave/'+request.id+'/submit',{revision:request.revision,signature});
+  const inbox=async actor=>(await call(actor,'GET','notifications/feed?category=leave')).body;
+  const copy=await inbox(global);
+  assert.equal(copy.unread,1);
+  assert.equal(copy.items[0].targetId,request.id);
+  assert.equal((await inbox(foreign)).total,0);
+  assert.equal((await call(global,'POST','notifications/read',{ids:[copy.items[0].id]})).body.unread,0);
+  assert.equal((await inbox(approver)).unread,1);
+  delete process.env.MOBIUP_NOTIFICATION_MANAGER_ID;
+  assert.equal((await inbox(global)).total,0);
+  console.log(JSON.stringify({status:'PASS',engine:'postgresql',checks:['self profile without HR or approver','manager create/edit/sign','no approval or notifications','personal isolation','own cancellation','global self-service','separate observer inbox, read state and revocation']}));
 
 }finally{if(database)await database.close();await raw.end();delete globalThis.syntheticLeave;if(folder)rmSync(folder,{recursive:true,force:true});}

@@ -126,11 +126,15 @@ try{
   raw.prepare('UPDATE sessions SET expires_at=? WHERE user_id=?').run(Date.now()+3600000,'agent');
 
   const first=await make('2027-04-05','2027-04-07'),second=await make('2027-04-06','2027-04-08');
+  process.env.MOBIUP_NOTIFICATION_MANAGER_ID=actors.global.id;
   const racing=await Promise.allSettled([submit(first),submit(second)]);
   assert.equal(racing.filter(value=>value.status==='fulfilled').length,1);
   assert.equal(racing.filter(value=>value.status==='rejected'&&value.reason.status===409).length,1);
   assert.equal(count('leave_documents',first.id)+count('leave_documents',second.id),1);
   assert.equal(count('leave_events',first.id)+count('leave_events',second.id),3);
+  const observerRows=raw.prepare("SELECT event_key FROM notifications WHERE recipient_id='global'").all();
+  assert.equal(observerRows.length,1);
+  assert.ok(state.push.some(([id,key])=>id==='global'&&key===observerRows[0].event_key));
   const listing=await call(actors.manager,'GET','?month=2027-04&agentId=agent&managerId=manager&limit=1');
   assert.equal(listing.body.total,2);assert.equal(listing.body.hasMore,true);assert.equal(listing.body.items.length,1);
   const details=await call(actors.agent,'GET',id);assert.equal(details.body.events.length,3);

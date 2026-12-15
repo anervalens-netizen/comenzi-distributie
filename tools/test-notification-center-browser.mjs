@@ -34,6 +34,7 @@ const items = {
 const fixture = window.fixture = {
   user:location.search.includes('manager')?manager:agent, requests:[], hold:false, pending:[],
   badBell:location.search.includes('manager')?null:{}, badCenter:location.search.includes('manager')?null:{}, badRead:null,
+  renameFirst(title) { items[agent.id][0].title=title; },
   switchToManager() {
     this.user=manager;
     setLocalWorkUserId(manager.id);
@@ -145,6 +146,10 @@ try {
   await button(browser,'Reîncarcă','.notification-center .notification-panel');
   await wait(browser,"document.querySelector('.request-bell')?.getAttribute('aria-label')==='Notificări necitite 2'",'Agent badge recovers after a valid reply');
   await wait(browser,"document.querySelector('.notification-list strong')?.textContent==='Synthetic approved leave'",'Leave history appears in the full center');
+  await browser.evaluate("fixture.renameFirst('Synthetic updated title');window.dispatchEvent(new Event('focus'))");
+  await wait(browser,"document.querySelector('.notification-list strong')?.textContent==='Synthetic updated title'",'An open list refreshes on focus');
+  await browser.evaluate("fixture.renameFirst('Synthetic approved leave');window.dispatchEvent(new Event('online'))");
+  await wait(browser,"document.querySelector('.notification-list strong')?.textContent==='Synthetic approved leave'",'An open list refreshes on reconnect');
   await browser.evaluate("fixture.badBell={items:[null],unread:99,categoryUnread:99,total:1,hasMore:false};fixture.badRefreshAfter=fixture.requests.length;window.dispatchEvent(new Event('focus'))");
   await wait(browser,"fixture.requests.slice(fixture.badRefreshAfter).some(request=>request.query==='?limit=5')",'Malformed badge refresh occurs');
   assert.equal(await browser.evaluate("document.querySelector('.request-count')?.textContent"),'2','Bad refresh keeps the last valid badge');

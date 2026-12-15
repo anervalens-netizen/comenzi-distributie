@@ -1,3 +1,4 @@
+import { notificationTargets, type NotificationTarget } from './notification-audience';
 import {sqlQuery,safeSqlInteger} from './sql-database';
 import {postgresFirstJsonMember} from './business-json-read';
 import { randomUUID, createHash } from 'node:crypto';
@@ -589,7 +590,7 @@ function strokes(value: unknown): Stroke[] {
   return result;
 }
 function leaveNotifications(
-  ids: string[],
+  targets: NotificationTarget[],
   eventId: string,
   requestId: string,
   time: string,
@@ -601,11 +602,10 @@ function leaveNotifications(
     args: [eventId],
     postgresql:(offset=0)=>'EXISTS(SELECT 1 FROM "application".leave_events WHERE id=$'+(offset+1)+')',
   };
-  return ids.map((recipientId) =>
+  return targets.map((target) =>
     notificationInsert(
       {
-        recipientId,
-        eventKey: eventId,
+        ...target,
         category: 'leave',
         title,
         body,
@@ -617,8 +617,8 @@ function leaveNotifications(
     ),
   );
 }
-function pushNotifications(ids: string[], eventId: string) {
-  for (const id of ids) void sendNotificationPush(id, eventId).catch(() => {});
+function pushNotifications(targets: NotificationTarget[]) {
+  for (const {recipientId,eventKey} of targets) void sendNotificationPush(recipientId, eventKey).catch(() => {});
 }
 async function submit(
   req: Request,
@@ -648,10 +648,11 @@ async function submit(
       'Profilul, aprobatorii sau adresa HR s-au schimbat. Salvează din nou perioada înainte de semnare.',
     );
   }
-  const recipients = approvers.map((approver) => approver.id);
+
   const time = now(),
     newVersion = version + 1,
     eventId = randomUUID(),
+    recipients = notificationTargets(approvers.map(a => a.id), eventId, !managerDocument),
     record = view(
       {
         ...row,
@@ -732,7 +733,7 @@ async function submit(
     ),
   ]);
   if (!result[0].meta.changes) conflict();
-  pushNotifications(recipients, eventId);
+  pushNotifications(recipients);
   return response({ request: view(await get(row.id, user), user) });
 }
 export async function leaveApi(req: Request, user: User, path: string[]) {
@@ -1171,9 +1172,10 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
     const approvers = snapshotApprovers(row.approver_id, record.snapshot).map(
       (approver) => approver.id,
     );
-    const recipients = ownCancel
-      ? approvers
-      : [row.agent_id, ...approvers.filter((id) => id !== user.id)];
+    const recipients = notificationTargets(
+      ownCancel ? approvers : [row.agent_id, ...approvers.filter((id) => id !== user.id)],
+      eventId, record.snapshot.requesterRole !== 'manager' && approvers.length > 0,
+    );
     const approverGuard = ownCancel
       ? '1=1'
       : 'NOT ('+managerDocument('leave_requests')+') AND ' + "(EXISTS(SELECT 1 FROM json_each(snapshot,'$.approvers') a WHERE json_extract(a.value,'$.id')=? ) OR " +
@@ -1216,7 +1218,7 @@ export async function leaveApi(req: Request, user: User, path: string[]) {
       ...leaveNotifications(recipients, eventId, id, time, title, summary),
     ]);
     if (!result[0].meta.changes) conflict();
-    pushNotifications(recipients, eventId);
+    pushNotifications(recipients);
     return response({ request: view(await get(id, user), user) });
   }
   fail(405, 'Operațiune indisponibilă.');

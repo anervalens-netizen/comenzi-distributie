@@ -33,3 +33,9 @@ The order category now carries per-product limit approval requests and decisions
 ## Validation
 
 The suite covers calendar boundaries and three-year intervals, PDF text/diacritics and page layout, image limits and EXIF rotation, profile/membership changes, concurrent decisions, overlapping leave, document immutability, recipient isolation, legacy notification state, account switches, and portrait/landscape tablet layouts. Browser mail tests verify the generated link and download; they do not send messages.
+
+## Optional cross-team notifications
+
+Set `MOBIUP_NOTIFICATION_MANAGER_ID` in the server environment to the stable ID of one active global manager. An unset value disables copies. New order approval requests and decisions and agent leave events generate a separate inbox entry and generic Web Push alert for that manager. Direct recipients get one delivery. New partners already reach global managers. Personal manager documents are excluded. There is no historical replay.
+
+Copies have independent read state. Access and push delivery require both the configured ID and current global manager scope. The additional recipient never enters the approver list or changes decision rights. The open inbox refreshes every minute while visible and on focus or reconnection.

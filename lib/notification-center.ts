@@ -1,3 +1,4 @@
+import { copyRecipientSql, copyScope } from './notification-audience';
 import {sqlQuery,safeSqlInteger} from './sql-database';
 import {postgresBusinessEnabled} from './business-runtime-node';
 import {applicationJsonText} from './application-sql';
@@ -16,7 +17,7 @@ function postgresGuard(guard:Guard,offset:number) {
   return 'FALSE'; // Unselected dialect for legacy SQLite-only domain callers.
 }
 type EventInput = {
-  recipientId: string; eventKey: string; category: string; title: string; body: string;
+  copy?: boolean; recipientId: string; eventKey: string; category: string; title: string; body: string;
   targetType: string; targetId: string; createdAt: string;
 };
 
@@ -28,17 +29,18 @@ export function notificationInsert(event: EventInput, guard: Guard = { sql: '1',
   return db().prepare(sqlQuery('write',`
     INSERT INTO notifications(id,recipient_id,event_key,category,title,body,target_type,target_id,created_at)
     SELECT ?,?,?,?,?,?,?,?,?
-    FROM users recipient WHERE recipient.id=? AND recipient.active=1 AND (${guard.sql})
+    FROM users recipient WHERE recipient.id=? AND recipient.active=1 AND ${event.copy ? copyRecipientSql : 'TRUE'} AND (${guard.sql})
     ON CONFLICT(recipient_id,event_key) DO NOTHING
   `,`INSERT INTO "application".notifications(id,recipient_id,event_key,category,title,body,target_type,target_id,created_at)
     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 FROM "application".users recipient
-    WHERE recipient.id=$10 AND recipient.active=1 AND (${postgresGuard(guard,10)})
+    WHERE recipient.id=$10 AND recipient.active=1 AND ${event.copy ? copyRecipientSql : 'TRUE'} AND (${postgresGuard(guard,10)})
     ON CONFLICT(recipient_id,event_key) DO NOTHING`)).bind(crypto.randomUUID(), event.recipientId, event.eventKey, event.category, event.title, event.body,
     event.targetType, event.targetId, event.createdAt, event.recipientId, ...guard.args);
 }
 
 // Notification queries and optional push delivery use the recipient's current access.
-export const notificationRecipientScope = `
+export const notificationRecipientScope = (recipientId: string) => `
+  CASE WHEN substr(n.event_key,1,9)='observer:' THEN ${copyScope(recipientId,false)} ELSE
   (n.category != 'leave' OR EXISTS (
     SELECT 1 FROM leave_requests lr WHERE lr.id=n.target_id AND (
       (recipient.role='agent' AND lr.agent_id=recipient.id) OR
@@ -56,8 +58,9 @@ export const notificationRecipientScope = `
         SELECT 1 FROM manager_agents ma WHERE ma.manager_id=recipient.id AND ma.agent_id=a.agent_id
       )))
     )
-  ))`;
-export const notificationRecipientScopePostgresql = `
+  )) END`;
+export const notificationRecipientScopePostgresql = (recipientId: string) => `
+  CASE WHEN substr(n.event_key,1,9)='observer:' THEN ${copyScope(recipientId,true)} ELSE
   (n.category != 'leave' OR EXISTS (
     SELECT 1 FROM "application".leave_requests lr WHERE lr.id=n.target_id AND (
       (recipient.role='agent' AND lr.agent_id=recipient.id) OR
@@ -75,7 +78,7 @@ export const notificationRecipientScopePostgresql = `
         SELECT 1 FROM "application".manager_agents ma WHERE ma.manager_id=recipient.id AND ma.agent_id=a.agent_id
       )))
     )
-  ))`;
+  )) END`;
 const partnerScopePostgresql = `
   recipient.role='manager' AND pr.status='confirmed' AND pr.confirmed_by=pr.agent_id
   AND (recipient.manager_scope='global' OR EXISTS (
@@ -116,7 +119,7 @@ async function feed(user: User, guard: Guard, filters: Filters): Promise<Notific
     inbox AS (
       SELECT n.id rawId,n.id,n.category,n.created_at createdAt,n.read_at readAt,NULL partnerAgentId
       FROM recipient CROSS JOIN notifications n ON n.recipient_id=recipient.id
-      WHERE ${notificationRecipientScope}
+      WHERE ${notificationRecipientScope(user.id)}
       UNION ALL
       SELECT pr.id,'partner:'||pr.id,'partner',pr.created_at,s.value,pr.agent_id
       FROM recipient CROSS JOIN partner_requests pr
@@ -152,7 +155,7 @@ async function feed(user: User, guard: Guard, filters: Filters): Promise<Notific
     inbox AS (
       SELECT n.id "rawId",n.id,n.category,n.created_at "createdAt",n.read_at "readAt",NULL::text "partnerAgentId"
       FROM recipient JOIN "application".notifications n ON n.recipient_id=recipient.id
-      WHERE ${notificationRecipientScopePostgresql}
+      WHERE ${notificationRecipientScopePostgresql(user.id)}
       UNION ALL
       SELECT pr.id,'partner:'||pr.id,'partner',pr.created_at,s.value,pr.agent_id
       FROM recipient CROSS JOIN "application".partner_requests pr
@@ -222,10 +225,10 @@ async function markRead(req: Request, user: User, guard: Guard) {
     statements.push(db().prepare(sqlQuery('write',`
       UPDATE notifications SET read_at=? WHERE id IN (
         SELECT n.id FROM notifications n JOIN (SELECT id,role,manager_scope FROM users WHERE id=? AND ${guard.sql}) recipient ON n.recipient_id=recipient.id
-        WHERE n.read_at IS NULL AND ${notificationRecipientScope} AND ${selection}
+        WHERE n.read_at IS NULL AND ${notificationRecipientScope(user.id)} AND ${selection}
       )`, `UPDATE "application".notifications SET read_at=$1 WHERE id IN (
         SELECT n.id FROM "application".notifications n JOIN (SELECT id,role,manager_scope FROM "application".users WHERE id=$2 AND ${postgresGuard(guard,2)}) recipient ON n.recipient_id=recipient.id
-        WHERE n.read_at IS NULL AND ${notificationRecipientScopePostgresql} AND ${pgSelection}
+        WHERE n.read_at IS NULL AND ${notificationRecipientScopePostgresql(user.id)} AND ${pgSelection}
       )`)).bind(now, user.id, ...guard.args, ...(all ? [selectedCategory, selectedCategory] : nativeIds)));
   }
   if ((all && (selectedCategory === 'all' || selectedCategory === 'partner')) || partnerIds.length) {
