@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import datetime as dt
 import email
+import email.errors
 import email.policy
 import fcntl
 import hashlib
@@ -93,9 +94,16 @@ def normalized(text):
 
 def sender(message):
     values = message.get_all('From', [])
-    if len(values) != 1 or values[0].defects or len(values[0].addresses) != 1:
+    if len(values) != 1 or len(values[0].addresses) != 1:
         return ''
-    return values[0].addresses[0].addr_spec.casefold()
+    # Raw UTF-8 in the display name can produce a decoding defect even
+    # when the actual mailbox is an unambiguous ASCII address.
+    if any(not isinstance(d, email.errors.UndecodableBytesDefect) for d in values[0].defects):
+        return ''
+    address = values[0].addresses[0]
+    if not address.username or not address.domain or not address.addr_spec.isascii():
+        return ''
+    return address.addr_spec.casefold()
 
 
 def permitted(message, allowlist, subject, *, digi=False):
@@ -182,10 +190,16 @@ def wire_date(message):
     return value
 
 
-def workbook_attachment(message):
-    # Do not walk into forwarded messages looking for outer attachments.
+def workbook_attachment(message, *, allow_attached_report=False):
+    # A listed Digi sender can supply the workbook directly or in one
+    # attached message. Count across both locations to reject conflicts.
+    if allow_attached_report:
+        originals = [part for part in message.walk() if part.get_content_type() == 'message/rfc822']
+        require(len(originals) <= 1 and all(len(part.get_payload()) == 1 for part in originals),
+                'ambiguous-workbook')
+
     def parts(item):
-        if item.get_content_type() == 'message/rfc822':
+        if item.get_content_type() == 'message/rfc822' and not allow_attached_report:
             return
         if item.is_multipart():
             for child in item.iter_parts():
@@ -206,7 +220,7 @@ def authenticate(raw, message, config):
     if direct_report(message, config):
         require(local_submission(message, config) or signed_message(raw, message),
                 'original-signature-unverified')
-        return workbook_attachment(message)
+        return workbook_attachment(message, allow_attached_report=config['operator'] == 'digi')
     require(config['operator'] == 'digi' and permitted(message, config['forwarders'], config['subject']),
             'sender-not-authorized')
     require(signed_message(raw, message), 'forwarder-signature-unverified')
@@ -214,8 +228,8 @@ def authenticate(raw, message, config):
     require(len(originals) == 1 and len(originals[0].get_payload()) == 1, 'original-message-missing')
     original = originals[0].get_payload(0)
     original_raw = original.as_bytes(policy=email.policy.SMTP.clone(refold_source='none'))
-    require(permitted(original, config['senders'], config['subject'])
-            and signed_message(original_raw, original), 'original-signature-unverified')
+    require(direct_report(original, config) and signed_message(original_raw, original),
+            'original-signature-unverified')
     # The original's whole-body signature authenticates the workbook bytes.
     return workbook_attachment(original)
 

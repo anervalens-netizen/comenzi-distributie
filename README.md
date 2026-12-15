@@ -518,8 +518,10 @@ a `workbook_company` filename label and a `workbook-password` credential in
 an instance drop-in.
 
 The default authority is aligned DKIM covering the message and workbook.
-For Digi, a listed sender can submit a workbook directly, including an inline
-forward. The exact subject or a Romanian activation term (activări, activările,
+For Digi, a listed sender can submit one workbook on the outer message
+(including an inline forward) or inside a single attached message. Multiple
+workbooks across these locations are rejected. The exact subject or a
+Romanian activation term (activări, activările,
 activare) is accepted regardless of accents, case, dates or word order.
 Variant subjects mentioning Vodafone are excluded. On a mailbox that prepends
 two known local Postfix/Amavis filter hops, set the private Digi option
@@ -527,8 +529,10 @@ two known local Postfix/Amavis filter hops, set the private Digi option
 SMTP authentication. This requires the exact trusted trace prefix, authenticated
 account, envelope sender and From address to agree. Do not enable this on
 a mailbox that does not insert those headers itself. Other Digi forwarders
-still require the exact subject, signed forward and signed attached original.
-The import preview compares each authenticated workbook with canonical operator coverage. A matching
+still require an exact outer subject, a signed forward and a signed attached
+original from a listed sender with a matching report subject or variant.
+The import preview compares each authenticated workbook with canonical
+operator coverage. A matching
 source hash, an older or same-cutoff workbook, or an extension that omits
 previous activation identities is held without publishing. Only a pinned
 eligible preview can be confirmed. The existing PostgreSQL publication fence

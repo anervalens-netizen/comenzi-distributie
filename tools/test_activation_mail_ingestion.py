@@ -157,6 +157,43 @@ class WireAuthority(unittest.TestCase):
             self.assertIsNone(worker.scan(state, self.config, work, now))
             inspect.assert_called_once()
 
+    @patch.object(worker, 'signed_message', return_value=True)
+    def test_signed_sender_with_raw_utf8_display_name(self, signature):
+        raw = self.original.as_bytes(policy=email.policy.SMTP).replace(
+            b'From: source@example.com', 'From: Știri <source@example.com>'.encode())
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        self.assertEqual(worker.authenticate(raw, msg, self.config), ('example.xlsx', b'workbook bytes'))
+        signature.assert_called_once()
+        bad = email.message_from_bytes(raw.replace(b'source@', 'sourcé@'.encode()), policy=email.policy.default)
+        self.assertEqual(worker.sender(bad), '')
+
+    @patch.object(worker, 'signed_message', return_value=True)
+    def test_listed_sender_can_supply_one_attached_report(self, signature):
+        self.outer.replace_header('From', 'source@example.com')
+        self.original.replace_header('From', 'different@example.org')
+        self.outer.add_attachment(self.original)
+        self.assertEqual(worker.authenticate(self.outer.as_bytes(), self.outer, self.config),
+                         ('example.xlsx', b'workbook bytes'))
+        signature.assert_called_once()
+        multiple = copy.deepcopy(self.outer)
+        multiple.add_attachment(self.original)
+        with self.assertRaisesRegex(worker.Held, 'ambiguous-workbook'):
+            worker.authenticate(multiple.as_bytes(), multiple, self.config)
+        self.outer.add_attachment(b'other', maintype='application', subtype='octet-stream', filename='other.xlsx')
+        with self.assertRaisesRegex(worker.Held, 'ambiguous-workbook'):
+            worker.authenticate(self.outer.as_bytes(), self.outer, self.config)
+
+    @patch.object(worker, 'signed_message', return_value=True)
+    def test_signed_original_accepts_variant_but_forwarder_still_needs_exact_subject(self, signature):
+        self.original.replace_header('Subject', 'Activări Digi')
+        self.outer.add_attachment(self.original)
+        self.assertEqual(worker.authenticate(self.outer.as_bytes(), self.outer, self.config),
+                         ('example.xlsx', b'workbook bytes'))
+        self.assertEqual(signature.call_count, 2)
+        self.outer.replace_header('Subject', 'Activări Digi')
+        with self.assertRaisesRegex(worker.Held, 'sender-not-authorized'):
+            worker.authenticate(self.outer.as_bytes(), self.outer, self.config)
+
     def test_ambiguous_subject_is_rejected(self):
         raw = b'Subject: Activari\r\n' + self.original.as_bytes(policy=email.policy.SMTP)
         malformed = email.message_from_bytes(raw, policy=email.policy.default)
