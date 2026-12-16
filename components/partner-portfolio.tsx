@@ -18,7 +18,7 @@ import {
 import { currentLocalWorkUserId } from '@/lib/local-work';
 const userIdForWork=()=>currentLocalWorkUserId();
 import { QueuedWorkRecovery } from '@/components/queued-work-recovery';
-import { enqueue, readWork, unlockVisitWork, saveWork, removeWork } from '@/lib/offline-work';
+import { validPartnerConfirmation, afterPartnerSync, confirmPartnerEdit, partnerWork, savePartnerEdit, saveSnapshot, enqueue, readWork, unlockVisitWork, saveWork, removeWork } from '@/lib/offline-work';
 import { api, ApiError, invalidateApiReadCache } from '@/lib/client-api';
 import type {
   PartnerDetail,
@@ -477,6 +477,10 @@ export function PartnerSheet({
   manager?: boolean;
   salesRange?: {from:string;to:string};
 }) {
+  const sheetOwner = useRef(userIdForWork()).current;
+  const storedForm = useRef<PortfolioPartner | undefined>(undefined);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  const editConflict = useRef('');
   const [detail, setDetail] = useState<PartnerDetail | null>(null),
     [form, setForm] = useState<PortfolioPartner | null>(null),
     [error, setError] = useState(''),
@@ -491,6 +495,7 @@ export function PartnerSheet({
   const [visitRecovery,setVisitRecovery]=useState<{id:string;attempt:number;status:'loading'|'ready'|'error'}>({id,attempt:0,status:'loading'});
   const [visitRecoveryError,setVisitRecoveryError]=useState('');
   const [visitRecoveryAttempt,setVisitRecoveryAttempt]=useState(0);
+  const [olderForm,setOlderForm] = useState<PortfolioPartner | null>(null);
   const currentVisitRecovery=visitRecovery.id===id&&visitRecovery.attempt===visitRecoveryAttempt;
   const visitReady=currentVisitRecovery&&visitRecovery.status==='ready';
   const visitRecovering=!currentVisitRecovery||visitRecovery.status==='loading';
@@ -510,12 +515,23 @@ export function PartnerSheet({
   }
   useEffect(() => {
     dialog.current?.showModal();
+    const owner=userIdForWork();
     let alive = true;const controller=new AbortController();
     api<PartnerDetail>(`partner/portfolio/${encodeURIComponent(id)}`,'GET',undefined,controller.signal)
       .then(async (data) => {
-        const saved=await readWork<PortfolioPartner>(userIdForWork(),'partner',id);
-        if(!alive)return;
-        setDetail(data);setForm(saved||data.partner);
+        const {value:saved,edited,pending}=await partnerWork(owner,id);
+        if(!alive||userIdForWork()!==owner)return;
+        storedForm.current=saved;
+        const remote=data.partner;
+        const draft=saved?.id===id?saved:undefined;
+        const current=draft?.revision===remote.revision&&draft?.addressFingerprint===remote.addressFingerprint;
+        const editable=remote.canEdit===true;
+        const differs=draft&&(['contact','phone','email','latitude','longitude','positionSource','positionAccuracy'] as const)
+          .some(k=>draft[k]!==remote[k]);
+        const local=editable && (pending ? draft??pending : current&&differs ? draft : undefined);
+        setOlderForm(editable&&!pending&&!current&&differs&&draft ? draft : null);
+        if(edited&&!pending&&!current&&draft)setNotice('Există o modificare locală dintr-o versiune mai veche. Verifică datele înainte de a le folosi.');
+        setDetail(data);setForm(local||remote);
       })
       .catch((e) => {
         if (alive) setError(e.message);
@@ -547,31 +563,63 @@ export function PartnerSheet({
     });
     return()=>{alive=false;};
   },[id,visitRecoveryAttempt,visitRecoveryAvailable]);
-  useEffect(()=>{if(form)void saveWork(userIdForWork(),'partner',id,form).catch(e=>setError(e.message));},[form,id]);
+  function edit(next:PortfolioPartner){
+    const owner=userIdForWork();
+    if(!owner||owner!==sheetOwner||next.id!==id||next.canEdit!==true)return;
+    setForm(next);
+    saving.current=saving.current.then(async()=>{
+      await savePartnerEdit(owner,id,storedForm.current,next);
+      storedForm.current=next;
+      editConflict.current='';
+    }).catch(e=>{
+      if(e.name==='PartnerEditConflict')editConflict.current=e.message;
+      setError(e.message);
+    });
+  }
   useEffect(()=>{
     const synced=(event:Event)=>{const value=(event as CustomEvent).detail;if(value.userId!==userIdForWork())return;
-      if(value.path===`partner/portfolio/${encodeURIComponent(id)}`&&value.result?.partner){const saved=value.result.partner as PortfolioPartner;setForm(current=>current?{...current,revision:saved.revision}:saved);setDetail(current=>current?{...current,partner:saved}:current);setNotice('Datele trimise au fost sincronizate. Modificările noi rămân în fișă.');}
+      if(value.path===`partner/portfolio/${encodeURIComponent(id)}`&&value.result?.partner){
+        const saved=value.result.partner as PortfolioPartner;
+        if(value.partnerSubmission&&value.partnerChanged)storedForm.current=afterPartnerSync(storedForm.current,value.partnerSubmission,saved);
+        setForm(current=>value.partnerSubmission&&!value.partnerChanged?current??saved:
+          value.partnerSubmission?afterPartnerSync(current??undefined,value.partnerSubmission,saved)??saved:saved);setDetail(current=>current?{...current,partner:saved}:current);setNotice('Datele trimise au fost sincronizate. Modificările noi rămân în fișă.');}
       if(value.path===`partner/portfolio/${encodeURIComponent(id)}/visits`&&value.result?.visits){setDetail(value.result);setPending(null);void Promise.all([removeWork(userIdForWork(),'visit',id),removeWork(userIdForWork(),'visit-edit',id)]).catch(e=>setError(e.message));setNotice('Vizita a fost sincronizată.');}
     };window.addEventListener('mobiup-sync-confirmed',synced);return()=>window.removeEventListener('mobiup-sync-confirmed',synced);
   },[id]);
   async function save() {
-    if (form?.canEdit!==true) return;
+    if (form?.canEdit!==true||sheetOwner!==userIdForWork()) return;
+    const owner=sheetOwner;
     setBusy(true);
     setError('');
     setNotice('');
     try {
+      await saving.current;
+      if(editConflict.current){setError(editConflict.current);return;}
+      if(owner!==userIdForWork())return;
       const data = await api<{ partner: PortfolioPartner }>(
         `partner/portfolio/${encodeURIComponent(id)}`,
         'PATCH',
         form,
       );
+      if(owner!==userIdForWork())return;
+      if(!validPartnerConfirmation(data?.partner,id)||data.partner.revision<=form.revision){
+        setError('Confirmarea fișei este incompletă. Verifică versiunea serverului.');
+        return;
+      }
       setForm(data.partner);
       setDetail((d) => (d ? { ...d, partner: data.partner } : d));
-      await removeWork(userIdForWork(),'partner',id);setNotice('Datele au fost sincronizate.');
+      try {
+        if(detail)await saveSnapshot(owner,`partner/portfolio/${encodeURIComponent(id)}`,{...detail,partner:data.partner});
+        const retired=await confirmPartnerEdit(owner,id,form);
+        if(retired&&JSON.stringify(storedForm.current)===JSON.stringify(form))storedForm.current=undefined;
+      } catch(storage) {
+        setError('Salvat pe server. Copia locală nu a putut fi actualizată. '+(storage as Error).message);
+      }
+      setNotice('Datele au fost sincronizate.');
       invalidateApiReadCache('partner/');
       onSaved();
     } catch (e) {
-      if(!(e instanceof ApiError)||e.status>=500){try{await enqueue(userIdForWork(),`partner/portfolio/${encodeURIComponent(id)}`,'PATCH',form,{scope:'partner',id,value:form});setNotice('Salvat pe telefon · În așteptare.');}catch(storage){setError((storage as Error).message);}}else setError((e as Error).message);
+      if(!(e instanceof ApiError)||e.status>=500){try{if(owner!==userIdForWork())return;await enqueue(owner,`partner/portfolio/${encodeURIComponent(id)}`,'PATCH',form,{scope:'partner',id,value:form,expected:storedForm.current});storedForm.current=form;setNotice('Salvat pe telefon · În așteptare.');}catch(storage){setError((storage as Error).message);}}else setError((e as Error).message);
     } finally {setBusy(false);}
   }
   function gps() {
@@ -584,17 +632,8 @@ export function PartnerSheet({
     setError('');
     navigator.geolocation.getCurrentPosition(
       (p) => {
-        setForm((f) =>
-          f
-            ? {
-                ...f,
-                latitude: p.coords.latitude,
-                longitude: p.coords.longitude,
-                positionSource: 'gps',
-                positionAccuracy: p.coords.accuracy,
-              }
-            : f,
-        );
+        edit({...form,latitude:p.coords.latitude,longitude:p.coords.longitude,
+          positionSource:'gps',positionAccuracy:p.coords.accuracy});
         setNotice(
           'Poziția a fost preluată. Verifică dacă ești la partener, apoi salvează.',
         );
@@ -609,7 +648,7 @@ export function PartnerSheet({
   }
   function confirmDisplayedPosition(){
     if(form?.canEdit!==true||form.latitude===null||form.longitude===null)return;
-    setForm({...form,positionSource:'manual',positionAccuracy:null});
+    edit({...form,positionSource:'manual',positionAccuracy:null});
     setNotice('Pinul afișat este pregătit pentru confirmare manuală. Salvează datele pentru a-l proteja la actualizările de adresă.');
   }
   async function visit() {
@@ -691,7 +730,15 @@ export function PartnerSheet({
         </p>
       )}
       {notice && <output>{notice}</output>}
-      <QueuedWorkRecovery path={`partner/portfolio/${encodeURIComponent(id)}`} prepare={form?(choice,remote)=>{const value=choice==='local'?{...form,revision:remote.revision}:remote;return {expectedWork:form,remote,body:value,local:{scope:'partner',id,value}};}:undefined} onResolved={(choice,remote)=>{setForm(current=>choice==='remote'?remote as PortfolioPartner:current?{...current,revision:Number(remote.revision)}:current);setDetail(current=>current?{...current,partner:remote as PortfolioPartner}:current);}}/>
+      {olderForm && form?.canEdit && <details>
+        <summary>Compară copia locală mai veche</summary>
+        <p>{[olderForm.contact,olderForm.phone,olderForm.email,olderForm.latitude,olderForm.longitude].filter(v=>v!=null&&v!=='').join(' · ')}</p>
+        <button type="button" disabled={busy} onClick={()=>{
+          edit({...form,contact:olderForm.contact,phone:olderForm.phone,email:olderForm.email});
+          setOlderForm(null);
+        }}>Preia datele de contact din copia locală</button>
+      </details>}
+      <QueuedWorkRecovery path={`partner/portfolio/${encodeURIComponent(id)}`} prepare={form?(choice,remote)=>{const value=choice==='local'?{...form,revision:remote.revision}:remote;return {expectedWork:storedForm.current,remote,body:value,local:{scope:'partner',id,value}};}:undefined} onResolved={(choice,remote)=>{storedForm.current=choice==='local'&&form?{...form,revision:Number(remote.revision)}:undefined;setForm(current=>choice==='remote'?remote as PortfolioPartner:current?{...current,revision:Number(remote.revision)}:current);setDetail(current=>current?{...current,partner:remote as PortfolioPartner}:current);}}/>
       <QueuedWorkRecovery path={`partner/portfolio/${encodeURIComponent(id)}/visits`}/>
 
       {!form && !error && <p>Se încarcă…</p>}
@@ -772,7 +819,7 @@ export function PartnerSheet({
                     }
                     value={form[field]}
                     onChange={(e) =>
-                      setForm({ ...form, [field]: e.target.value })
+                      edit({ ...form, [field]: e.target.value })
                     }
                   />
                 </label>

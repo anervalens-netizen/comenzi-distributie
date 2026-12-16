@@ -258,6 +258,7 @@ node tools/test-client-sales-http.mjs
 node tools/test-client-history-import-http.mjs
 node tools/test-partner-map.mjs
 node tools/test-manager-workspace.mjs
+node tools/test-plan-recovery.mjs
 node tools/test-partner-planning.mjs
 stop_last
 
@@ -284,6 +285,7 @@ if [ -n "$CHROME_BIN" ]; then
   CHROME_BIN="$CHROME_BIN" node tools/test-pwa-cross-tab-browser.mjs
   CHROME_BIN="$CHROME_BIN" node tools/test-offline-contract-browser.mjs
   CHROME_BIN="$CHROME_BIN" node tools/test-finalize-cleanup-browser.mjs
+  CHROME_BIN="$CHROME_BIN" node tools/test-plan-sync-browser.mjs
   CHROME_BIN="$CHROME_BIN" node tools/test-recovery-contract-browser.mjs
   CHROME_BIN="$CHROME_BIN" node tools/test-transfer-offline-browser.mjs
   CHROME_BIN="$CHROME_BIN" node tools/test-delete-recovery-browser.mjs
@@ -307,7 +309,7 @@ if [ -n "$CHROME_BIN" ]; then
   CHROME_BIN="$CHROME_BIN" node tools/test-client-import-browser.mjs
   CHROME_BIN="$CHROME_BIN" node tools/test-portfolio-navigation-performance.mjs
   CHROME_BIN="$CHROME_BIN" node tools/test-order-result-stock-browser.mjs
-  CHROME_BIN="$CHROME_BIN" BROWSER_TEST_ORIGIN="http://127.0.0.1:3014" node tools/test-browser-remediations.mjs
+  CHROME_BIN="$CHROME_BIN" node tools/test-browser-remediations.mjs
 elif [ "${CI:-}" = true ]; then
   echo 'Chrome is required for the complete CI gate.' >&2; exit 1
 else

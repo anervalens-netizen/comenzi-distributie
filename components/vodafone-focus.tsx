@@ -87,6 +87,7 @@ function VodafoneFocusSelection({query, visible}: {query: string; visible: Focus
   const region = visible.regional;
   const currentDetail = detail?.key === detailKey ? detail : undefined;
   const selectedRows = currentDetail?.report?.detail;
+  const showSerial = selectedRows?.rows.some(row => row.serial);
   const covered = visible.months.some(month => month.coveredThrough);
   const metric = (kind: FocusKind, title: string, value: number, showDetails = true) =>
     <div><dt>{title}</dt><dd>{showDetails ? <button type="button" className="activation-trend-value"
@@ -143,10 +144,10 @@ function VodafoneFocusSelection({query, visible}: {query: string; visible: Focus
         <p>{number(selectedRows.total)} activări în selecție</p>
         <div className="distribution-table-scroll"><table className="distribution-table">
           <thead><tr><th scope="col">Activare</th><th scope="col">Județ</th><th scope="col">Categorie</th><th scope="col">Rezultat</th><th scope="col">TR</th>
-            {selectedRows.rows.some(row => row.serial) && <th scope="col">ICCID</th>}<th scope="col">CIF / punct de lucru</th><th scope="col">Document</th></tr></thead>
+            {showSerial && <th scope="col">ICCID</th>}<th scope="col">CIF / punct de lucru</th><th scope="col">Document</th></tr></thead>
           <tbody>{selectedRows.rows.map(row => <tr key={row.id}>
             <td>{activationDateLabel(row.date)}</td><td>{focusCountyLabel(row.county)}</td><td>{focusCategoryLabel(row.category, territory)}</td>
-            <td>{focusKindLabels[row.kind]}</td><td>{row.site || '—'}</td>{row.serial && <td>{row.serial}</td>}
+            <td>{focusKindLabels[row.kind]}</td><td>{row.site || '—'}</td>{showSerial && <td>{row.serial || '—'}</td>}
             <td>{[row.clientCode, row.pointCode].filter(Boolean).join(' · ') || '—'}</td>
             <td>{row.document ? [row.document.source === 'erp' ? 'ERP' : 'Aviz SIM', activationDateLabel(row.document.date), row.document.reference].filter(Boolean).join(' · ') : '—'}</td>
           </tr>)}</tbody>

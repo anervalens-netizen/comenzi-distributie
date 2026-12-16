@@ -1,5 +1,6 @@
 import {mergeConcurrentOrders,orderSaveBody,sameEditableOrder} from './order-draft.ts';
 import type {Order} from './types';
+import type {PortfolioPartner} from './partner-portfolio-types';
 import {transferBody,transferForm,sameTransferForm,type TransferWork} from './transfer-draft.ts';
 import type {TransferView} from './transfer-types';
 import {visitDateError} from './visit-date.ts';
@@ -153,12 +154,17 @@ function preparedSnapshot(userId:string,path:string,value:unknown):Snapshot{
  if(bytes>MAX_SNAPSHOT_BYTES)throw new OfflineSnapshotCapacityError('SNAPSHOT_TOO_LARGE','Setul de date este prea mare pentru stocarea offline într-o singură bucată.',bytes);
  return {key:userId+'|'+path,userId,path,value,at:Date.now(),bytes};
 }
-async function publishSnapshots(rows:Snapshot[]):Promise<SnapshotSaveResult>{
+class SnapshotChanged extends Error {}
+async function publishSnapshots(rows:Snapshot[],expected?:Snapshot['value']):Promise<SnapshotSaveResult>{
  const bytes=rows.reduce((sum,row)=>sum+row.bytes,0),evicted:string[]=[];
  const capacity=()=>new OfflineSnapshotCapacityError('OFFLINE_CAPACITY','Spațiul offline sigur este ocupat de date esențiale. Setul nou nu a fost salvat.',bytes);
  if(rows.length>MAX_SNAPSHOTS||bytes>MAX_TOTAL_BYTES)throw capacity();
  const result=await transaction(['snapshots','snapshotIndex','meta'],'readwrite',async tx=>{
   const snapshots=tx.objectStore('snapshots'),index=tx.objectStore('snapshotIndex'),meta=tx.objectStore('meta');
+  if(expected!==undefined){
+   const current=await request(snapshots.get(rows[0].key));
+   if(JSON.stringify(current?.value)!==JSON.stringify(expected))throw new SnapshotChanged();
+  }
   const stats=await statsFor(tx);
   // An array may be a fragment of a generic marker at ANY path, including
   // paths without '#'. Only replace it through the connected-group path below.
@@ -421,6 +427,62 @@ export async function rememberAccount(userId:string,expected?:SessionFence){
 }
 export async function lastAccount(){return transaction(['meta'],'readonly',async tx=>(await request(tx.objectStore('meta').get('active')))?.value as string||'');}
 export async function readWork<T>(userId:string,scope:string,id:string){return transaction(['work'],'readonly',async tx=>(await request(tx.objectStore('work').get(userId+'|'+scope+'|'+id)))?.value as T|undefined);}
+// A draft is explicit user input. Older clients also saved unedited GETs, so
+// retain their raw value for recovery without letting it shadow a newer GET.
+export async function partnerWork(userId:string,id:string){
+ return transaction(['work','outbox'],'readonly',async tx=>{
+  const row=await request(tx.objectStore('work').get(userId+'|partner|'+id));
+  const path='partner/portfolio/'+encodeURIComponent(id);
+  const ops=await request(tx.objectStore('outbox').index('user').getAll(userId)) as PendingOperation[];
+  const pending=ops.filter(op=>op.path===path&&op.method==='PATCH').sort((a,b)=>b.created-a.created)[0];
+  return {value:row?.value as PortfolioPartner|undefined,
+   edited:row?.edited===true,pending:pending?.body as PortfolioPartner|undefined};
+ });
+}
+export async function savePartnerEdit(userId:string,id:string,expected:PortfolioPartner|undefined,value:PortfolioPartner){
+ if(!userId)throw new Error('Lipsește contul pentru salvarea locală.');
+ return transaction(['work'],'readwrite',async tx=>{
+  const store=tx.objectStore('work'),key=userId+'|partner|'+id;
+  const row=await request(store.get(key));
+  if(JSON.stringify(row?.value)!==JSON.stringify(expected))throw Object.assign(new Error('Fișa a fost modificată în altă filă. Redeschide fișa.'),{name:'PartnerEditConflict'});
+  await putPartnerEdit(store,userId,id,row?.value,value);
+ });
+}
+// An offline save may submit a pristine server form without triggering an
+// input event first. Preserve any superseded edit in the same transaction.
+async function putPartnerEdit(store:IDBObjectStore,userId:string,id:string,previous:PortfolioPartner|undefined,value:PortfolioPartner){
+ if(previous&&(previous.revision!==value.revision||previous.addressFingerprint!==value.addressFingerprint)){
+  await request(store.put({key:userId+'|recovered-partner|'+id+'|'+crypto.randomUUID(),value:previous}));
+ }
+ await request(store.put({key:userId+'|partner|'+id,value,edited:true}));
+}
+export function validPartnerConfirmation(saved:unknown,id:string):saved is PortfolioPartner{
+ return object(saved)&&saved.id===id&&Number.isSafeInteger(saved.revision)&&typeof saved.addressFingerprint==='string'
+  &&typeof saved.phone==='string'&&typeof saved.email==='string'&&typeof saved.contact==='string'
+  &&(saved.latitude===null||Number.isFinite(saved.latitude))&&(saved.longitude===null||Number.isFinite(saved.longitude));
+}
+export function afterPartnerSync(current:PortfolioPartner|undefined,submitted:PortfolioPartner,saved:PortfolioPartner){
+ if(!current||JSON.stringify(current)===JSON.stringify(submitted))return undefined;
+ if(current.revision!==submitted.revision||current.addressFingerprint!==submitted.addressFingerprint||
+    current.addressFingerprint!==saved.addressFingerprint)return current;
+ return {...current,revision:saved.revision};
+}
+async function retirePartnerEdit(tx:IDBTransaction,userId:string,id:string,submitted:PortfolioPartner,saved?:PortfolioPartner,operationId?:string){
+ const store=tx.objectStore('work'),key=userId+'|partner|'+id;
+ const current=await request(store.get(key));
+ if(!current)return;
+ const path='partner/portfolio/'+encodeURIComponent(id);
+ const ops=await request(tx.objectStore('outbox').index('user').getAll(userId)) as PendingOperation[];
+ if(ops.some(op=>op.id!==operationId&&op.path===path&&op.method==='PATCH'))return;
+ if(JSON.stringify(current.value)===JSON.stringify(submitted)){await request(store.delete(key));return true;}
+ else if(saved&&current.edited){
+  const next=afterPartnerSync(current.value,submitted,saved);
+  if(next&&next!==current.value){await request(store.put({...current,value:next}));return true;}
+ }
+}
+export function confirmPartnerEdit(userId:string,id:string,submitted:PortfolioPartner){
+ return transaction(['work','outbox'],'readwrite',tx=>retirePartnerEdit(tx,userId,id,submitted));
+}
 export async function saveWork(userId:string,scope:string,id:string,value:unknown){await transaction(['work'],'readwrite',tx=>request(tx.objectStore('work').put({key:userId+'|'+scope+'|'+id,value})));}
 async function archiveOrderWork(store:IDBObjectStore,userId:string,id:string,value:unknown){
  const key=userId+'|recovered-order|'+id,previous=await request(store.get(key));
@@ -520,7 +582,7 @@ export class DeletedOrderWorkError extends Error {
  readonly status=404;
  constructor(){super('Comanda a fost ștearsă. Modificările locale sunt păstrate pentru recuperare.');}
 }
-export async function enqueue(userId:string,path:string,method:string,body:unknown,local?:{scope:string;id:string;value:unknown}){
+export async function enqueue(userId:string,path:string,method:string,body:unknown,local?:{scope:string;id:string;value:unknown;expected?:unknown}){
  if(!userId)throw new Error('Contul trebuie pregătit online înainte de lucru offline.');
  if(!((path==='orders'&&method==='POST')||(/^orders\/[^/]+$/.test(path)&&method==='PUT')||(/^partner\/portfolio\/[^/]+$/.test(path)&&method==='PATCH')||(/^partner\/portfolio\/[^/]+\/visits$/.test(path)&&method==='POST')||(path==='partner/planning'&&method==='PUT')))throw new Error('Această operațiune necesită conexiune și confirmare pe server.');
  const operation:PendingOperation={id:crypto.randomUUID(),userId,path,method,body,entity:entityFor(path,body),created:Date.now(),attempts:0,next:0,state:'pending'};
@@ -535,7 +597,17 @@ export async function enqueue(userId:string,path:string,method:string,body:unkno
   }
   if(local){
    const key=userId+'|'+local.scope+'|'+local.id;
-   await request(tx.objectStore('work').put({key,value:local.value}));
+   const store=tx.objectStore('work');
+   if(local.scope==='partner'){
+    const existing=await request(store.get(key));
+    if(Object.hasOwn(local,'expected')&&JSON.stringify(existing?.value)!==JSON.stringify(local.expected))throw new Error('Fișa s-a schimbat în altă filă. Redeschide fișa.');
+    await putPartnerEdit(store,userId,local.id,existing?.value,local.value as PortfolioPartner);
+   }else if(local.scope==='plans'&&path==='partner/planning'&&object(body)&&typeof body.date==='string'&&local.id===weekOf(body.date)){
+    const draft=(await request(store.get(key)))?.value;
+    if(draft?.[body.date]&&JSON.stringify(draft[body.date])!==JSON.stringify(body.stops))throw new Error('Planul s-a schimbat în altă filă. Redeschide planul.');
+    const value={...(draft??(object(local.value)?local.value:{})),[body.date]:body.stops};
+    await request(store.put({key,value}));
+   }else await request(store.put({key,value:local.value}));
   }
   const all=await request(tx.objectStore('outbox').index('user').getAll(userId)) as PendingOperation[];
   if(local?.scope==='order'&&object(local.value)&&object(local.value.base)&&object(local.value.local))operation.orderWork=local.value as {base:Order;local:Order};
@@ -571,11 +643,50 @@ function operationOrder(op:PendingOperation,work:{base:Order;local:Order}):Order
  return {...work.base,items:lines(body.items,'items'),standItems:body.standItems?lines(body.standItems,'standItems'):work.base.standItems,serials:body.serials,client,notes:body.notes};
 }
 /** Confirmation and comparison-base advancement commit together with queue removal. */
+type PlanDay={date:string;stops:string[];revision:number};
+function weekOf(date:string){
+ const day=new Date(date+'T12:00:00Z');
+ day.setUTCDate(day.getUTCDate()-((day.getUTCDay()+6)%7));
+ return day.toISOString().slice(0,10);
+}
+// Replay can finish while the planner is unmounted. Read the latest week
+// inside the acknowledgement transaction, never a component's old closure.
+async function retirePlanDay(tx:IDBTransaction,userId:string,plan:PlanDay,operationId?:string){
+ const store=tx.objectStore('work'),key=userId+'|plans|'+weekOf(plan.date);
+ const draft=(await request(store.get(key)))?.value;
+ if(!draft||JSON.stringify(draft[plan.date])!==JSON.stringify(plan.stops))return;
+ const rows=await request(tx.objectStore('outbox').index('user').getAll(userId)) as PendingOperation[];
+ if(rows.some(row=>row.id!==operationId&&entityFor(row.path,row.body)==='plan/'+plan.date))return;
+ delete draft[plan.date];
+ await request(store.put({key,value:draft}));
+}
+export function editPlanDay(userId:string,date:string,stops:string[]){
+ return transaction(['work'],'readwrite',async tx=>{
+  const store=tx.objectStore('work'),key=userId+'|plans|'+weekOf(date);
+  const draft=(await request(store.get(key)))?.value;
+  await request(store.put({key,value:{...draft,[date]:stops}}));
+ });
+}
+export async function confirmPlanDay(userId:string,plan:PlanDay){
+ await cachePlanDay(userId,plan);
+ await transaction(['work','outbox'],'readwrite',tx=>retirePlanDay(tx,userId,plan));
+}
+async function cachePlanDay(userId:string,plan:PlanDay){
+ const path='partner/planning?week='+weekOf(plan.date);
+ // Concurrent confirmations must merge into the latest week, including visits.
+ for(let attempt=0;;attempt++){
+  const cached=await snapshot<{week:string;plans:PlanDay[];visits:unknown[]}>(userId,path);
+  if(!cached||!Array.isArray(cached.value.plans)||cached.value.plans.some(p=>p.date===plan.date&&p.revision>plan.revision))return;
+  const next={...cached.value,plans:[...cached.value.plans.filter(p=>p.date!==plan.date),plan]};
+  try{await publishSnapshots([preparedSnapshot(userId,path,next)],cached.value);return;}
+  catch(e){if(!(e instanceof SnapshotChanged)||attempt>=6)throw e;}
+ }
+}
 async function acknowledgeOperation(op:PendingOperation,result:unknown,token:string){
  return transaction(['work','outbox','meta'],'readwrite',async tx=>{
   const outbox=tx.objectStore('outbox'),store=tx.objectStore('work');
   if((await request(tx.objectStore('meta').get('lease|'+op.userId)))?.token!==token)throw new Error('Sincronizare preluată de altă fereastră.');
-  let submitted:Order|undefined;
+  let submitted:Order|undefined,partnerChanged:boolean|undefined;
   if(object(result)&&object(result.order)){
    const saved=result.order as unknown as Order,key=op.userId+'|order|'+saved.id;
    const row=await request(store.get(key));
@@ -610,7 +721,13 @@ async function acknowledgeOperation(op:PendingOperation,result:unknown,token:str
     }
    }
   }
-  await request(outbox.delete(op.id));return submitted;
+  if(op.method==='PATCH'&&op.path.startsWith('partner/portfolio/')&&object(result)){
+   partnerChanged=await retirePartnerEdit(tx,op.userId,decodeURIComponent(op.path.split('/')[2]),op.body as PortfolioPartner,result.partner as PortfolioPartner,op.id);
+  }
+  if(op.path==='partner/planning'){
+   await retirePlanDay(tx,op.userId,op.body as PlanDay,op.id);
+  }
+  await request(outbox.delete(op.id));return {submitted,partnerChanged};
  });
 }
 // Lists retain only unconfirmed local creates. Absence from a page is never a tombstone.
@@ -716,19 +833,24 @@ export async function resolveQueuedWork(options:{expectedWork?:unknown;expectedO
    const assertOwner=()=>{if(active()!==userId)throw new Error('Contul s-a schimbat. Redeschide documentul.');};assertOwner();
    const rows=(await pendingOperations(userId)).filter(op=>entityFor(op.path,op.body)===entity);
    const stored=await readWork<{local?:Order}>(userId,local.scope,local.id);
-   if(options.expectedWork!==undefined&&JSON.stringify(options.expectedWork)!==JSON.stringify(stored))throw new Error('Lucrul local s-a schimbat în altă filă. Redeschide documentul.');
+   if((options.expectedWork!==undefined||(local.scope==='partner'&&Object.hasOwn(options,'expectedWork')))&&JSON.stringify(options.expectedWork)!==JSON.stringify(stored))throw new Error('Lucrul local s-a schimbat în altă filă. Redeschide documentul.');
    if(options.expectedOrder&&stored?.local&&!sameEditableOrder(options.expectedOrder,stored.local))throw new Error('Modificările locale s-au schimbat în altă filă. Redeschide documentul.');
    if(terminalTransfer&&rows.some(op=>op.method!=='PUT'))throw new Error('Operațiunea locală necesită verificare înainte de arhivare.');
+   let checkedSnapshot:{path:string;value:unknown}|undefined;
    const readRemote=async()=>{
     if(path==='partner/planning'){
      const date=(remote as {date:string}).date,day=new Date(date+'T12:00:00Z');day.setUTCDate(day.getUTCDate()-((day.getUTCDay()+6)%7));
-     const result=await transport('partner/planning?week='+day.toISOString().slice(0,10),'GET',undefined) as {plans:{date:string;stops:string[];revision:number}[]};
+     const week=day.toISOString().slice(0,10),weekPath='partner/planning?week='+week;
+     const result=await transport(weekPath,'GET',undefined) as {week:string;plans:{date:string;stops:string[];revision:number}[];visits:unknown[]};
+     if(result.week!==week||!Array.isArray(result.plans)||!Array.isArray(result.visits))throw new Error('Răspuns de planificare incomplet.');
+     checkedSnapshot={path:weekPath,value:result};
      return result.plans.find(plan=>plan.date===date)??{date,stops:[],revision:0};
     }
     let result:{order?:Order;partner?:{canEdit?:boolean};transfer?:TransferView};
     try{result=await transport(path,'GET',undefined) as typeof result;}catch(error){if(terminalTransfer&&remote===null&&(error as {status?:number}).status===404)return null;throw error;}
     if(result.transfer&&!result.transfer.canEdit&&!(terminalTransfer&&result.transfer.status==='finalized'))throw Object.assign(new Error('Transferul nu mai poate fi editat. Copia locală rămâne păstrată.'),{status:403});
     if(result.partner&&result.partner.canEdit!==true)throw Object.assign(new Error('Acces retras. Copia locală rămâne păstrată; nu poate fi retrimisă.'),{status:403});
+    if(local.scope==='partner'&&result.partner&&'visits' in result&&Array.isArray(result.visits))checkedSnapshot={path,value:result};
     return result.order??result.partner??result.transfer;
    };
    const checkRemote=async()=>{const current=await readRemote();assertOwner();if(JSON.stringify(current)!==JSON.stringify(remote))throw new Error('Documentul s-a schimbat din nou. Reîncarcă și compară înainte de rezolvare.');};
@@ -742,6 +864,12 @@ export async function resolveQueuedWork(options:{expectedWork?:unknown;expectedO
     catch(error){if(![400,409,422].includes((error as {status?:number}).status??0))throw error;}
    }
    await checkRemote();
+   // Only the last verified GET can replace the offline copy. If storage fails,
+   // keep the draft and blocked operation available for another comparison.
+   if(checkedSnapshot && body===null){
+    await saveSnapshot(userId,checkedSnapshot.path,checkedSnapshot.value);
+    invalidateReplayCache(userId,[path]);
+   }
    await withOutboxGate(()=>transaction(['work','outbox','meta'],'readwrite',async tx=>{
     if((await request(tx.objectStore('meta').get('lease|'+userId)))?.token!==token)throw new Error('Sincronizare preluată de altă fereastră.');
     assertOwner();const outbox=tx.objectStore('outbox'),work=tx.objectStore('work'),key=userId+'|'+local.scope+'|'+local.id;
@@ -749,7 +877,8 @@ export async function resolveQueuedWork(options:{expectedWork?:unknown;expectedO
     if(current.length!==rows.length||current.some(row=>JSON.stringify(row)!==JSON.stringify(rows.find(expected=>expected.id===row.id)))||JSON.stringify((await request(work.get(key)))?.value)!==JSON.stringify(stored))throw new Error('Lucrul local s-a schimbat în altă filă. Redeschide documentul.');
     for(const op of rows){await request(work.put({key:userId+'|resolved-operation|'+op.id,value:op}));await request(outbox.delete(op.id));}
     if(local.scope==='transfer'&&stored)await request(work.put({key:userId+'|recovered-transfer|'+local.id+'|'+crypto.randomUUID(),value:stored}));
-    if((local.scope==='order'||local.scope==='transfer')&&body===null)await request(work.delete(key));
+    if((local.scope==='order'||local.scope==='transfer'||local.scope==='partner')&&body===null)await request(work.delete(key));
+    else if(local.scope==='partner')await putPartnerEdit(work,userId,local.id,stored as unknown as PortfolioPartner|undefined,local.value as PortfolioPartner);
     else await request(work.put({key,value:local.value}));
     if(body!==null){const op:PendingOperation={id:crypto.randomUUID(),userId,path,method,body,entity,created:Date.now(),attempts:0,next:0,state:'pending',...(local.scope==='order'?{orderWork:local.value as {base:Order;local:Order}}:local.scope==='transfer'?{transferWork:local.value as TransferWork}:{})};await request(outbox.put(op));}
    }));notify();
@@ -815,9 +944,13 @@ function requireReplayContract(op:PendingOperation,result:unknown){
  let valid=true;
  if(/^transfers\/[^/]+$/.test(op.path))valid=!!value&&object(value.transfer)&&value.transfer.id===op.path.slice(10)&&Number.isSafeInteger(value.transfer.revision)&&Array.isArray(value.transfer.lines)&&sameTransferForm(transferForm(value.transfer as unknown as TransferView),op.transferWork?.local??op.body as import('./transfer-draft').TransferForm);
  else if(/^orders(?:\/[^/]+)?$/.test(op.path))valid=!!value&&object(value.order)&&value.order.id===(op.path==='orders'?(op.body as {id?:string})?.id:op.path.slice(7));
- else if(/^partner\/portfolio\/[^/]+$/.test(op.path))valid=!!value&&object(value.partner)&&typeof value.partner.id==='string';
+ else if(/^partner\/portfolio\/[^/]+$/.test(op.path))valid=!!value&&validPartnerConfirmation(value.partner,decodeURIComponent(op.path.split('/')[2]));
  else if(/^partner\/portfolio\/[^/]+\/visits$/.test(op.path))valid=!!value&&object(value.partner)&&value.partner.id===decodeURIComponent(op.path.split('/')[2])&&Array.isArray(value.visits)&&value.visits.every(v=>visitRecord(v)&&v.customerId===decodeURIComponent(op.path.split('/')[2]))&&Number.isInteger(value.visitCount)&&(value.visitCount as number)>0&&(value.visitCount as number)>=value.visits.length&&(value.nextCursor===null||typeof value.nextCursor==='string')&&!!confirmedVisit(op,value);
- else if(op.path==='partner/planning')valid=!!value&&typeof value.date==='string'&&Array.isArray(value.stops);
+ else if(op.path==='partner/planning'){
+  const desired=op.body as {date:string;stops:string[]};
+  valid=!!value&&value.date===desired.date&&Number.isSafeInteger(value.revision)&&Array.isArray(value.stops)
+    &&JSON.stringify(value.stops)===JSON.stringify(desired.stops);
+ }
  if(!valid)throw Object.assign(new Error('Confirmarea serverului este incompletă. Operațiunea rămâne în coadă pentru verificare.'),{status:502});
 }
 async function reconcileReplaySnapshot(userId:string,op:PendingOperation,result:unknown){
@@ -849,10 +982,7 @@ async function reconcileReplaySnapshot(userId:string,op:PendingOperation,result:
   }
   prefixes.add(parent);prefixes.add('partner/browse');prefixes.add('partner/summary');
  }else if(op.path==='partner/planning'&&object(result)&&typeof result.date==='string'&&Array.isArray(result.stops)){
-  const day=new Date(result.date+'T12:00:00Z');day.setUTCDate(day.getUTCDate()-((day.getUTCDay()+6)%7));
-  const path='partner/planning?week='+day.toISOString().slice(0,10);
-  const cached=await snapshot<{week:string;plans:Record<string,unknown>[];visits:unknown[]}>(userId,path);
-  if(cached&&Array.isArray(cached.value.plans))await saveSnapshot(userId,path,{...cached.value,plans:[...cached.value.plans.filter(plan=>plan.date!==result.date),result]});
+  await cachePlanDay(userId,result as unknown as PlanDay);
   prefixes.add('partner/planning');
  }
  invalidateReplayCache(userId,[...prefixes]);
@@ -902,8 +1032,8 @@ export async function replay(userId:string,transport:(path:string,method:string,
     if(active()!==userId)break;
     // Leave recovery work until the UI has reconciled the confirmed server document.
     await reconcileReplaySnapshot(userId,op,result);
-    const submitted=await acknowledgeOperation(op,result,token);notify();
-    window.dispatchEvent(new CustomEvent('mobiup-sync-confirmed',{detail:{path:op.path,result,userId,submitted}}));
+    const {submitted,partnerChanged}=await acknowledgeOperation(op,result,token);notify();
+    window.dispatchEvent(new CustomEvent('mobiup-sync-confirmed',{detail:{path:op.path,result,userId,submitted,partnerSubmission:op.method==='PATCH'?op.body:undefined,partnerChanged}}));
    }catch(e){const status=(e as {status?:number}).status;op.error=e instanceof Error?e.message:'Conexiune indisponibilă';op.status=status;
     if(status===401){op.next=Date.now()+60000;await updateOperation(op,op.attempts===expected.attempts?expected:undefined);break;}
     if(status&&status<500){op.state='blocked';}else{op.next=Date.now()+Math.min(60000,1000*2**Math.min(op.attempts,6));}
