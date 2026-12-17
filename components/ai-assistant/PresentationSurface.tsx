@@ -3,7 +3,7 @@
 import {useMemo} from 'react';
 import {A2uiSurface, createComponentImplementation, type ReactCatalogComponent} from '@a2ui/react';
 import {Catalog, MessageProcessor} from '@a2ui/web_core/v1_0';
-import {z} from 'zod-a2ui';
+import {z} from 'zod/v3';
 import {cardText} from '@/lib/manager-ai-card-bounds';
 import {parsePresentationData} from '@/lib/manager-ai-presentation';
 

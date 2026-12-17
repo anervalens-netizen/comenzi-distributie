@@ -79,14 +79,21 @@ export async function requestBusinessReport<T>(operation: BusinessReportOperatio
   admitted++;
   const deadline = Math.min(overallDeadline??Infinity,performance.now() + (deadlines[operation] ?? 30_000));
   try {
-    const projection = source ?? await getBusinessProjection();
-    if(performance.now()>=deadline)throw Error('Business report source is still preparing');
-    const result = await calculate<T>(operation, structuredClone(args), projection, deadline);
-    const current=overallDeadline===undefined?await businessReportingVersion():await withinReportDeadline(deadline,businessReportingVersion);
-    if (projection.version !== current) throw new ActivationPartnerProjectionChanged('Business report source changed');
-    if (operation === 'activations' && result && typeof result === 'object') {
-      (result as {publication?: string}).publication = projection.version;
+    const request = structuredClone(args);
+    // A report may outlive its publication during an import. Only unpinned
+    // reads can restart. Keep one admission slot, scope and absolute deadline.
+    for (let attempt = 0; ; attempt++) {
+      const projection = source ?? await withinReportDeadline(deadline, () => getBusinessProjection());
+      const result = await calculate<T>(operation, request, projection, deadline);
+      const current = await withinReportDeadline(deadline, businessReportingVersion);
+      if (projection.version !== current) {
+        if (!source && attempt < 2) continue;
+        throw new ActivationPartnerProjectionChanged('Business report source changed');
+      }
+      if (operation === 'activations' && result && typeof result === 'object') {
+        (result as {publication?: string}).publication = projection.version;
+      }
+      return result;
     }
-    return result;
   } finally { admitted--; }
 }

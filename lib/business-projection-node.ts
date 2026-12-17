@@ -3,7 +3,7 @@ import { constants, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, r
   statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { setImmediate as yieldTurn, setTimeout as pause } from 'node:timers/promises';
 import { getBusinessRuntime } from './business-runtime-node';
 import { safeSqlInteger, sqlQuery, type SqlReader, type SqlValue } from './sql-database';
 import { businessStatement } from './business-sql';
@@ -256,9 +256,26 @@ export function getBusinessProjection(deadline?:number): Promise<BusinessProject
   // The initiating caller owns the transaction budget. Followers share its work
   // and a bounded follower can stop waiting without changing that transaction.
   if (flight) return flight;
-  flight = buildProjection(deadline).finally(() => { flight = undefined; });
+  flight = awaitPublisher(deadline).finally(() => { flight = undefined; });
   return flight;
 }
+// A competing process may be publishing the very collection we need.
+// Retry outside the transaction so each pass sees a fresh snapshot. Share
+// the wait with local followers and never hold a DB connection while asleep.
+async function awaitPublisher(deadline?: number): Promise<BusinessProjection> {
+  const waitUntil = Math.min(deadline ?? Infinity, performance.now() + 15_000);
+  let delay = 100;
+  for (;;) {
+    try { return await buildProjection(deadline); }
+    catch (error) {
+      if (!(error instanceof BusinessProjectionPreparing) || performance.now() + delay >= waitUntil) throw error;
+      await pause(delay);
+      if (performance.now() >= waitUntil) throw error;
+      delay = Math.min(1000, delay * 2);
+    }
+  }
+}
+
 async function buildProjection(deadline?:number): Promise<BusinessProjection> {
   const root = rootPath(), runtime = getBusinessRuntime();
   return runtime.database.read(async transaction => {

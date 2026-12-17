@@ -27,6 +27,7 @@ try {
   const callerOutput=join(directory,'projection-caller.mjs');
   await build({stdin:{contents:[
     "export {getBusinessProjection} from './lib/business-projection-node.ts';",
+    "export {BusinessProjectionPreparing} from './lib/business-projection-budget';",
     "export {setFixtureRuntime} from './lib/business-runtime-node';",
   ].join('\n'),resolveDir:process.cwd(),loader:'ts'},outfile:callerOutput,bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent',
     plugins:[{name:'synthetic-projection-runtime',setup(plugin){
@@ -72,6 +73,18 @@ try {
       assert.equal(budgetCalls,1);
     }
     assert.equal(snapshots,2);assert.equal(sourceReads,2);
+    let tries=0;
+    caller.setFixtureRuntime({database:{async read(){
+      if(++tries===1)throw new caller.BusinessProjectionPreparing();
+      return 'republished';
+    }}});
+    const waiting=caller.getBusinessProjection(performance.now()+3000);
+    assert.equal(caller.getBusinessProjection(),waiting);
+    assert.equal(await waiting,'republished');
+    assert.equal(tries,2);
+    tries=0;
+    await assert.rejects(caller.getBusinessProjection(performance.now()+25),caller.BusinessProjectionPreparing);
+    assert.equal(tries,1);checks++;
     assert.equal(snapshotActive,false);assert.deepEqual(readdirSync(callerRoot),[]);checks++;
   }finally{
     if(previousProjectionRoot===undefined)delete process.env.MOBIUP_PG_PROJECTION_DIR;

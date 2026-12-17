@@ -196,13 +196,13 @@ async function partnerWarehouseScope(user:User, sites:string[]|null, query:Activ
   };
   const selected=await warehouses(sqlQuery('read',`SELECT DISTINCT warehouse_id id FROM users WHERE role='agent' AND active=1
     AND warehouse_id IS NOT NULL AND UPPER(TRIM(site_code)) IN (SELECT value FROM json_each(?)) ORDER BY warehouse_id`,
-    `SELECT DISTINCT warehouse_id AS id FROM application.users WHERE role='agent' AND active=1
+    `SELECT DISTINCT warehouse_id COLLATE "C" AS id FROM application.users WHERE role='agent' AND active=1
     AND warehouse_id IS NOT NULL AND translate(btrim(site_code,' '),'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-    IN (SELECT value FROM json_array_elements_text($1::json) AS members(value)) ORDER BY warehouse_id COLLATE "C"`),[JSON.stringify(projectSites)]);
+    IN (SELECT value FROM json_array_elements_text($1::json) AS members(value)) ORDER BY id`),[JSON.stringify(projectSites)]);
   const owned=isGlobalManager(user)?null:user.role==='agent'?[user.warehouseId||'']:await warehouses(sqlQuery('read',`SELECT DISTINCT a.warehouse_id id
     FROM users a JOIN manager_agents ma ON ma.agent_id=a.id WHERE ma.manager_id=? AND a.active=1 AND a.warehouse_id IS NOT NULL ORDER BY a.warehouse_id`,
-    `SELECT DISTINCT a.warehouse_id AS id FROM application.users a JOIN application.manager_agents ma ON ma.agent_id=a.id
-    WHERE ma.manager_id=$1 AND a.active=1 AND a.warehouse_id IS NOT NULL ORDER BY a.warehouse_id COLLATE "C"`),[user.id]);
+    `SELECT DISTINCT a.warehouse_id COLLATE "C" AS id FROM application.users a JOIN application.manager_agents ma ON ma.agent_id=a.id
+    WHERE ma.manager_id=$1 AND a.active=1 AND a.warehouse_id IS NOT NULL ORDER BY id`),[user.id]);
   return {selected,owned};
 }
 

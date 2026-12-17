@@ -1,7 +1,7 @@
 'use client';
 
 import {useMemo} from 'react';
-import {z} from 'zod-a2ui';
+import {z} from 'zod/v3';
 import {A2uiSurface, createComponentImplementation, type ReactCatalogComponent} from '@a2ui/react';
 import {Catalog, MessageProcessor} from '@a2ui/web_core/v1_0';
 import {reportCatalogId,parseReportCardMessages,reportCardMessages} from '@/lib/manager-ai-report-card';

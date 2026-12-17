@@ -18,11 +18,11 @@
     "typecheck": "tsc --noEmit",
     "check": "bash tools/check-all.sh",
     "prepare:public": "node tools/prepare-public-data.mjs",
-    "postinstall": "node tools/verify-agents-alpha.mjs && node tools/prepare-public-data.mjs",
-    "prebuild": "node tools/prepare-public-data.mjs",
-    "prebuild:server": "node tools/prepare-public-data.mjs",
-    "pretypecheck": "node tools/prepare-public-data.mjs",
-    "precheck": "node tools/prepare-public-data.mjs && npm run check:privacy",
+    "postinstall": "node tools/prepare-a2ui.mjs && node tools/verify-agents-alpha.mjs && node tools/prepare-public-data.mjs",
+    "prebuild": "node tools/prepare-a2ui.mjs && node tools/prepare-public-data.mjs",
+    "prebuild:server": "node tools/prepare-a2ui.mjs && node tools/prepare-public-data.mjs",
+    "pretypecheck": "node tools/prepare-a2ui.mjs && node tools/prepare-public-data.mjs",
+    "precheck": "node tools/prepare-a2ui.mjs && node tools/prepare-public-data.mjs && npm run check:privacy",
     "build:private": "node tools/build-private.mjs",
     "check:privacy": "node .github/test-public-data.mjs && node .github/test-public-history.mjs && node .github/check-public-data.mjs",
     "prepare": "node .github/install-hooks.mjs",
@@ -35,7 +35,8 @@
     "bench:http": "node tools/bench-http.mjs",
     "test:performance-lab": "node tools/test-performance-lab.mjs",
     "test:sql-adapter": "node tools/test-sql-adapter.mjs && node tools/test-sql-postgres-faults.mjs",
-    "test:sql-adapter:postgres": "node tools/test-sql-postgres.mjs"
+    "test:sql-adapter:postgres": "node tools/test-sql-postgres.mjs",
+    "prebuild:private": "node tools/prepare-a2ui.mjs"
   },
   "dependencies": {
     "@a2ui/react": "0.17.1",
@@ -83,8 +84,7 @@
     "vinext": "1.1.0",
     "ws": "8.23.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
-    "zod": "4.6.7",
-    "zod-a2ui": "npm:zod@3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.54.9",
@@ -133,6 +133,12 @@
     "tar": "8.1.7",
     "@mapbox/node-pre-gyp": {
       "tar": "7.5.24"
+    },
+    "@a2ui/react": {
+      "zod": "$zod"
+    },
+    "@a2ui/web_core": {
+      "zod": "$zod"
     }
   }
 }
