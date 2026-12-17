@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-// NFT uses the native binding locator. It never needs the tar 7 CLI paths.
+// Check the scoped lookup and the separate NFT wrapper for legacy imports. Neither uses the tar 7 CLI.
 const require = createRequire(import.meta.url);
 const nft = createRequire(require.resolve('@vercel/nft'));
 const locator = createRequire(nft.resolve('@mapbox/node-pre-gyp'));
@@ -28,6 +28,8 @@ try {
   }));
   const binding = nft('@mapbox/node-pre-gyp').find(manifest);
   assert.equal(binding, join(root, 'prebuild', process.platform, process.arch, 'fixture.node'));
+  const {pregyp} = require('@vercel/nft/out/utils/binary-locators.js');
+  assert.equal(pregyp.find(manifest), binding, 'NFT and the scoped locator disagree on the native binding');
   assert.equal(require.cache[tar], undefined, 'Binding lookup unexpectedly loaded the archive API');
   console.log('PASS: native binding lookup without archive operations, one locked tar version');
 } finally {
