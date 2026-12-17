@@ -784,13 +784,21 @@ available. Unknown components, data bindings and extra messages are rejected.
 
 The InformationCard and ReportTable catalogs use the official A2UI 1.0 message
 processor and React surface renderer from `@a2ui/web_core` and `@a2ui/react`
-0.18.0 and 0.17.1 respectively. Stored cards and new cards follow the same bounds and scope checks. The
-application validates literal fields with Zod 4 before the processor runs. A2UI
-still depends on Zod 3, whose
-[GHSA-mrhx-c7xc-m3w5 advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
-remains visible in dependency audits. The bounds limit the input reaching A2UI.
-Run `npm ls zod --all` and `npm audit --omit=dev` after a clean install. Replacing,
-removing or bypassing the official renderer requires explicit owner approval.
+0.18.0 and 0.17.1 respectively. Stored and new cards have the same limits and
+scope checks. The lockfile resolves one Zod package at 4.6.7. Application
+validation uses Zod 4. The official catalogs rely on schema introspection
+provided by its `zod/v3` compatibility API.
+
+`tools/prepare-a2ui.mjs` runs during installation and before builds. It checks
+the three pinned package versions, redirects catalog imports and declarations
+to that subpath, and bounds collection parsing before per-item work in both
+module formats. It verifies early rejection with synchronous and asynchronous
+schemas. Revisit these transformations when changing A2UI or Zod. After a
+clean install, run `node tools/test-manager-ai-card-bounds.mjs` and
+`npm audit --omit=dev`. The production audit no longer reports
+[GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
+Replacing, removing or bypassing the official renderer requires explicit
+owner approval.
 
 ## PostgreSQL diagnostic evidence
 
