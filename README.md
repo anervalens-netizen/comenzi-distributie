@@ -206,6 +206,14 @@ artifact outside the checkout and consumes complete bootstrap, HTML and RSC
 responses; this prevents missing dependencies from resolving through the source
 checkout. Application and worker regression tests exercise the resulting build.
 
+The build uses the native binding locator in `@mapbox/node-pre-gyp` through
+`@vercel/nft`. It shares the project's `tar` 8 override. The standalone
+`node-pre-gyp` archive CLI expects tar 7 callback and stream APIs and is
+outside this build contract. Before adding a native installation or packaging
+step, qualify it separately with a compatible upstream tool. Run
+`node tools/test-nft-locator.mjs` to check the resolved archive dependency
+and exercise the locator on a synthetic package without loading tar.
+
 The build uses the original MIT-licensed `shadcn@4.22.1` stylesheet in
 `app/vendor/shadcn/`. Updating the stylesheet requires refreshing that copy
 and its upstream license. `components.json` remains the configuration entry
