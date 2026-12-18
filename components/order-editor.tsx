@@ -8,7 +8,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Combobox, ComboboxInput, ComboboxContent, ComboboxList, ComboboxItem, ComboboxEmpty } from '@/components/ui/combobox';
 import { Switch } from '@/components/ui/switch';
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
-import { api, errorMessage, money, normalize, kindLabels } from '@/lib/client-api';
+import { api, errorMessage, money, kindLabels } from '@/lib/client-api';
+import { catalogSearchPredicate, indexCatalogSearch } from '@/lib/order-catalog-search';
 import { stockCode } from '@/lib/stock-types';
 import type { Order, Product, Client } from '@/lib/types';
 import { StockQuantity, StockMetadata, useAgentStock } from '@/components/stock-panel';
@@ -49,7 +50,11 @@ function EditableOrderEditor({initial,products,onClose,onSaved,onFinalized,onRec
   },[initial.kind,initial.warehouseId,clientRefresh]);
   const kindProducts=useMemo(()=>products.filter(p=>order.kind==='stand_client'?p.kind==='stands'&&p.category==='Standuri':p.kind===order.kind),[products,order.kind]);
   const categories=useMemo(()=>['Toate',...new Set(kindProducts.map(p=>p.category))],[kindProducts]);
-  const filtered=kindProducts.filter(p=>(category==='Toate'||p.category===category)&&(!selectedOnly||order.items.some(l=>l.id===p.id))&&normalize(p.name+' '+p.code+' '+p.brand).includes(normalize(query)));
+  const searchIndex=useMemo(()=>indexCatalogSearch(kindProducts),[kindProducts]);
+  const matchesQuery=catalogSearchPredicate(query);
+  const filtered=searchIndex.filter(entry=>matchesQuery(entry)&&
+    (category==='Toate'||entry.product.category===category)&&
+    (!selectedOnly||order.items.some(l=>l.id===entry.product.id))).map(entry=>entry.product);
   const shown=filtered.slice(0,page*30);
   function quantity(p:Product,qty:number) {
     if(!Number.isInteger(qty)||qty<0||qty>9999)return;

@@ -15,7 +15,9 @@ const manager = {id:'synthetic-manager',role:'manager',name:'Synthetic manager',
 const product = {id:'charger',code:'TEST-CHARGER',name:'Synthetic charger',category:'Încărcătoare',kind:'accessories',brand:'Synthetic',price:10,netPrice:8,sourceRow:1,image:null};
 const sim = {id:'prepaid',code:'TEST-PREPAID',name:'Synthetic prepaid SIM',category:'Cartele',kind:'stands',brand:'Synthetic',price:null,netPrice:null,sourceRow:2,image:null};
 const peer = {...product,id:'charger-peer',code:'  test-charger ',name:'Synthetic catalog peer',category:'Promoționale',sourceRow:3};
-const products = [product,peer,sim];
+const caseProduct = {...product,id:'phone-case',code:'TEST-PHONE-MAX',name:'Husă sintetică pentru telefon Model 18 Pro Max',category:'Huse & folii',sourceRow:4};
+const nonMax = {...caseProduct,id:'phone-case-mini',code:'TEST-PHONE-MINI',name:'Husă sintetică pentru telefon Model 18 Mini',sourceRow:5};
+const products = [product,peer,sim,caseProduct,nonMax];
 const date = new Date().toISOString();
 const orderId = '10000000-0000-0000-0000-000000000001';
 const approvalId = '20000000-0000-0000-0000-000000000001';
@@ -134,10 +136,41 @@ try {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(String(qty))});
     input.dispatchEvent(new Event('input',{bubbles:true}));
   })()`);
+  const searchResults="[...document.querySelectorAll('.product-card .product-code')].map(node=>node.textContent)";
+  const fillSearch=value=>evaluate(`(()=>{
+    const input=document.querySelector('input[aria-label="Caută produse"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  async function checkCatalogSearch() {
+    await wait("!!document.querySelector('.category-list button')",'catalog editor ready');
+    await click('.category-list button:first-child');
+    await button('Huse & folii','.category-list');
+    const before=await evaluate("fixture.requests.filter(req=>req.path==='catalog'||req.method==='PUT').length");
+    for(const query of ['telefon ma','  MAX   husa  ','HuSĂ Max','test-phone-max','telefon test-phone-max']) {
+      await fillSearch(query);
+      await wait(`${searchResults}.join() === 'TEST-PHONE-MAX'`,`search while typing: ${query}`);
+    }
+    await fillSearch('telefon max nonexistent');
+    await wait(`${searchResults}.length === 0`,'each fragment is required');
+    await click('button[aria-label="Șterge căutarea"]');
+    await wait(`${searchResults}.join() === 'TEST-PHONE-MAX,TEST-PHONE-MINI'`,'clearing search preserves the selected category');
+    await fillSearch('synthetic charger');
+    await wait(`${searchResults}.length === 0`,'search does not bypass the category');
+    await click('button[aria-label="Șterge căutarea"]');
+    await click('.category-list button:first-child');
+    await click('.selected-switch [role="switch"]');
+    await fillSearch('max telefon');
+    await wait(`${searchResults}.length === 0`,'search does not bypass selected-only mode');
+    await click('button[aria-label="Șterge căutarea"]');
+    await click('.selected-switch [role="switch"]');
+    assert.equal(await evaluate("fixture.requests.filter(req=>req.path==='catalog'||req.method==='PUT').length"),before,'filtering is local and never saves the draft');
+  }
   const finalizedDisabled="document.querySelector('.review-dialog .dialog-actions .primary')?.disabled";
   await wait("document.querySelectorAll('.order-link').length===2",'both synthetic drafts visible');
   await evaluate('fixture.failLimits=true');
   await button('TEST-LEGACY','.orders-table');
+  await checkCatalogSearch();
   await wait("document.querySelector('.cart .order-limit-controls [role=alert]')?.textContent==='Synthetic limits error'",'starting limits failure is visible');
   assert.equal(await evaluate("document.querySelector('.request-bell').disabled"),true,'Order draft guards notification navigation');
   await click('.request-bell');
@@ -153,6 +186,7 @@ try {
   await click('.editor-top .back-link');
   await wait("document.querySelectorAll('.order-link').length===2",'returns to order history');
   await button('TEST-COMBINED','.orders-table');
+  await checkCatalogSearch();
   await wait("document.querySelector('.product-card .order-limit-quantity')?.textContent .includes('10 buc.')",'combined editor displays its SKU cap');
   await setQuantity(7);
   await wait("document.querySelector('.product-card .order-limit-quantity-exceeded')?.textContent.includes('Depășită cu 1')",'warning updates before server save');
@@ -228,7 +262,7 @@ try {
   await wait("document.querySelector('.review-dialog .order-limit-title')?.textContent.includes('Confirmare respinsă')",'manual refresh surfaces the rejection');
   assert.equal(await evaluate("document.querySelector('.review-dialog .order-limit-controls')?.textContent.includes('Synthetic manager feedback')"),true);
   assert.equal(await evaluate("[...document.querySelectorAll('.review-dialog button')].some(node=>node.textContent.includes('Solicită confirmarea managerului'))"),false,'The same rejected snapshot cannot create another request');
-  console.log('PASS: SKU thresholds in both editors, failed-load retry, immediate normalized-code warnings, save-before-request, scoped approval navigation, exact-revision review and stale-approval refusal');
+  console.log('PASS: live catalog fragment search and SKU thresholds in both editors, failed-load retry, immediate normalized-code warnings, save-before-request, scoped approval navigation, exact-revision review and stale-approval refusal');
 } finally {
   await browser?.close();
   server.closeAllConnections();

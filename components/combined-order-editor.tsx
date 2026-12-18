@@ -6,7 +6,8 @@ import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
-import { api, errorMessage, money, normalize } from '@/lib/client-api';
+import { api, errorMessage, money } from '@/lib/client-api';
+import { catalogSearchPredicate, indexCatalogSearch } from '@/lib/order-catalog-search';
 import { stockCode } from '@/lib/stock-types';
 import type { Order, Product } from '@/lib/types';
 import { StockQuantity, StockMetadata, useAgentStock } from '@/components/stock-panel';
@@ -47,7 +48,11 @@ function EditableCombinedOrderEditor({initial,products,onClose,onSaved,onFinaliz
   const groupProducts=useMemo(()=>products.filter(p=>['accessories','stands'].includes(p.kind)&&orderProductGroup(p)===group),[products,group]);
   const categories=useMemo(()=>['Toate',...new Set(groupProducts.map(p=>p.category))],[groupProducts]);
   const selected=group==='accessories'?order.items:currentStandItems;
-  const filtered=groupProducts.filter(p=>(category==='Toate'||p.category===category)&&(!selectedOnly||selected.some(l=>l.id===p.id))&&normalize(p.name+' '+p.code+' '+p.brand).includes(normalize(query)));
+  const searchIndex=useMemo(()=>indexCatalogSearch(groupProducts),[groupProducts]);
+  const matchesQuery=catalogSearchPredicate(query);
+  const filtered=searchIndex.filter(entry=>matchesQuery(entry)&&
+    (category==='Toate'||entry.product.category===category)&&
+    (!selectedOnly||selected.some(l=>l.id===entry.product.id))).map(entry=>entry.product);
   const shown=filtered.slice(0,page*30);
   function chooseGroup(next:Group){setGroup(next);setCategory('Toate');setQuery('');setPage(1);}
   function quantity(p:Product,qty:number) {if(!Number.isInteger(qty)||qty<0||qty>9999)return;const current=getCurrent();const productGroup=p.kind==='stands'?'stands':'accessories';const source=productGroup==='stands'?(current.standItems||[]):current.items;const lines=source.filter(l=>l.id!==p.id);const next=qty?[...lines,{...p,quantity:qty}].sort((a,b)=>a.sourceRow-b.sourceRow):lines;update(productGroup==='accessories'?{items:next}:{standItems:next});}
