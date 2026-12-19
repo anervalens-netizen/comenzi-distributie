@@ -116,6 +116,7 @@ node tools/test-manager-ai.mjs
 node tools/test-manager-ai-native.mjs
 node tools/test-manager-ai-postgres.mjs
 node tools/test-manager-ai-card-bounds.mjs
+node tools/test-nft-locator.mjs
 node tools/test-manager-ai-media.mjs
 node tools/test-manager-ai-analysis-provider.mjs
 node tools/test-manager-ai-sandbox.mjs
