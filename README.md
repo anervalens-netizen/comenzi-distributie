@@ -792,16 +792,16 @@ available. Unknown components, data bindings and extra messages are rejected.
 
 The InformationCard and ReportTable catalogs use the official A2UI 1.0 message
 processor and React surface renderer from `@a2ui/web_core` and `@a2ui/react`
-0.18.0 and 0.17.1 respectively. Stored and new cards have the same limits and
-scope checks. The lockfile resolves one Zod package at 4.6.7. Application
-validation uses Zod 4. The official catalogs rely on schema introspection
-provided by its `zod/v3` compatibility API.
+0.19.0 and 0.17.2 respectively. Stored and new cards have the same limits and
+scope checks. The lockfile resolves one Zod package at 4.6.7. Both catalogs
+use Zod 4 directly and validate resolved properties before rendering.
+These are literal cards. Verify schema export and dynamic binding separately
+before adopting them because upstream introspection still uses Zod 3 internals.
 
 `tools/prepare-a2ui.mjs` runs during installation and before builds. It checks
-the three pinned package versions, redirects catalog imports and declarations
-to that subpath, and bounds collection parsing before per-item work in both
-module formats. It verifies early rejection with synchronous and asynchronous
-schemas. Revisit these transformations when changing A2UI or Zod. After a
+the three pinned package versions and bounds legacy `zod/v3` collection parsing
+before per-item work in both module formats. It verifies early rejection with
+synchronous and asynchronous schemas. After a
 clean install, run `node tools/test-manager-ai-card-bounds.mjs` and
 `npm audit --omit=dev`. The production audit no longer reports
 [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
