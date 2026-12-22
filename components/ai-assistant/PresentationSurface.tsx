@@ -3,18 +3,21 @@
 import {useMemo} from 'react';
 import {A2uiSurface, createComponentImplementation, type ReactCatalogComponent} from '@a2ui/react';
 import {Catalog, MessageProcessor} from '@a2ui/web_core/v1_0';
-import {z} from 'zod/v3';
+import {z} from 'zod';
 import {cardText} from '@/lib/manager-ai-card-bounds';
 import {parsePresentationData} from '@/lib/manager-ai-presentation';
 
 const catalogId='urn:comenzi:manager-presentation:1';
-const presentation=createComponentImplementation({
-  name:'InformationCard',
-  schema:z.object({
+const cardProps=z.object({
     title:z.string(), layout:z.enum(['table','steps','facts']),
     columns:z.array(z.string()), rows:z.array(z.array(z.string())),
-  }),
-},({props}) => <section className="min-w-0 rounded-lg border border-slate-300/60 p-3">
+  });
+const presentation=createComponentImplementation({
+  name:'InformationCard',
+  schema:cardProps,
+},({props: raw}) => {
+  const props=cardProps.parse(raw);
+  return <section className="min-w-0 rounded-lg border border-slate-300/60 p-3">
   <h3 className="mb-2 font-semibold">{props.title}</h3>
   {props.layout==='table' ? <div className="max-h-80 overflow-auto">
     <table className="border-collapse text-left text-sm"><thead><tr>
@@ -29,7 +32,8 @@ const presentation=createComponentImplementation({
       <dt className="text-xs">{label}</dt><dd className="font-semibold">{value}</dd>
     </div>)}
   </dl>}
-</section>);
+</section>;
+});
 
 const catalog=new Catalog(catalogId,'1.0',[presentation]);
 

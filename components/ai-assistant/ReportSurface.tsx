@@ -1,18 +1,21 @@
 'use client';
 
 import {useMemo} from 'react';
-import {z} from 'zod/v3';
+import {z} from 'zod';
 import {A2uiSurface, createComponentImplementation, type ReactCatalogComponent} from '@a2ui/react';
 import {Catalog, MessageProcessor} from '@a2ui/web_core/v1_0';
 import {reportCatalogId,parseReportCardMessages,reportCardMessages} from '@/lib/manager-ai-report-card';
 
-const reportTable = createComponentImplementation({
-  name:'ReportTable',
-  schema:z.object({
+const cardProps=z.object({
     title:z.string(), columns:z.array(z.string()), rows:z.array(z.array(z.string())),
     exported:z.number(), total:z.number(), sources:z.array(z.string()),
-  }),
-}, ({props}) => <section className="min-w-0 rounded-lg border border-slate-300/60 p-3">
+  });
+const reportTable = createComponentImplementation({
+  name:'ReportTable',
+  schema:cardProps,
+}, ({props: raw}) => {
+  const props=cardProps.parse(raw);
+  return <section className="min-w-0 rounded-lg border border-slate-300/60 p-3">
   <strong>{props.title}</strong>
   <p>{props.rows.length} rânduri afișate · {props.exported} în fișier · {props.total} disponibile</p>
   {props.rows.length > 0 && <div className="max-h-80 overflow-auto">
@@ -23,7 +26,8 @@ const reportTable = createComponentImplementation({
     </table>
   </div>}
   {props.sources.map(source => <p key={source} className="mt-1 text-xs">{source}</p>)}
-</section>);
+</section>;
+});
 
 const catalog = new Catalog(reportCatalogId,'1.0',[reportTable]);
 export default function ReportSurface({wire,id}:{wire:unknown;id:string}) {
