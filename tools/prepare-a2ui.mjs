@@ -1,7 +1,5 @@
-// A2UI uses v3 schema introspection. Keep the official renderer and route its
-// runtime and declarations to the compatibility API shipped in patched Zod.
-// Revisit these pinned transformations on every catalog or Zod upgrade.
-import { readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs';
+// Verify native Zod 4 dependencies and retain the defensive limits for legacy consumers.
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import process from 'node:process';
@@ -15,15 +13,10 @@ function replaceFile(path, transform) {
   renameSync(temp, path);
 }
 for (const [pkg, version] of Object.entries({
-  zod: '4.6.7', '@a2ui/react': '0.17.1', '@a2ui/web_core': '0.18.0',
+  zod: '4.6.7', '@a2ui/react': '0.17.2', '@a2ui/web_core': '0.19.0',
 })) {
   const dir = join('node_modules', pkg);
   assert.equal(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version, version);
-  if (pkg === 'zod') continue;
-  for (const file of readdirSync(dir, {recursive: true})) {
-    if (!/\.(js|d\.ts)$/.test(file) || file.startsWith('node_modules/')) continue;
-    replaceFile(join(dir, file), text => text.replace(/(['"])zod\1/g, "'zod/v3'"));
-  }
 }
 
 // The legacy subpath still traverses invalid collections after reporting a
