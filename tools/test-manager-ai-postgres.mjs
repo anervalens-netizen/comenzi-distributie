@@ -22,7 +22,7 @@ let current={...owner};
 const signal=new AbortController().signal;
 const check=async()=>current;
 const options={check,signal,selectedPortfolio:false};
-const envKeys=['MOBIUP_MANAGER_AI_POSTGRES_SNAPSHOT','MOBIUP_MANAGER_AI_POSTGRES_ADMIN_IDS','MOBIUP_MANAGER_AI_POSTGRES_INSTANCES'];
+const envKeys=['MOBIUP_DATABASE_ENGINE','MOBIUP_MANAGER_AI_POSTGRES_SNAPSHOT','MOBIUP_MANAGER_AI_POSTGRES_ADMIN_IDS','MOBIUP_MANAGER_AI_POSTGRES_INSTANCES'];
 const previous=Object.fromEntries(envKeys.map(key=>[key,process.env[key]]));
 const target={database:'sample',status:'ok',container_version:'PostgreSQL 18.6',container:'/private',
  inventory:{version:'18.6',database_bytes:123,settings:{io_workers:'3',private_path:secret}},
@@ -71,6 +71,46 @@ try{
  });
  await verifies('maintenance estimates remain distinct from executed work',async()=>{
   const r=await cap.run('pg_maintenance_candidates','{"instance":"primary"}');assert.equal(r.maintenance[0].dead_estimate,5);assert.equal(r.capabilities.features.repack_progress,false);assert.ok(!JSON.stringify(r).includes(secret));
+ });
+ await verifies('preflight admits scoped checks only for the current instance selection',async()=>{
+  const keys=['primary','secondary','third','fourth','excluded'];
+  const s=snapshot();
+  const scopedChecks=['target_image_build_evidence','target_image_pgstats_shm_regression','catalog_access','version_update_available',
+   'container_shared_memory_capacity','container_shared_memory_pressure','target_workload_shared_memory_peak','removed_io_workers',
+   'lock_capacity','collation','invalid_indexes','trigram_indexes','inet_cidr_gist_indexes','stored_tsvector_columns',
+   'unvalidated_constraints','not_null_no_inherit_parent_constraints','replication_topology'];
+  const checks=keys.flatMap(instance=>scopedChecks.map(check=>({instance,check,status:'review',detail:secret,reason:secret})));
+  const globals=['target_image_local','backup_restore','application_parity','ssd_storage','maintenance_window','rollback'].map(check=>({check,status:'unknown'}));
+  const global=globals[1];
+  s.preflight.checks=[...globals.map(g=>({...g,detail:secret})),...checks,
+   {check:'catalog_access',status:'passed'}, {check:'catalog_access',instance:null,status:'passed'},
+   {check:'collation',instance:['primary'],status:'passed'}, {check:'collation',instance:'primary',status:{value:secret}},
+   {check:secret,instance:'primary',status:'passed'}, {...global,instance:'primary'}, {...global,status:secret}];
+  for(const id of keys.slice(0,-1))s.instances[id]=structuredClone(target);
+  put(s);
+  for(const selected of [keys.slice(0,-1),...keys.slice(0,-1).map(id=>[id])]){
+   process.env.MOBIUP_MANAGER_AI_POSTGRES_INSTANCES=selected.join(',');
+   const scoped=await createManagerAiPostgres(options);
+   const answer=await scoped.run('pg_upgrade_preflight','{}');
+   assert.deepEqual(answer.preflight.checks,[...globals,...checks.filter(r=>selected.includes(r.instance)).map(({check,instance,status})=>({check,instance,status}))]);
+   assert.ok(!JSON.stringify(answer).includes(secret));
+   assert.equal(answer.execution_authorized,false);
+  }
+  await assert.rejects(()=>cap.run('pg_upgrade_preflight','{}'),{status:403});
+  process.env.MOBIUP_MANAGER_AI_POSTGRES_INSTANCES='primary';
+  put();
+ });
+ await verifies('preflight reports the configured application engine independently of collector targets',async()=>{
+  process.env.MOBIUP_DATABASE_ENGINE='postgresql';
+  const scoped=await createManagerAiPostgres(options);
+  const r=await scoped.run('pg_upgrade_preflight','{}');
+  assert.equal(r.application.current_database_engine,'postgresql');
+  assert.equal(r.application.cutover_executed,null);
+  assert.equal(r.application.target_instance,null);
+  assert.equal(r.execution_authorized,false);
+  assert.doesNotMatch(scoped.instructions+scoped.tools.at(-1).description,/SQLite/i);
+  delete process.env.MOBIUP_DATABASE_ENGINE;
+  await assert.rejects(()=>scoped.check(),{status:403});
  });
  await verifies('preflight preserves current SQLite and unselected target',async()=>{
   const r=await cap.run('pg_upgrade_preflight','{}');assert.equal(r.application.current_database_engine,'sqlite');assert.equal(r.application.target_instance,null);assert.equal(r.execution_authorized,false);assert.equal(r.backups.primary.restore_verified,false);assert.ok(!JSON.stringify(r).includes(secret));

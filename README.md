@@ -760,8 +760,15 @@ updating the private tooling set; merely advancing its runtime pin is insufficie
 
 The optional PostgreSQL capability uses four fixed SDK FunctionTools. It reads
 an operator-managed schema-2 metadata snapshot; it does not connect to a database
-or execute arbitrary SQL, maintenance, or upgrades. Comenzi still uses SQLite.
-A PostgreSQL migration target remains an independent deployment decision.
+or execute arbitrary SQL, maintenance, or upgrades. The preflight tool reports
+the application's configured database engine from `MOBIUP_DATABASE_ENGINE`,
+which defaults to SQLite. A PostgreSQL configuration alone cannot establish
+a migration target, version or cutover history.
+
+Each instance-specific preflight check retains its configured instance ID.
+The tool omits checks for other instances and rejects missing or invalid IDs
+on scoped checks. Only named fleet checks can appear without an instance.
+Free-form details and reasons stay in the operator snapshot.
 
 Configure an absolute `MOBIUP_MANAGER_AI_POSTGRES_SNAPSHOT` path, a comma-separated
 `MOBIUP_MANAGER_AI_POSTGRES_ADMIN_IDS` list of explicitly authorized infrastructure
