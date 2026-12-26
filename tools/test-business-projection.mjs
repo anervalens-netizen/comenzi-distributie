@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,readdirSync,rmSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {mkdtempSync,readdirSync,rmSync,mkdirSync,writeFileSync,utimesSync,existsSync} from 'node:fs';
+import {join,resolve,basename} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {build} from 'esbuild';
 import {pathToFileURL} from 'node:url';
@@ -214,6 +214,44 @@ try {
   historyRow.data_generation='00000000-0000-4000-8000-000000000002';
   assert.notEqual(await api.readHistoryGeneration(historyTx,{application:'application',history:'history'}),first);
   historyRow.state='loading';await assert.rejects(api.readHistoryGeneration(historyTx,{application:'application',history:'history'}));checks++;
+
+  // A new collection still needs components whose own revisions did not change.
+  // Stop at the next source read: the real publisher and verification path run.
+  const revisions=keys.map(source_key=>({source_key,revision:'1'}));
+  const manifest_json=JSON.stringify(manifest).replaceAll('fixture','customers'),manifest_sha256=api.sourceDigest(manifest_json);
+  const control={...historyRow,state:'ready',manifest_json,manifest_sha256};
+  const seen=[];
+  const tx={dialect:'postgresql',async query({postgresql:sql}){
+    if(sql.includes('pg_catalog.set_config('))return {rows:[{}]};
+    if(sql.includes('business_storage_manifest')||sql.includes('history_revision'))return {rows:[control]};
+    if(sql.includes('business_source_revisions'))return {rows:revisions};
+    if(sql.includes('pg_try_advisory_xact_lock'))return {rows:[{admitted:true}]};
+    if(sql.includes('"history"."customers"'))throw sourceBoundary;
+    assert.match(sql,/"(sales|application)"\."customers"/);
+    if(sql.includes('maximum_row_bytes'))return {rows:[{maximum_row_bytes:'64'}]};
+    if(sql.includes('"sales"'))seen.push('sales');return {rows:[{id:'7'}]};
+  }};
+  caller.setFixtureRuntime({schemas:{application:'application',history:'history'},database:{read:fn=>fn(tx)}});
+  try{
+    process.env.MOBIUP_PG_PROJECTION_DIR=callerRoot;
+    await assert.rejects(caller.getBusinessProjection(),error=>error===sourceBoundary);
+    const components=join(callerRoot,'components');
+    const sales=join(components,readdirSync(components).find(name=>name.startsWith('sales-')));
+    const stale=join(callerRoot,'collections','a'.repeat(64)),old=new Date(Date.now()-3600000);
+    mkdirSync(stale,{recursive:true});
+    writeFileSync(join(stale,'ready.json'),JSON.stringify({components:[{key:'sales',version:basename(sales).slice(6)}]}));
+    utimesSync(stale,old,old);utimesSync(sales,old,old);
+    revisions.find(r=>r.source_key==='history').revision='2';
+    await assert.rejects(caller.getBusinessProjection(),error=>error===sourceBoundary);
+    assert(!existsSync(stale));assert.deepEqual(seen,['sales'],'unchanged component was needlessly exported');
+    // Keep old components only while needed. A changed revision must use a new file.
+    revisions.find(r=>r.source_key==='sales').revision='2';
+    await assert.rejects(caller.getBusinessProjection(),error=>error===sourceBoundary);
+    assert(!existsSync(sales));assert.deepEqual(seen,['sales','sales']);checks++;
+  }finally{
+    if(previousProjectionRoot===undefined)delete process.env.MOBIUP_PG_PROJECTION_DIR;
+    else process.env.MOBIUP_PG_PROJECTION_DIR=previousProjectionRoot;
+  }
 
   const sourceMarker='1:2:'+'b'.repeat(32)+':4:5';
   const original='{"rows":9007199254740993,"nested":{"x":1,"x":2}, "sourceGeneration":"old|physical", "sourceLogicalRevision":'+JSON.stringify(sourceMarker)+'}';
