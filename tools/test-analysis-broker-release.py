@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 root = Path(__file__).resolve().parents[1]
@@ -65,6 +66,14 @@ class BrokerReleaseTest(unittest.TestCase):
             self.assertTrue(stale.exists(), "preserve artifacts when other releases remain")
             for retired in (legacy, same, obsolete):
                 shutil.move(retired, folder / ("retired-" + retired.name))
+            alias = folder / "release-root"
+            alias.symlink_to(folder, target_is_directory=True)
+            active(second)
+            with patch.object(module, "RELEASES", alias), patch.object(module, "STORE", store), \
+                    patch.object(module.sys, "argv", ["gate", "prune", str(second), str(first)]), \
+                    patch.object(module.os, "geteuid", return_value=0), patch.object(module, "prune") as cleanup:
+                module.main()
+                cleanup.assert_called_once_with(second.resolve(), first.resolve(), store, 0)
             module.prune(second, first, store, uid)
             (folder / ("retired-" + legacy.name)).rename(legacy)
             self.assertEqual(active(second).read_bytes(), b"second")

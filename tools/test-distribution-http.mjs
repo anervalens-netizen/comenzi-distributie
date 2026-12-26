@@ -372,14 +372,15 @@ try{
 
  await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Activări în perioada selectată · Digi · Evoluție lunară"] strong')?.textContent==="2"`),'distinct Digi activations from separate periods after case-only replay');
  for(const label of ['Activări Vodafone','SIM 0 · Vodafone','SIM cu credit · Vodafone','Comisionabile · Vodafone','Distribuite · Vodafone','Activări Digi']){
-  await browser.evaluate('(()=>{const b=[...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==='+JSON.stringify('Evoluție lunară · '+label)+');b.focus();b.click()})()');
+  const accessibleName=label.startsWith('Activări ')?'Activări în perioada selectată · '+label.slice('Activări '.length)+' · Evoluție lunară':'Evoluție lunară · '+label;
+  await browser.evaluate('(()=>{const b=[...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==='+JSON.stringify(accessibleName)+');b.focus();b.click()})()');
   await waitFor(()=>browser.evaluate('!!document.querySelector("[role=dialog] .monthly-sales-table")'),'activation monthly dialog '+label);
   assert.deepEqual(await browser.evaluate('[...document.querySelectorAll("[role=dialog] tbody tr")].map(r=>r.getAttribute("data-month"))'),['2026-09','2026-10']);
   assert(!(await browser.evaluate('document.querySelector("[role=dialog]").textContent')).includes('RON'),'activation counts never look like money');
   if(label==='Distribuite · Vodafone')assert(await browser.evaluate('document.querySelector("[role=dialog]").textContent.includes("Luna distribuirii")'));
   await browser.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});await browser.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
   await waitFor(()=>browser.evaluate('!document.querySelector("[role=dialog]")'),'close activation trend');
-  assert.equal(await browser.evaluate('document.activeElement?.getAttribute("aria-label")'),'Evoluție lunară · '+label);
+  assert.equal(await browser.evaluate('document.activeElement?.getAttribute("aria-label")'),accessibleName);
  }
  await browser.evaluate(`document.querySelector('[aria-label="martie 2026"]').click()`);
  await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Activări în perioada selectată · Digi · Evoluție lunară"] strong')?.textContent==="3"`),'Digi card sums both sources for the selected months');

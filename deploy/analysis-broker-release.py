@@ -153,7 +153,8 @@ def main():
         if os.geteuid() != 0:
             raise PermissionError("Broker retention requires the release administrator")
         active, fallback = (Path(arg).resolve(strict=True) for arg in sys.argv[2:])
-        if (active == fallback or active.parent != RELEASES or fallback.parent != RELEASES
+        root = RELEASES.resolve(strict=True)
+        if (active == fallback or active.parent != root or fallback.parent != root
                 or (RELEASES.parent / "current").resolve(strict=True) != active):
             raise ValueError("Unexpected retained release pair")
         prune(active, fallback, STORE, 0)
