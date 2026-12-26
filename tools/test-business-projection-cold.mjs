@@ -1,6 +1,7 @@
 // Replace only the transaction source. The projection files, hashes, integrity
 // checks, publication, report worker and post-calculation version check are real.
 import assert from 'node:assert/strict';
+import {activationTables,testActivationProjection} from './activation-projection-fixture.mjs';
 import {createHash} from 'node:crypto';
 import {chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
@@ -20,8 +21,7 @@ const data=new Map();
    tables.push({name,columns,primaryKey:[columns[0].name]});objects.push({name,table:name,type:'table',sql});
    data.set(key+'.'+name,rows.map(row=>Object.fromEntries(columns.map((c,i)=>[c.name,row[i]]))));
   };
-  if(key==='application') table('customers','id integer,payload');
-  else if(key==='sales'){
+  if(key==='sales'){
    table('sales_months','month,import_id integer,imported_at',[['2026-01',1,'2026-01-03']]);
    table('sales_rows','id integer,import_id integer,site_code,location,item_code,date,order_number,quantity integer,price_cents integer,value_cents integer',[[1,1,'SITE','WARE','X','2026-01-02','DOC1',3,50,150]]);
   } else if(key==='partner_activity') table('meta','key,value',[['snapshot',metadata]]);
@@ -34,7 +34,7 @@ const data=new Map();
     const name='history_revision_'+t.name+'_'+op.toLowerCase();
     objects.push({name,type:'trigger',table:t.name,sql:'CREATE TRIGGER '+name+' AFTER '+op+' ON '+t.name+' BEGIN UPDATE history_revision SET revision=revision+1 WHERE id=1; END'});
    }
-  } else table('synthetic','id integer,payload');
+  } else if(!activationTables(key,table,objects))table('synthetic','id integer,payload');
   if(key==='history')objects.push({name:'payload_key',type:'index',table:'history_allocations',sql:'CREATE INDEX payload_key ON history_allocations(payload,id)'});
   schemas.push({key,tables,objects});
  }
@@ -76,6 +76,9 @@ try{
   const options={bundle:true,format:'esm',platform:'node',packages:'external'};
   await build({...options,entryPoints:['lib/business-report-worker.ts'],outfile:join(dir,'business-report-worker.mjs')});
   await build({...options,stdin:{contents:[
+    "export {ActivationPartnerProjectionChanged} from './lib/activation-portfolio';",
+    "export {ProjectionChecks} from './lib/business-projection-verification';",
+    "export {getBusinessProjection} from './lib/business-projection-node';",
     "export {requestBusinessReport} from './lib/business-report-runtime';",
     "export {setRuntime} from './lib/business-runtime-node';",
   ].join('\n'),resolveDir:cwd},outfile:bundle,plugins:[{name:'fixture',setup(b){
@@ -137,6 +140,7 @@ try{
   assert.equal(readdirSync(collections).length,2);
   assert.deepEqual(readdirSync(join(cache,'building')),[]);
   assert.equal(reading,false);assert.equal(active,false);
+  await testActivationProjection({api,rows,keys,exported,revisions,cache:join(dir,'activation-cache')});
   console.log(JSON.stringify({coldReport:'passed',syntheticOnly:true,components:reportKeys.length,changed:changed.length}));
 }finally{
   process.chdir(cwd);

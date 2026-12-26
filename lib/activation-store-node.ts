@@ -27,7 +27,7 @@ function add(totals:ActivationCounts,row:Pick<Row,'count'|'item_type'|'site'>){
   else totals.other+=row.count;
   if(!row.site)totals.unassigned+=row.count;
 }
-export function readActivationsLocal(month:string,sites:string[]|null,provider:ActivationProvider='vodafone',query?:ActivationQuery,onOverviewBase?:(report:ActivationReport)=>void,onSlipRevision?:(revision:string|null)=>void):ActivationReport{
+export function readActivationsLocal(month:string,sites:string[]|null,provider:ActivationProvider='vodafone',query?:ActivationQuery,onOverviewBase?:(report:ActivationReport)=>void,onSlipRevision?:(revision:string|null)=>void,publicationDirectory?:string):ActivationReport{
   const result:ActivationReport={month,provider,available:false,scoped:sites!==null,importedAt:'',latestDate:null,months:[],totals:emptyActivationCounts(),sites:[],history:[]};
   const base=resolve(process.env.MOBIUP_ACTIVATIONS_DIR||process.env.MOBIUP_DATA_DIR||'./work/server-data');
   const network=provider==='digi'?resolve(base,'digi'):base;
@@ -59,7 +59,9 @@ export function readActivationsLocal(month:string,sites:string[]|null,provider:A
     if(query){
       if(meta.version!=='4')throw new Error('Distribution projection requires rebuild');
       const focusLabels=()=>new Map(report.prepare('SELECT site,label FROM sites').all().map(row=>[String(row.site).toUpperCase(),String(row.label)]));
-      const focusGeneration=JSON.stringify([directory,meta.sourceGeneration,meta.sourceImports,meta.builtAt]);
+      // The report cache may materialize only activation files. Its physical
+      // location must never change the revision of an existing Focus export.
+      const focusGeneration=JSON.stringify([publicationDirectory??directory,meta.sourceGeneration,meta.sourceImports,meta.builtAt]);
       if(query.focus&&provider==='vodafone'&&schema==='3'){
         const labels=focusLabels(),slips=readFocusSlips();
         const focus=readFocusEvidence(directory,meta.sourceGeneration,factsVersion,meta.sourceImports,source,

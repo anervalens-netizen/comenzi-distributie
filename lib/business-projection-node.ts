@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { constants, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
+import { constants, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync,
   statfsSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -24,6 +24,13 @@ const batchBytes = 2 * 1024 ** 2;
 type Component = ProjectionComponent;
 export type BusinessProjection = Readonly<{directory: string; version: string; state: BusinessSourceState;
   components: readonly Component[]; historyGeneration: string}>;
+
+// A partial publication cannot be used for imports, warmups or a pinned report.
+type ActivationProjection = Readonly<{directory: string; version: string; publicationDirectory: string}>;
+type Projection = BusinessProjection | ActivationProjection;
+type Profile = 'full' | 'activations';
+const activationKeys = ['application', 'vodafone_ledger', 'vodafone_report', 'digi_ledger', 'digi_report', 'vodafone_focus'] as const;
+const activationProfile = 'activations-v1';
 
 /** Explicit typed conversion, without a global PostgreSQL parser or JSON coercion. */
 export function projectionValue(column: StorageColumn, value: unknown): SqlValue {
@@ -63,27 +70,63 @@ function managedBytes(root:string){
   for(const folder of ['components','collections','building'])scan(join(root,folder),4);
   return total;
 }
+const activationPaths = activationKeys.map(key => PROJECTION_PATHS[key]);
+const digiFiles = activationPaths.filter(path => path.startsWith('digi/')).length;
+// Check the complete link set before using a restored subset or relying on it
+// for retention. This does not substitute for verifying the component files.
+function checkActivationLayout(root:string, folder:string, name:string,
+  ready:{format:string; profile:string; version:string; components:Component[]}) {
+  const digi = join(folder, 'digi');
+  if (ready.format !== BUSINESS_PROJECTION_VERSION || ready.profile !== activationProfile ||
+      name !== activationProfile + '-' + ready.version || !lstatSync(digi).isDirectory() ||
+      !Array.isArray(ready.components) || ready.components.length !== activationKeys.length) {
+    throw Error('Invalid activation collection');
+  }
+  for (const [i,key] of activationKeys.entries()) {
+    const item = ready.components[i];
+    if (item?.key !== key || !/^[a-f0-9]{64}$/.test(item.version) ||
+        item.path !== join(root, 'components', key + '-' + item.version, 'data.sqlite') ||
+        readlinkSync(join(folder, activationPaths[i])) !== item.path) throw Error('Invalid activation collection');
+  }
+  // In addition to those links the root contains only ready.json and digi/.
+  if (readdirSync(folder).length !== activationPaths.length - digiFiles + 2 ||
+      readdirSync(digi).length !== digiFiles) throw Error('Invalid activation collection');
+}
+
 /** Only disposable cache entries are removed. In-flight reads are bounded to 11 minutes. */
-function pruneCache(root:string,current:string,state:BusinessSourceState){
+function pruneCache(root:string,current:string,activationCollection:string,state:BusinessSourceState){
   const cutoff=Date.now()-30*60_000;
   // The pending collection has no receipt yet. Its unchanged components can
   // outlive every earlier collection. Retain only exact snapshot identities
   // here and let component() perform the usual file and receipt verification.
   const used=new Set(REPORT_SCHEMA_KEYS.map(key=>key+'-'+sourceSchemaVersion(state,key)));
   const collections=join(root,'collections');
+  let incompleteSubset=false;
   if(existsSync(collections))for(const name of readdirSync(collections)){
     if(/^\.building-[a-f0-9-]{36}$/.test(name)){
       const path=join(collections,name),s=lstatSync(path);if(s.isDirectory()&&!s.isSymbolicLink()&&s.mtimeMs<cutoff)rmSync(path,{recursive:true});continue;
     }
-    if(!/^[a-f0-9]{64}$/.test(name))continue;
+    const subset=name.startsWith(activationProfile+'-');
+    if(!/^[a-f0-9]{64}$/.test(subset?name.slice(activationProfile.length+1):name))continue;
     const folder=join(collections,name),entry=lstatSync(folder);if(!entry.isDirectory()||entry.isSymbolicLink())continue;
+    // The full set above already pins every current activation component.
+    // A missing partial receipt must not block publication of the full profile.
+    if(name===activationCollection)continue;
     if(name!==current&&entry.mtimeMs<cutoff){rmSync(folder,{recursive:true});continue;}
-    const ready=JSON.parse(readFileSync(join(folder,'ready.json'),'utf8'));
-    if(!Array.isArray(ready.components))throw Error('Invalid reporting cache receipt');
-    for(const item of ready.components)used.add(item.key+'-'+item.version);
+    try {
+      const ready=JSON.parse(readFileSync(join(folder,'ready.json'),'utf8'));
+      if(subset)checkActivationLayout(root,folder,name,ready);
+      if(!Array.isArray(ready.components))throw Error('Invalid reporting cache receipt');
+      for(const item of ready.components)used.add(item.key+'-'+item.version);
+    } catch (error) {
+      // An older partially restored subset cannot authorize any deletion.
+      // Retain components until the incomplete directory ages out.
+      if(!subset)throw error;
+      incompleteSubset=true;
+    }
   }
   const components=join(root,'components');
-  if(existsSync(components))for(const name of readdirSync(components)){
+  if(!incompleteSubset&&existsSync(components))for(const name of readdirSync(components)){
     if(!/^[a-z_]+-[a-f0-9]{64}$/.test(name)||used.has(name))continue;
     const folder=join(components,name),entry=lstatSync(folder);
     if(entry.isDirectory()&&!entry.isSymbolicLink()&&entry.mtimeMs<cutoff)rmSync(folder,{recursive:true});
@@ -259,23 +302,41 @@ function adaptHistoryMetadata(directory: string, expectedLogicalGeneration: stri
   chmodSync(activity, 0o400);
 }
 
-let flight: Promise<BusinessProjection> | undefined;
+// Two ready collections may reference the same component after a reboot.
+// Let the first reader publish its proof. The follower independently reopens
+// the pair and checks its receipt and identity before accepting the memo.
+const verifying = new Map<string, Promise<Component | undefined>>();
+function readComponent(path:string, key:StorageSchema['key'], version:string, checks:ProjectionChecks): Promise<Component | undefined> {
+  const prior = verifying.get(path);
+  if (prior) return prior.then(() => readComponent(path, key, version, checks));
+  const read = readVerifiedProjectionComponent(path, key, version, checks);
+  verifying.set(path, read);
+  const clear = () => { verifying.delete(path); };
+  void read.then(clear, clear);
+  return read;
+}
+
+const flights = new Map<Profile, Promise<Projection>>();
 /** All ten source versions and every exported row come from one database snapshot. */
-export function getBusinessProjection(deadline?:number): Promise<BusinessProjection> {
+export function getBusinessProjection(deadline?:number): Promise<BusinessProjection>;
+export function getBusinessProjection(deadline:undefined, profile:'activations'): Promise<ActivationProjection>;
+export function getBusinessProjection(deadline?:number, profile:Profile='full'): Promise<Projection> {
   // The initiating caller owns the transaction budget. Followers share its work
   // and a bounded follower can stop waiting without changing that transaction.
-  if (flight) return flight;
-  flight = awaitPublisher(deadline).finally(() => { flight = undefined; });
+  const current = flights.get(profile);
+  if (current) return current;
+  const flight = awaitPublisher(profile, deadline).finally(() => { flights.delete(profile); });
+  flights.set(profile, flight);
   return flight;
 }
 // A competing process may be publishing the very collection we need.
 // Retry outside the transaction so each pass sees a fresh snapshot. Share
 // the wait with local followers and never hold a DB connection while asleep.
-async function awaitPublisher(deadline?: number): Promise<BusinessProjection> {
+async function awaitPublisher(profile:Profile, deadline?: number): Promise<Projection> {
   const waitUntil = Math.min(deadline ?? Infinity, performance.now() + 15_000);
   let delay = 100;
   for (;;) {
-    try { return await buildProjection(deadline); }
+    try { return await buildProjection(profile, deadline); }
     catch (error) {
       if (!(error instanceof BusinessProjectionPreparing) || performance.now() + delay >= waitUntil) throw error;
       await pause(delay);
@@ -285,28 +346,50 @@ async function awaitPublisher(deadline?: number): Promise<BusinessProjection> {
   }
 }
 
-async function buildProjection(deadline?:number): Promise<BusinessProjection> {
+async function buildProjection(profile:Profile, deadline?:number): Promise<Projection> {
   const checks = new ProjectionChecks();
-  try { return await buildWithChecks(checks, deadline); }
+  try { return await buildWithChecks(checks, profile, deadline); }
   finally { await checks.close(); }
 }
 
-async function buildWithChecks(checks: ProjectionChecks, deadline?:number): Promise<BusinessProjection> {
+async function buildWithChecks(checks: ProjectionChecks, profile:Profile, deadline?:number): Promise<Projection> {
   const root = rootPath(), runtime = getBusinessRuntime();
   return runtime.database.read(async transaction => {
     await prepareProjectionTransaction(transaction,deadline);
     const state = await readBusinessSourceState(transaction);
     const historyGeneration = await readHistoryGeneration(transaction, runtime.schemas);
     const version = sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));
-    const final = join(root, 'collections', version);
+    // Keep the full source fence and the logical path used by Focus revisions.
+    // Only the materialized files and the cache identity differ.
+    const partial = profile === 'activations';
+    const keys = partial ? activationKeys : REPORT_SCHEMA_KEYS;
+    const activationCollection = activationProfile + '-' + version;
+    const collection = partial ? activationCollection : version;
+    const final = join(root, 'collections', collection);
     const components: Component[] = [];
-    const result = {directory: final, version, state, components, historyGeneration};
-    if (existsSync(join(final, 'ready.json'))) {
-      const ready = JSON.parse(readFileSync(join(final, 'ready.json'), 'utf8'));
-      if (ready.version !== version || ready.historyGeneration !== historyGeneration||!Array.isArray(ready.components)||ready.components.length!==REPORT_SCHEMA_KEYS.length) throw new Error('Invalid reporting collection');
-      for(const key of REPORT_SCHEMA_KEYS){
+    const result = partial ? {directory: final, version, publicationDirectory: join(root, 'collections', version)}
+      : {directory: final, version, state, components, historyGeneration};
+    const receipt = join(final, 'ready.json');
+    const folder = partial ? lstatSync(final,{throwIfNoEntry:false}) : undefined;
+    if (folder && (!folder.isDirectory() || !lstatSync(receipt,{throwIfNoEntry:false})?.isFile())) {
+      throw Error('Incomplete activation collection');
+    }
+    if (existsSync(receipt)) {
+      const ready = JSON.parse(readFileSync(receipt, 'utf8'));
+      if (ready.version !== version || ready.historyGeneration !== historyGeneration||!Array.isArray(ready.components)||ready.components.length!==keys.length ||
+          ready.profile !== (partial ? activationProfile : undefined)) throw new Error('Invalid reporting collection');
+      if (partial) checkActivationLayout(root, final, collection, ready);
+      for(const key of keys){
         const expected=sourceSchemaVersion(state,key),path=join(root,'components',key+'-'+expected,'data.sqlite');
-        const item=await readVerifiedProjectionComponent(path,key,expected,checks);if(!item||item.key!==key)throw new Error('Reporting collection component missing');components.push(item);
+        const item=await readComponent(path,key,expected,checks);
+        if(!item||item.key!==key)throw new Error('Reporting collection component missing');
+        if (partial) {
+          const saved = ready.components[components.length];
+          if (saved.version !== expected || saved.sha256 !== item.sha256 || saved.bytes !== item.bytes) {
+            throw Error('Invalid activation collection');
+          }
+        }
+        components.push(item);
       }
       const now=new Date();utimesSync(final,now,now);return result;
     }
@@ -316,13 +399,13 @@ async function buildWithChecks(checks: ProjectionChecks, deadline?:number): Prom
     const admission = await transaction.query(sqlQuery('read', 'SELECT 0 AS admitted',
       'SELECT pg_catalog.pg_try_advisory_xact_lock(1129270605,2) AS admitted'));
     if (admission.rows[0]?.admitted !== true) throw new BusinessProjectionPreparing('Reporting projection is being prepared');
-    pruneCache(root,version,state);
+    pruneCache(root,version,activationCollection,state);
     if(managedBytes(root)>byteLimit)throw new Error('Reporting cache exceeds its size limit');
     // Only one lane may export from the pinned SQL transaction. Independently
     // verify reusable components in another lane, e.g. after an import + reboot.
     // Existence only schedules work. Both lanes still verify every component.
     const reuse = new ProjectionChecks(), stop = new AbortController();
-    const plan = REPORT_SCHEMA_KEYS.map((key, index) => {
+    const plan = keys.map((key, index) => {
       const expected = sourceSchemaVersion(state, key);
       const path = join(root, 'components', key + '-' + expected, 'data.sqlite');
       return {key, index, expected, path, existing: existsSync(path)};
@@ -333,7 +416,7 @@ async function buildWithChecks(checks: ProjectionChecks, deadline?:number): Prom
           if (stop.signal.aborted || item.existing !== existing) continue;
           const {key, index, expected, path} = item;
           const value = existing
-            ? await readVerifiedProjectionComponent(path, key, expected, reuse)
+            ? await readComponent(path, key, expected, reuse)
             : await component(transaction, root, state, state.manifest.schemas.find(schema => schema.key === key)!, checks, stop.signal);
           if (!value || value.key !== key) throw Error('Reporting collection component missing');
           components[index] = value;
@@ -356,10 +439,14 @@ async function buildWithChecks(checks: ProjectionChecks, deadline?:number): Prom
           chmodSync(output, 0o600);
         } else symlinkSync(item.path, output);
       }
-      adaptHistoryMetadata(directory, historyGeneration);
-      writeFileSync(join(directory, 'ready.json'), JSON.stringify({format: BUSINESS_PROJECTION_VERSION, version, historyGeneration,components}), {mode: 0o400, flag: 'wx'});
+      if (!partial) adaptHistoryMetadata(directory, historyGeneration);
+      writeFileSync(join(directory, 'ready.json'), JSON.stringify({format: BUSINESS_PROJECTION_VERSION, version, historyGeneration,components,
+        profile: partial ? activationProfile : undefined}), {mode: 0o400, flag: 'wx'});
       try { renameSync(directory, final); published = true; }
-      catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code || '')) throw error; }
+      catch (error) {
+        // Do not hand a worker an unverified pre-existing partial directory.
+        if (partial || !['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+      }
       return result;
     } finally { if (!published) rmSync(directory, {recursive: true, force: true}); }
   });
