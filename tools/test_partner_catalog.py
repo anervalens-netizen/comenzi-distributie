@@ -1,11 +1,13 @@
+import io
 import json
 import sqlite3
 import tempfile
 import unittest
-from contextlib import chdir, closing
+from contextlib import chdir, closing, redirect_stderr, redirect_stdout
+from unittest.mock import patch
 from pathlib import Path
 
-from partner_catalog import SOURCES, open_catalog
+from partner_catalog import SOURCES, main, open_catalog
 from partner_catalog_trace import trace_documents
 
 
@@ -18,6 +20,51 @@ def setup(root, key, script):
 
 
 class CatalogTest(unittest.TestCase):
+    def test_export_coverage_point_status_and_ambiguous_fiscal_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            setup(root, 'crm', """
+                CREATE TABLE crm_companies(partner_id, name, cif, partner_code, source_hash);
+                INSERT INTO crm_companies VALUES ('A','One','RO12345','','v'),('B','Two','12345','','v'),
+                                                 ('C','Three','67890','','v');
+                CREATE TABLE crm_locations(address_id,partner_id,franchise_code,synthetic_name,city,county,street,local_number);
+                INSERT INTO crm_locations VALUES ('1','A','F1','One','','','',''),('2','C','F2','Two','','','','');
+                CREATE TABLE customers(id PRIMARY KEY, active, data);
+                INSERT INTO customers VALUES ('x',1,'{}'),('y',0,'{}'),('z',0,'{"cui":"67890"}');
+                CREATE TABLE crm_customer_links(customer_id,address_id,method);
+                INSERT INTO crm_customer_links VALUES ('x','1','explicit'),('y','1','explicit');
+                CREATE TABLE users(active,role,site_code,warehouse_id);
+            """)
+            setup(root, 'history', """
+                CREATE TABLE history_identities(id,client_code,franchise_code);
+                INSERT INTO history_identities VALUES (1,'12345','F1');
+                CREATE TABLE history_rows(import_id,sheet,source_row,date,document_number,identity_id,item_code,quantity_micros,value_cents);
+                CREATE TABLE history_imports(id,state);
+                INSERT INTO history_imports VALUES (1,'active');
+                INSERT INTO history_rows VALUES (1,'Sheet',3,'2026-01-02','N',1,'P',1000000,123);
+            """)
+
+            def report(*args):
+                out, err = io.StringIO(), io.StringIO()
+                with patch('sys.argv', ['catalog', '--data-dir', tmp, '--activations-dir', tmp, *args]), redirect_stdout(out), redirect_stderr(err):
+                    main()
+                return json.loads(out.getvalue()), json.loads(err.getvalue())['catalog_sources']
+
+            for present in (False, True):
+                if present:
+                    for register in ('digi', 'vodafone'):
+                        setup(root, register, '')
+                company, c = report('--company', 'C')
+                franchise, f = report('--franchise', 'F1')
+                month, m = report('--month', '2026-01')
+                for sources in (c, f, m):
+                    self.assertEqual(sources, dict(crm=True, history=True, seller=False, digi=present, vodafone=present))
+                self.assertEqual([(r['point_key'], r['active']) for r in company], [('crm:2', None), ('portfolio:z', 0)])
+                self.assertEqual([r['active'] for r in franchise], [1])
+                self.assertEqual([(r['evidence'], r['known_cents']) for r in month], [('ambiguous fiscal identifier', 123)])
+            with open_catalog(root) as db:
+                self.assertEqual(tuple(db.execute('SELECT company_id,point_key FROM catalog_erp_identity').fetchone()), (None, None))
+
     def test_crosswalk_and_source_grains(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

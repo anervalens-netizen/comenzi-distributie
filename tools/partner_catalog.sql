@@ -38,15 +38,17 @@ CREATE INDEX temp.catalog_portfolio_point ON catalog_portfolio(point_key);
 
 CREATE TEMP VIEW catalog_points AS
 SELECT 'crm:'||address_id point_key, partner_id company_id, franchise_code, synthetic_name name, city, county,
-       trim(street||' '||local_number) address, 'crm' source FROM crm.crm_locations
+       trim(street||' '||local_number) address, 'crm' source,
+       (SELECT MAX(p.active) FROM catalog_portfolio p WHERE p.point_key='crm:'||l.address_id) active
+FROM crm.crm_locations l
 UNION ALL
-SELECT p.point_key, f.company_id, NULL, p.name, p.city, p.county, p.address, 'portfolio'
+SELECT p.point_key, f.company_id, NULL, p.name, p.city, p.county, p.address, 'portfolio', p.active
 FROM catalog_portfolio p LEFT JOIN catalog_fiscal f ON f.fiscal_id=fiscal_key(p.source_client_code)
 WHERE p.point_key='portfolio:'||p.customer_id;
 
 CREATE TEMP VIEW catalog_erp_identity AS
 WITH owners AS (
-  SELECT i.id identity_id, i.client_code, i.franchise_code,
+  SELECT i.id identity_id, i.client_code, i.franchise_code, af.fiscal_id ambiguous_fiscal,
          CASE WHEN af.fiscal_id IS NOT NULL THEN NULL
               WHEN f.company_id IS NOT NULL AND k.company_id IS NOT NULL AND f.company_id<>k.company_id THEN NULL
               WHEN f.company_id IS NOT NULL THEN f.company_id
@@ -57,9 +59,11 @@ WITH owners AS (
   LEFT JOIN catalog_client_codes k ON k.client_code=upper(trim(i.client_code))
   LEFT JOIN catalog_companies co ON co.company_id=k.company_id
 )
-SELECT i.*, CASE WHEN i.company_id=p.partner_id THEN 'crm:'||p.address_id END point_key,
+SELECT i.identity_id, i.client_code, i.franchise_code, i.company_id,
+       CASE WHEN i.company_id=p.partner_id THEN 'crm:'||p.address_id END point_key,
        CASE WHEN i.company_id=p.partner_id THEN 'client identifier and franchise'
             WHEN i.company_id IS NOT NULL THEN 'client identifier only'
+            WHEN i.ambiguous_fiscal IS NOT NULL THEN 'ambiguous fiscal identifier'
             WHEN p.address_id IS NOT NULL THEN 'franchise without confirmed owner'
             WHEN upper(trim(i.client_code)) IN ('CLIENTGEN','GENERICPARTENER','GENERICPARTNER') THEN 'generic receipt'
             ELSE 'no confirmed CRM identity' END evidence

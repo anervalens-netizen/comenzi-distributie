@@ -191,6 +191,16 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(result['databases'], {'mobiup.sqlite': 'ok'})
             self.assertTrue(verify.verify(folder, receipt, scratch)['reused'])
             previous = json.loads(receipt.read_text())
+            for broken in (b'{', b'[]', b'null', b'\xff',
+                           json.dumps({**previous, 'databases': {}}).encode(),
+                           json.dumps({**previous, 'release': None}).encode(),
+                           json.dumps({**previous, 'sha256': '0' * 64}).encode()):
+                with self.subTest(broken=broken):
+                    receipt.write_bytes(broken)
+                    with patch.object(verify.restore, 'restore', wraps=verify.restore.restore) as restore:
+                        self.assertFalse(verify.verify(folder, receipt, scratch)['reused'])
+                        restore.assert_called_once()
+                    self.assertEqual(json.loads(receipt.read_text()), previous)
             previous['schema'] = 1
             receipt.write_text(json.dumps(previous))
             self.assertFalse(verify.verify(folder, receipt, scratch)['reused'])
@@ -213,6 +223,7 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(encrypted['sha256'], result['sha256'])
                 self.assertNotEqual(encrypted['stored_sha256'], result['stored_sha256'])
                 self.assertFalse(encrypted['reused'])
+                self.assertTrue(verify.verify(folder, receipt, scratch, identity=key)['reused'])
                 rotated_key = self.root / 'rotated-identity'
                 subprocess.run(['age-keygen', '-o', str(rotated_key)], check=True, capture_output=True)
                 with self.assertRaisesRegex(RuntimeError, 'could not decrypt'):
