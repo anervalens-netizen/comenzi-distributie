@@ -293,7 +293,11 @@ checkout's ignored `work/qa-credentials` directory.
 
 ### Shared partner catalog for operational reporting
 
+Use a consistent set of SQLite exports. This tool does not read the live PostgreSQL database.
 Run `python3 tools/partner_catalog.py --data-dir /path/to/application-data` for counts.
+Standard output remains a JSON array. Standard error includes a JSON `catalog_sources`
+map of attached register files, even for empty results. An attached file alone
+does not establish coverage for a reporting period.
 Use `--company CRM_ID`, `--franchise FRANCHISE_CODE` or `--month YYYY-MM` to look
 up current points or reconcile an active ERP period. The command belongs in the
 owner reporting environment. It reads private portfolio data across the entire
@@ -305,6 +309,10 @@ from one read transaction. Pass the configured operator root with
 `catalog_sources` reports which registers are present. A fresh invocation reads the latest source versions.
 `catalog_companies` uses the CRM PartnerId. `catalog_points` namespaces CRM
 PartnerAddressId and unlinked operational customer IDs separately.
+The point's `active` field describes linked portfolio records. A value of 1
+means at least one active record, 0 means only inactive records and null
+means no known status. A repeated fiscal identifier yields `ambiguous fiscal identifier`
+and leaves both owner and point unassigned, even with one matching franchise.
 `catalog_portfolio` retains each customer, active flag and evidence for its
 current point link. Multiple records can refer to one point. A numeric fiscal
 identifier or an unambiguous official customer code can identify a company.

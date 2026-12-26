@@ -1,4 +1,4 @@
-"""Open the live, read-only partner catalog for owner-side reporting."""
+"""Open the read-only partner catalog from a set of SQLite exports."""
 import argparse
 import calendar
 from datetime import date
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from contextlib import contextmanager, closing
 from pathlib import Path
 
@@ -87,7 +88,9 @@ def main():
                        help='Corroborate active ERP document parties using historical Vodafone movements')
     args = p.parse_args()
     with open_catalog(args.data_dir, args.activations_dir) as db:
-        available = {r[0] for r in db.execute('SELECT register FROM catalog_sources WHERE available=1')}
+        sources = {key: bool(present) for key, present in db.execute('SELECT register,available FROM catalog_sources')}
+        print(json.dumps({'catalog_sources': sources}), file=sys.stderr)
+        available = {key for key, present in sources.items() if present}
         required = {'history','vodafone'} if args.trace_identity else {'history'} if args.month else set()
         if required - available:
             p.error('Missing source registers: ' + ', '.join(sorted(required - available)))
