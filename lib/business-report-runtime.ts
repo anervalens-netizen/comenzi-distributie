@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { getBusinessProjection, businessReportingVersion, type BusinessProjection } from './business-projection-node';
 import { ActivationPartnerProjectionChanged } from './activation-portfolio';
-import { withinReportDeadline } from './business-projection-budget';
+import { ReportProjectionWaitExpired, withinReportDeadline } from './business-projection-budget';
 import { VodafoneBonusPreparing } from './vodafone-bonus-preparing';
 
 export type BusinessReportOperation = 'activations' | 'combined-activations' | 'verify-sim' | 'client-sales'
@@ -83,7 +83,7 @@ export async function requestBusinessReport<T>(operation: BusinessReportOperatio
     // A report may outlive its publication during an import. Only unpinned
     // reads can restart. Keep one admission slot, scope and absolute deadline.
     for (let attempt = 0; ; attempt++) {
-      const projection = source ?? await withinReportDeadline(deadline, () => getBusinessProjection());
+      const projection = source ?? await withinReportDeadline(deadline, () => getBusinessProjection(), ReportProjectionWaitExpired);
       const result = await calculate<T>(operation, request, projection, deadline);
       const current = await withinReportDeadline(deadline, businessReportingVersion);
       if (projection.version !== current) {

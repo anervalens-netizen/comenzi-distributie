@@ -8,22 +8,27 @@ export const PROJECTION_TRANSACTION_TIMEOUT_MS = 30 * 60_000;
 /** Another transaction is publishing a disposable collection for this database. */
 export class BusinessProjectionPreparing extends Error {}
 
-export function remainingReportTime(deadline:number):number {
+/** Only the local caller stopped waiting. The shared read may still complete. */
+export class ReportProjectionWaitExpired extends Error {}
+type DeadlineError = new (message:string) => Error;
+
+export function remainingReportTime(deadline:number,Timeout:DeadlineError=Error):number {
   const ms=Math.ceil(deadline-performance.now());
-  if(!Number.isFinite(ms)||ms<=0)throw Error('Business report deadline exceeded');
+  if(!Number.isFinite(ms)||ms<=0)throw new Timeout('Business report deadline exceeded');
   return ms;
 }
 
 /** Limit how long the caller waits, including shared reads that it cannot cancel. */
-export async function withinReportDeadline<T>(deadline:number,read:()=>Promise<T>):Promise<T> {
+export async function withinReportDeadline<T>(deadline:number,read:()=>Promise<T>,WaitTimeout:DeadlineError=Error):Promise<T> {
+  // An exhausted budget before the read starts is not a wait timeout.
   const ms=remainingReportTime(deadline);
   let timer:ReturnType<typeof setTimeout>|undefined;
   const timeout=new Promise<never>((_,reject)=>{
-    timer=setTimeout(()=>reject(Error('Business report deadline exceeded')),ms);
+    timer=setTimeout(()=>reject(new WaitTimeout('Business report deadline exceeded')),ms);
   });
   try{
     const result=await Promise.race([read(),timeout]);
-    remainingReportTime(deadline);
+    remainingReportTime(deadline,WaitTimeout);
     return result;
   }finally{clearTimeout(timer);}
 }

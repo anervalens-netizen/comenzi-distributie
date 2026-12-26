@@ -14,18 +14,36 @@ const root=mkdtempSync(resolve('work/projection-verification-test-'));
 const version='a'.repeat(64),key='sales';
 let checks=0;
 try {
-  const bundle=join(root,'api.mjs'),child=join(root,'child.mjs');
+  const bundle=join(root,'api.mjs'),child=join(root,'child.mjs'),hook=join(root,'observe.mjs');
   await build({entryPoints:['lib/business-projection-verification.ts'],outfile:bundle,
     bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent'});
+  // Observe the actual SQLite call inside the short-lived thread. Pause there
+  // until the main thread has completed the selected race or HTTP round trip.
+  writeFileSync(hook,String.raw`
+import {workerData} from 'node:worker_threads';
+import {DatabaseSync} from 'node:sqlite';
+const original=DatabaseSync.prototype.prepare;
+DatabaseSync.prototype.prepare=function(sql,...args){
+  if(sql==='PRAGMA quick_check'){
+    const {signal,gate,fault}=workerData;
+    signal.postMessage('quick');
+    if(Atomics.wait(gate,0,0,5000)==='timed-out')throw Error('Main thread failed to respond');
+    if(fault==='exit')process.exit(0);
+    if(fault==='error')throw Error('Synthetic SQLite error');
+  }
+  return original.call(this,sql,...args);
+};
+`);
   writeFileSync(child,String.raw`
 import fs from 'node:fs';
 import {dirname,join} from 'node:path';
 import {syncBuiltinESMExports} from 'node:module';
-import {DatabaseSync} from 'node:sqlite';
+import threads,{MessageChannel} from 'node:worker_threads';
+import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 const input=JSON.parse(process.argv[2]),counts={hash:0,quick:0};
 let raced=false;
-const oldStream=fs.createReadStream,oldPrepare=DatabaseSync.prototype.prepare,oldRead=fs.readSync,oldReadFile=fs.readFileSync,oldOpen=fs.openSync;
+const oldStream=fs.createReadStream,oldRead=fs.readSync,oldReadFile=fs.readFileSync,oldOpen=fs.openSync;
 function replaceFile(path){const temp=path+'.replacement';fs.copyFileSync(path,temp);fs.chmodSync(temp,0o400);fs.renameSync(temp,path);}
 function race(phase,fd){
   if(raced||input.race!==phase)return;raced=true;
@@ -52,9 +70,27 @@ function race(phase,fd){
 }
 fs.createReadStream=function(...args){counts.hash++;const stream=oldStream.apply(this,args);
   stream.once('end',()=>{race('data-after-hash');race('receipt-after-hash');});return stream;};
-DatabaseSync.prototype.prepare=function(sql,...args){
-  if(sql==='PRAGMA quick_check'){counts.quick++;race('data-during-quick');race('directory-during-quick');}
-  return oldPrepare.call(this,sql,...args);
+let responded=false;
+threads.Worker=class extends threads.Worker{
+  constructor(file,options){
+    if(Object.keys(options.env).length||options.execArgv.length)throw Error('Inherited worker settings');
+    const {port1,port2}=new MessageChannel(),gate=new Int32Array(new SharedArrayBuffer(4));
+    super(file,{...options,workerData:{...options.workerData,signal:port2,gate,fault:input.fault},
+      transferList:[port2],execArgv:['--import',pathToFileURL(input.hook).href]});
+    this.once('exit',()=>port1.close());
+    port1.on('message',async()=>{
+      counts.quick++;race('data-during-quick');race('directory-during-quick');
+      if(input.health){
+        const server=createServer((req,res)=>{res.writeHead(req.url==='/api/health'?200:404);res.end('ready');});
+        await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+        try{
+          const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/health');
+          responded=response.status===200&&await response.text()==='ready';
+        }finally{server.close();}
+      }
+      Atomics.store(gate,0,1);Atomics.notify(gate,0);
+    });
+  }
 };
 fs.readSync=function(...args){const count=oldRead.apply(this,args);
   if(fs.readlinkSync('/proc/self/fd/'+args[0]).endsWith('/verification.json')){
@@ -88,11 +124,11 @@ try{
     if(JSON.stringify(values[0])!==JSON.stringify(values[1]))throw Error('Concurrent verification disagrees');
     component=values[0];
   }else component=await api.readVerifiedProjectionComponent(input.path,input.key,input.version);
-  console.log(JSON.stringify({passed:true,counts,component,raced}));
+  console.log(JSON.stringify({passed:true,counts,component,raced,responded}));
 }catch(error){console.log(JSON.stringify({passed:false,counts,error:String(error.message),raced}));}
 `);
   function invoke(input){
-    const result=spawnSync(process.execPath,[child,JSON.stringify({bundle,key,version,...input})],
+    const result=spawnSync(process.execPath,[child,JSON.stringify({bundle,key,version,hook,...input})],
       {encoding:'utf8',timeout:20_000,maxBuffer:256*1024});
     assert.equal(result.error,undefined);assert.equal(result.status,0,result.stderr);
     const value=JSON.parse(result.stdout.trim());checks++;return value;
@@ -116,6 +152,14 @@ try{
   function atomicFile(path,bytes){const tmp=path+'.tmp';writeFileSync(tmp,bytes,{mode:0o400,flag:'wx'});renameSync(tmp,path);}
 
   const fresh=producer();consumer(fresh);consumer(fresh);
+  rmSync(memo(fresh));
+  assert.equal(consumer(fresh,{hash:1,quick:1},{health:true}).responded,true);
+  for(const fault of ['exit','error']){
+    const path=producer();rmSync(memo(path));
+    const result=invoke({path,fault});
+    assert.equal(result.passed,false);assert.match(result.error,/integrity failed/);
+    assert.deepEqual(result.counts,{hash:1,quick:1});assert.equal(existsSync(memo(path)),false);
+  }
   // A legitimate concurrent publisher can atomically replace the optional memo.
   // Discard that memo and fully verify the same immutable data/receipt pair.
   for(const race of ['memo-during-read','memo-removed-during-read']){
