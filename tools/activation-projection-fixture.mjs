@@ -1,6 +1,6 @@
 // Synthetic ledger, distribution and CRM slices for exercising the real workers.
 import assert from 'node:assert/strict';
-import {chmodSync,readFileSync,readdirSync,readlinkSync,renameSync,symlinkSync,unlinkSync,utimesSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,readFileSync,readdirSync,readlinkSync,renameSync,symlinkSync,unlinkSync,utimesSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const month='2026-01',date=month+'-02';
@@ -159,6 +159,12 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
   symlinkSync(full.directory,pointer);
   await assert.rejects(subset(),/Invalid activation collection/);
   unlinkSync(pointer);
+  for(const extra of ['sales.sqlite','digi/activation-report.sqlite-wal']){
+    const unexpected=join(slim.directory,extra);
+    symlinkSync(join(full.directory,'sales.sqlite'),unexpected);
+    await assert.rejects(subset(),/Invalid activation collection/);
+    unlinkSync(unexpected);
+  }
   invalidManifest=true;
   await assert.rejects(subset(),/source state is not admitted/);
   invalidManifest=false;
@@ -205,11 +211,22 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
 
   // A restored source may have identical revision numbers but a different
   // database generation. Never join it to the old component set.
+  // The recent collection can still have readers using an older component.
+  // A truncated list is no basis for reclaiming that file.
+  const before=await subset(),oldReceipt=join(before.directory,'ready.json');
+  const malformed=JSON.parse(readFileSync(oldReceipt,'utf8'));
+  const protectedFile=malformed.components[0].path;
+  utimesSync(join(protectedFile,'..'),old,old);
+  malformed.components=[];
+  chmodSync(oldReceipt,0o600);writeFileSync(oldReceipt,JSON.stringify(malformed));chmodSync(oldReceipt,0o400);
+  await assert.rejects(subset(),/Invalid reporting collection/);
   restored=true;exported.clear();
   const afterRestore=await report('activations',args);
   assert.notEqual(afterRestore.publication,whole.version);
   assert.equal(afterRestore.totals.total,1);
   assert.deepEqual([...exported],activationKeys);
+  assert.ok(existsSync(oldReceipt));
+  assert.ok(existsSync(protectedFile));
   restored=false;
 
   // Optional local measurement. Same synthetic source, separate cold roots,

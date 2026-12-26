@@ -70,6 +70,29 @@ function managedBytes(root:string){
   for(const folder of ['components','collections','building'])scan(join(root,folder),4);
   return total;
 }
+const activationPaths = activationKeys.map(key => PROJECTION_PATHS[key]);
+const digiFiles = activationPaths.filter(path => path.startsWith('digi/')).length;
+// Check the complete link set before using a restored subset or relying on it
+// for retention. This does not substitute for verifying the component files.
+function checkActivationLayout(root:string, folder:string, name:string,
+  ready:{format:string; profile:string; version:string; components:Component[]}) {
+  const digi = join(folder, 'digi');
+  if (ready.format !== BUSINESS_PROJECTION_VERSION || ready.profile !== activationProfile ||
+      name !== activationProfile + '-' + ready.version || !lstatSync(digi).isDirectory() ||
+      !Array.isArray(ready.components) || ready.components.length !== activationKeys.length) {
+    throw Error('Invalid activation collection');
+  }
+  for (const [i,key] of activationKeys.entries()) {
+    const item = ready.components[i];
+    if (item?.key !== key || !/^[a-f0-9]{64}$/.test(item.version) ||
+        item.path !== join(root, 'components', key + '-' + item.version, 'data.sqlite') ||
+        readlinkSync(join(folder, activationPaths[i])) !== item.path) throw Error('Invalid activation collection');
+  }
+  // In addition to those links the root contains only ready.json and digi/.
+  if (readdirSync(folder).length !== activationPaths.length - digiFiles + 2 ||
+      readdirSync(digi).length !== digiFiles) throw Error('Invalid activation collection');
+}
+
 /** Only disposable cache entries are removed. In-flight reads are bounded to 11 minutes. */
 function pruneCache(root:string,current:string,activationCollection:string,state:BusinessSourceState){
   const cutoff=Date.now()-30*60_000;
@@ -92,6 +115,7 @@ function pruneCache(root:string,current:string,activationCollection:string,state
     if(name!==current&&entry.mtimeMs<cutoff){rmSync(folder,{recursive:true});continue;}
     try {
       const ready=JSON.parse(readFileSync(join(folder,'ready.json'),'utf8'));
+      if(subset)checkActivationLayout(root,folder,name,ready);
       if(!Array.isArray(ready.components))throw Error('Invalid reporting cache receipt');
       for(const item of ready.components)used.add(item.key+'-'+item.version);
     } catch (error) {
@@ -354,20 +378,16 @@ async function buildWithChecks(checks: ProjectionChecks, profile:Profile, deadli
       const ready = JSON.parse(readFileSync(receipt, 'utf8'));
       if (ready.version !== version || ready.historyGeneration !== historyGeneration||!Array.isArray(ready.components)||ready.components.length!==keys.length ||
           ready.profile !== (partial ? activationProfile : undefined)) throw new Error('Invalid reporting collection');
-      if (partial && (ready.format !== BUSINESS_PROJECTION_VERSION ||
-          !lstatSync(join(final,'digi')).isDirectory() ||
-          lstatSync(join(final,'current'),{throwIfNoEntry:false}) || lstatSync(join(final,'digi','current'),{throwIfNoEntry:false}))) {
-        throw Error('Invalid activation collection');
-      }
+      if (partial) checkActivationLayout(root, final, collection, ready);
       for(const key of keys){
         const expected=sourceSchemaVersion(state,key),path=join(root,'components',key+'-'+expected,'data.sqlite');
         const item=await readComponent(path,key,expected,checks);
         if(!item||item.key!==key)throw new Error('Reporting collection component missing');
         if (partial) {
           const saved = ready.components[components.length];
-          if (saved?.key !== key || saved.version !== expected || saved.path !== path ||
-              saved.sha256 !== item.sha256 || saved.bytes !== item.bytes ||
-              readlinkSync(join(final, PROJECTION_PATHS[key])) !== path) throw Error('Invalid activation collection');
+          if (saved.version !== expected || saved.sha256 !== item.sha256 || saved.bytes !== item.bytes) {
+            throw Error('Invalid activation collection');
+          }
         }
         components.push(item);
       }
