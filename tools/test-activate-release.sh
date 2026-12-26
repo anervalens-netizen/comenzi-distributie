@@ -43,6 +43,11 @@ printf '%s\n' "$1" >> "$MOBIUP_TEST_SOURCE_SYNC_LOG"
 EOF
 cat > "$root/broker-gate" <<'EOF'
 #!/usr/bin/env bash
+[[ "$1" != supports-prune ]] || exit 0
+if [[ "$1" == prune ]]; then
+  printf 'prune %s %s\n' "$2" "$3" >> "$MOBIUP_TEST_BROKER_GATE_LOG"
+  exit 0
+fi
 [[ "$1" == prepare ]] || exit 2
 printf '%s\n' "$2" >> "$MOBIUP_TEST_BROKER_GATE_LOG"
 [[ "$2" != "${MOBIUP_TEST_BROKER_DENY:-}" ]]
@@ -272,6 +277,7 @@ printf 'console.log("qa")\n' > "$releases/$extra/server.js"
 printf '{"sha":"%s","resourceMode":"private"}\n' "$extra" > "$releases/$extra/RELEASE.json"
 ln -sfn "$releases/$old" "$runtime/current"
 "$script" "$new" >/dev/null
+check "$(tail -1 "$MOBIUP_TEST_BROKER_GATE_LOG")" "prune $releases/$new $releases/$old" 'broker retention keeps the same pair'
 check "$(find "$releases" -mindepth 1 -maxdepth 1 -type d | wc -l)" "2" 'successful activation retains exactly two releases'
 check "$(test -d "$releases/$new" && echo yes)" "yes" 'retention preserves active release'
 check "$(test -d "$releases/$old" && echo yes)" "yes" 'retention preserves rollback release'

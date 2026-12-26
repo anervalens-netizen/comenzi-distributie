@@ -9,6 +9,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 
 
 ROOT = Path("/opt/mobiup-analysis-runtime")
@@ -76,7 +77,7 @@ def prepare(release, store, uid):
     with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as data:
         if not stat.S_ISREG(os.fstat(data.fileno()).st_mode):
             raise ValueError("Invalid analysis broker payload")
-        with tempfile.NamedTemporaryFile(dir=store, delete=False) as tmp:
+        with tempfile.NamedTemporaryFile(dir=store, prefix=".broker-", delete=False) as tmp:
             pending = Path(tmp.name)
             try:
                 observed = hashlib.sha256()
@@ -102,7 +103,45 @@ def prepare(release, store, uid):
         os.close(fd)
 
 
+def prune(active, fallback, store, uid):
+    """Called under the release lock, after successful two-release retention."""
+    if active == fallback or active.parent != fallback.parent:
+        raise ValueError("Invalid retained release pair")
+    keep = set()
+    for release in (active, fallback):
+        manifest = json.loads((release / "RELEASE.json").read_text())
+        if release.name != manifest.get("sha"):
+            raise ValueError("Invalid retained release identity")
+        keep.add(selected(manifest, store, uid))
+    # Older retained releases, including archived links, require separate reconciliation.
+    if any(entry not in (active, fallback) and re.fullmatch(r"[a-f0-9]{40}", entry.name)
+           for entry in active.parent.iterdir()):
+        return
+    if not store.exists():
+        return
+    managed(store.parent, uid, directory=True)
+    managed(store, uid, directory=True)
+    cutoff = time.time() - 86400
+    for path in store.iterdir():
+        if path in keep:
+            continue
+        info = path.lstat()
+        if info.st_uid != uid or not stat.S_ISREG(info.st_mode):
+            continue
+        if re.fullmatch(r"[a-f0-9]{64}\.mjs", path.name):
+            if info.st_mode & 0o777 != 0o444:
+                continue
+            with path.open("rb") as data:
+                if hashlib.file_digest(data, "sha256").hexdigest() != path.stem:
+                    continue
+        elif not (re.fullmatch(r"(?:\.broker-|tmp)[a-z0-9_]{8}", path.name) and info.st_mtime < cutoff):
+            continue
+        path.unlink()
+
+
 def main():
+    if sys.argv[1:] == ["supports-prune"]:
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "prepare":
         if os.geteuid() != 0:
             raise PermissionError("Analysis broker installation requires the release administrator")
@@ -110,6 +149,15 @@ def main():
         if release.parent != RELEASES.resolve(strict=True):
             raise ValueError("Unexpected private release directory")
         prepare(release, STORE, 0)
+    elif len(sys.argv) == 4 and sys.argv[1] == "prune":
+        if os.geteuid() != 0:
+            raise PermissionError("Broker retention requires the release administrator")
+        active, fallback = (Path(arg).resolve(strict=True) for arg in sys.argv[2:])
+        root = RELEASES.resolve(strict=True)
+        if (active == fallback or active.parent != root or fallback.parent != root
+                or (RELEASES.parent / "current").resolve(strict=True) != active):
+            raise ValueError("Unexpected retained release pair")
+        prune(active, fallback, STORE, 0)
     elif len(sys.argv) == 4 and sys.argv[1] == "launch":
         if os.geteuid() == 0:
             raise PermissionError("Analysis broker execution requires an unprivileged service identity")
@@ -119,7 +167,7 @@ def main():
             raise ValueError("The active release predates the analysis broker")
         os.execv(sys.argv[3], [sys.argv[3], str(artifact)])
     else:
-        raise ValueError("Expected prepare RELEASE or launch CREDENTIAL NODE")
+        raise ValueError("Expected prepare RELEASE, prune ACTIVE FALLBACK or launch CREDENTIAL NODE")
 
 
 if __name__ == "__main__":

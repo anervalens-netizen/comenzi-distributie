@@ -8,10 +8,15 @@ assert.equal(m.distributionSales([view('x',[['THREE',1,10],['FIVE',-1,-20]])],ru
 assert.equal(m.distributionSales([view('x',[['THREE',-1,-10]])],rules,[]).vodafoneCredit.average,null);
 console.log('PASS: integer totals, weighted multi-month mean, zero-credit exclusion, returns and disjoint exact product groups.');
 
-const axis=await build({entryPoints:['lib/monthly-axis.ts'],bundle:true,platform:'node',format:'esm',write:false});const {monthlyAxisNumber}=await import('data:text/javascript;base64,'+Buffer.from(axis.outputFiles[0].text).toString('base64'));
+const axis=await build({entryPoints:['lib/monthly-axis.ts'],bundle:true,platform:'node',format:'esm',write:false});const {monthlyAxisNumber,monthlyTicks}=await import('data:text/javascript;base64,'+Buffer.from(axis.outputFiles[0].text).toString('base64'));
 assert.equal(new Set([0,.02,.04].map(monthlyAxisNumber)).size,3,'small nonzero axis ticks remain distinct');
 assert.notEqual(monthlyAxisNumber(-.02),monthlyAxisNumber(.02),'return-driven negative values keep their sign');
 assert(monthlyAxisNumber(352075.339).length<10,'large amounts use short axis labels');
+
+assert.deepEqual(monthlyTicks(0,0),[{value:0,label:'0'}]);
+assert.deepEqual(monthlyTicks(0,1500000).map(t=>t.label),['0','0,75 mil.','1,5 mil.']);
+assert.deepEqual(monthlyTicks(-1000,0).map(t=>t.label),['-1 K','-0,5 K','0']);
+assert.deepEqual(monthlyTicks(0,0.04).map(t=>t.label),['0','0,02','0,04']);
 
 // A cached multi-month read must release the event loop and stop after its reader leaves.
 const stubs={

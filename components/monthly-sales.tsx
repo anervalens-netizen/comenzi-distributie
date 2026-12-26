@@ -2,7 +2,7 @@
 import {useState} from 'react';
 import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from './ui/dialog';
 import {money} from '@/lib/client-api';
-import {monthlyAxisNumber} from '@/lib/monthly-axis';
+import {monthlyTicks} from '@/lib/monthly-axis';
 import type {DistributionSalesMetric} from '@/lib/distribution-sales';
 import './monthly-sales.css';
 
@@ -13,7 +13,7 @@ type TrendPoint=MonthlySalesPoint&{series?:{color:string;label:string}};
 export function TrendPlot({points,quantity,net,unit="buc."}:{points:TrendPoint[];quantity:boolean;net:boolean;unit?:string}){
  const values=points.map(p=>!p.imported||!quantity&&p.value.missingValueRows?null:quantity?p.value.quantity:net?p.value.valueExVat??null:p.value.valueCents/100);
  const known=values.filter((v):v is number=>v!==null),min=Math.min(0,...known),max=Math.max(0,...known),span=max-min||1;
- const x=(i:number)=>55+(points.length===1?325:i*650/Math.max(1,points.length-1)),y=(v:number)=>175-(v-min)/span*150;
+ const x=(i:number)=>78+(points.length===1?313.5:i*627/Math.max(1,points.length-1)),y=(v:number)=>175-(v-min)/span*150;
  const colors=points.map(point=>point.series?.color??'#df2637');
  const paths=[...new Set(colors)].map(color=>{
   const d=values.map((value,index)=>{
@@ -24,7 +24,7 @@ export function TrendPlot({points,quantity,net,unit="buc."}:{points:TrendPoint[]
   return {color,d};
  });
  return <svg className="monthly-trend-plot" viewBox="0 0 760 225" aria-label={'Evoluție lunară · '+(quantity?'cantitate':net?'valoare fără TVA':'valoare raportată')}>
- {[0,.5,1].map(r=>{const v=min+r*span;return <g key={r}><line x1="55" x2="705" y1={y(v)} y2={y(v)} stroke="#e4e8ed"/><text x="48" y={y(v)+4} textAnchor="end">{monthlyAxisNumber(v)}</text></g>;})}
+ {monthlyTicks(min,max).map(({value:v,label})=><g key={v}><line x1="78" x2="705" y1={y(v)} y2={y(v)} stroke="#e4e8ed"/><text x="71" y={y(v)+4} textAnchor="end">{label}</text></g>)}
  {paths.map(({color,d})=><path key={color} d={d} fill="none" stroke={color} strokeWidth="2.5"/>)}
  {values.map((v,i)=>v===null?null:<circle key={points[i].month} cx={x(i)} cy={y(v)} r="4" fill={colors[i]}><title>{trendMonth(points[i].month)}: {quantity?number(v)+' '+unit:money(v)}{points[i].series&&' · '+points[i].series?.label}</title></circle>)}
  {points.map((p,i)=>i%Math.ceil(points.length/8)===0||i===points.length-1?<text key={p.month} x={x(i)} y="202" textAnchor="middle">{trendMonth(p.month)}</text>:null)}

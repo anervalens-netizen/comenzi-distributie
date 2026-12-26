@@ -4,8 +4,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 root = Path(__file__).resolve().parents[1]
@@ -51,6 +53,34 @@ class BrokerReleaseTest(unittest.TestCase):
             self.assertEqual(active(second).read_bytes(), b"second")
             self.assertEqual(active(first).read_bytes(), b"first")
             self.assertIsNone(active(legacy))
+            obsolete = release(5, b"obsolete")
+            module.prepare(obsolete, store, uid)
+            stale = store / ".broker-abcdefgh"
+            stale.write_bytes(b"interrupted")
+            os.utime(stale, (1, 1))
+            fresh = store / ".broker-zbcdefgh"
+            fresh.write_bytes(b"pending")
+            unrelated = store / "unmanaged"
+            unrelated.write_bytes(b"retained")
+            module.prune(second, first, store, uid)
+            self.assertTrue(stale.exists(), "preserve artifacts when other releases remain")
+            for retired in (legacy, same, obsolete):
+                shutil.move(retired, folder / ("retired-" + retired.name))
+            alias = folder / "release-root"
+            alias.symlink_to(folder, target_is_directory=True)
+            active(second)
+            with patch.object(module, "RELEASES", alias), patch.object(module, "STORE", store), \
+                    patch.object(module.sys, "argv", ["gate", "prune", str(second), str(first)]), \
+                    patch.object(module.os, "geteuid", return_value=0), patch.object(module, "prune") as cleanup:
+                module.main()
+                cleanup.assert_called_once_with(second.resolve(), first.resolve(), store, 0)
+            module.prune(second, first, store, uid)
+            (folder / ("retired-" + legacy.name)).rename(legacy)
+            self.assertEqual(active(second).read_bytes(), b"second")
+            self.assertEqual(active(first).read_bytes(), b"first")
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists() and unrelated.exists())
+            self.assertEqual(len(list(store.glob("*.mjs"))), 2)
             (second / module.FILENAME).write_bytes(b"unexpected")
             with self.assertRaises(ValueError):
                 module.prepare(second, store, uid)

@@ -224,8 +224,15 @@ prune_releases() {
     resolved="$(realpath -e "$candidate")" || continue
     [[ "$resolved" == "$releases_root/"* ]] || continue
     [[ "$resolved" == "$active" || "$resolved" == "$fallback" ]] && continue
-    rm -rf -- "$resolved"
+    rm -rf -- "$resolved" || return 1
   done
+  if [[ -n "$broker_gate" ]]; then
+    if "$broker_gate" supports-prune >/dev/null 2>&1; then
+      "$broker_gate" prune "$active" "$fallback" || return 1
+    else
+      log "broker retention skipped: upgrade the installed broker gate"
+    fi
+  fi
 }
 
 healthy() {
