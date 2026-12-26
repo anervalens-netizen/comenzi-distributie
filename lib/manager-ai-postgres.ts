@@ -120,12 +120,37 @@ function qualificationReceipt(value:unknown,instance:string):unknown {
     ...(Object.hasOwn(value,'validation_errors')?{validation_errors:safe(value.validation_errors)}:{}),
   };
 }
+// A check's scope is part of its identity. Never promote malformed or
+// out-of-scope checks to fleet-wide results. Free text can contain paths,
+// database names and stale operational instructions, so keep it out of the SDK.
+const globalChecks=new Set(fields('target_image_local backup_restore application_parity ssd_storage maintenance_window rollback full_restore'));
+const instanceChecks=new Set(fields(`
+target_image_build_evidence target_image_pgstats_shm_regression catalog_access version_update_available
+container_shared_memory_capacity container_shared_memory_pressure target_workload_shared_memory_peak
+removed_io_workers lock_capacity collation invalid_indexes trigram_indexes inet_cidr_gist_indexes
+stored_tsvector_columns unvalidated_constraints not_null_no_inherit_parent_constraints replication_topology
+`));
+const checkStatuses=new Set(fields('passed blocked review unknown unverified'));
+function scopedPreflight(value:unknown,instances:string[]) {
+  if(!object(value))return null;
+  const checks:Json[]=[];
+  if(Array.isArray(value.checks))for(const item of value.checks){
+    if(!object(item))continue;
+    const {check,status,instance}=item;
+    if(typeof check!=='string'||typeof status!=='string'||!checkStatuses.has(status))continue;
+    if(globalChecks.has(check)&&!Object.hasOwn(item,'instance'))checks.push({check,status});
+    if(instanceChecks.has(check)&&typeof instance==='string'&&instances.includes(instance))checks.push({check,status,instance});
+  }
+  return {...leaves(value,fields('ready qualification')),checks:Array.isArray(value.checks)?checks:null};
+}
 function configuration(env=process.env) {
   const path=env.MOBIUP_MANAGER_AI_POSTGRES_SNAPSHOT?.trim();
   const admins=env.MOBIUP_MANAGER_AI_POSTGRES_ADMIN_IDS?.split(',').map(x=>x.trim()).filter(Boolean)??[];
   const instances=env.MOBIUP_MANAGER_AI_POSTGRES_INSTANCES?.split(',').map(x=>x.trim()).filter(Boolean)??[];
   if(!path||!isAbsolute(path)||!admins.length||!instances.length||admins.length>8||instances.length>8||![...admins,...instances].every(x=>token.test(x)))return null;
-  return {path,admins,instances:[...new Set(instances)]};
+  const engine=env.MOBIUP_DATABASE_ENGINE??'sqlite';
+  if(engine!=='postgresql'&&engine!=='sqlite')return null;
+  return {path,admins,instances:[...new Set(instances)],engine};
 }
 function allowed(user:User,config:NonNullable<ReturnType<typeof configuration>>) {
   return user.role==='manager'&&user.managerScope==='global'&&user.active!==0&&config.admins.includes(user.id);
@@ -136,7 +161,7 @@ export function managerAiPostgresAvailable(user:User,selectedPortfolio:boolean) 
   return !selectedPortfolio&&!!config&&allowed(user,config);
 }
 
-const guidance=`Instrumentele pg_* oferă numai metadate PostgreSQL citite dintr-un snapshot local controlat de operator. Sunt FunctionTools ale SDK, fără SQL arbitrar și fără comenzi de administrare. Pentru versiune, sănătate sau pregătire citește instrumentul în schimbul curent și citează collected_at. Nu transforma null, permission_denied, unsupported ori o secțiune parțială în zero. Snapshot-urile expirate sau din viitor nu stabilesc sănătatea curentă. Ratele necesită intervalul și status=ok; dead tuples sunt estimări, nu spațiu recuperabil exact. Comenzi folosește încă SQLite; ținta PostgreSQL nu a fost selectată. Un rezultat de preflight nu autorizează și nu execută migrarea.
+const guidance=`Instrumentele pg_* oferă numai metadate PostgreSQL citite dintr-un snapshot local controlat de operator. Sunt FunctionTools ale SDK, fără SQL arbitrar și fără comenzi de administrare. Pentru versiune, sănătate sau pregătire citește instrumentul în schimbul curent și citează collected_at. Nu transforma null, permission_denied, unsupported ori o secțiune parțială în zero. Snapshot-urile expirate sau din viitor nu stabilesc sănătatea curentă. Ratele necesită intervalul și status=ok; dead tuples sunt estimări, nu spațiu recuperabil exact. Citește motorul configurat din application.current_database_engine. O verificare cu instance aparține exclusiv acelei instanțe. Un rezultat de preflight nu autorizează și nu execută migrarea.
 Documentația PostgreSQL 19 descrie funcții țintă, nu dovedește că instanța le are. Consultă capabilities și versiunea live. REPACK CONCURRENTLY necesită PG19, identitate validă, spațiu, verificarea tranzacțiilor vechi și lock final. Autovacuum paralel nu este implicit activ; pg_stat_autovacuum_scores și pg_stat_lock sunt specifice versiunii. io_workers se înlocuiește cu setările dinamice io_min_workers/io_max_workers în PG19. Verifică wal_level și effective_wal_level; sincronizarea secvențelor logice este explicită, nu fiecare nextval. WAIT trebuie limitat în timp. pg_plan_advice este modul încărcat, pg_stash_advice necesită obiecte și încărcare; instalarea nu dovedește aplicarea. Nu promite viteză fără benchmark sau restaurare fără roluri, autentificare și paritate aplicație. Referințe: https://www.postgresql.org/docs/19/ ; https://www.postgresql.org/docs/release/19.0/ . Revalidează release-urile înainte de upgrade.`;
 
 function definitions(instances:string[]) {
@@ -144,7 +169,7 @@ function definitions(instances:string[]) {
     pg_fleet_inventory:'Citește versiunile, capabilitățile și acoperirea PostgreSQL pentru instanțele autorizate.',
     pg_instance_health:'Citește I/O, WAL, lock-uri, replicare și rate PostgreSQL, cu vizibilitate și stări explicite.',
     pg_maintenance_candidates:'Citește estimări de întreținere, indexuri, autovacuum și progres REPACK. Nu execută operații.',
-    pg_upgrade_preflight:'Citește dovezile de compatibilitate și backup pentru pregătirea PG19. Comenzi rămâne SQLite; migrarea nu este executată.',
+    pg_upgrade_preflight:'Citește dovezile de compatibilitate și backup pentru pregătirea PG19. Indică motorul configurat al aplicației. Nu execută migrări.',
   }[name],parameters:{type:'object',properties:name==='pg_instance_health'||name==='pg_maintenance_candidates'?{instance:{type:'string',enum:instances}}:{},required:name==='pg_instance_health'||name==='pg_maintenance_candidates'?['instance']:[],additionalProperties:false}}));
 }
 
@@ -167,7 +192,7 @@ async function readSnapshot(path:string) {
   } finally {await handle.close();}
 }
 
-function render(snapshot:Json,name:ToolName,instance:string|undefined,instances:string[]) {
+function render(snapshot:Json,name:ToolName,instance:string|undefined,instances:string[],engine:string) {
   const collectedAt=String(snapshot.collected_at),age=(Date.now()-Date.parse(collectedAt))/1000;
   const base={schema_version:2,collector_version:snapshot.collector_version,collected_at:collectedAt,age_seconds:Math.round(age),stale:age<0||age>600,scope:'Operator-authorized read-only PostgreSQL metadata. Null is unknown; no business rows or SQL text.'};
   if(base.stale)return {...base,status:age<0?'future_snapshot':'stale_snapshot',data:null};
@@ -199,10 +224,10 @@ function render(snapshot:Json,name:ToolName,instance:string|undefined,instances:
   if(name==='pg_fleet_inventory')return result;
   const qualification=snapshot.qualification_evidence;
   const receipts=object(qualification)&&qualification.schema_version===1&&object(qualification.instances)?qualification.instances:null;
-  return {...result,application:{current_database_engine:'sqlite',target_major:19,target_instance:null,cutover_executed:false},
+  return {...result,application:{current_database_engine:engine,target_major:19,target_instance:null,cutover_executed:engine==='sqlite'?false:null},
     backups:Object.fromEntries(instances.map(id=>[id,object(snapshot.backup_evidence)?safe(snapshot.backup_evidence[id]):null])),
     qualification_evidence:receipts?{schema_version:1,instances:Object.fromEntries(instances.map(id=>[id,qualificationReceipt(receipts[id],id)]))}:null,
-    preflight:pick(snapshot.preflight,fields('ready qualification checks')),execution_authorized:false,
+    preflight:scopedPreflight(snapshot.preflight,instances),execution_authorized:false,
     required_qualification:['full_backup_restore','roles_authentication_acl','application_parity','replica_transition','storage_capacity','authorized_maintenance_window'],
     qualification:'Diagnostic evidence only. A timer or copied archive is not proof of a full restore. Owner authorization and technical qualification are separate.'};
 }
@@ -227,7 +252,7 @@ export async function createManagerAiPostgres({check,signal,selectedPortfolio}:{
     if(!names.includes(name as ToolName)||!object(args)||Object.keys(args).some(k=>!instanceTool||k!=='instance')||
       (instanceTool&&(typeof args.instance!=='string'||!config.instances.includes(args.instance))))return {status:'invalid_arguments'};
     let result:unknown;
-    try{result=render(await readSnapshot(config.path),name as ToolName,args.instance as string|undefined,config.instances);}
+    try{result=render(await readSnapshot(config.path),name as ToolName,args.instance as string|undefined,config.instances,config.engine);}
     catch(error){
       const code=(error as NodeJS.ErrnoException)?.code,message=(error as Error)?.message;
       result={status:code==='EACCES'||code==='EPERM'?'snapshot_permission_denied':message==='snapshot_schema_unsupported'?message:message==='snapshot_invalid'||error instanceof SyntaxError?'snapshot_invalid':'snapshot_unavailable',data:null};
