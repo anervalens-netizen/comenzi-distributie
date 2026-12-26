@@ -3,7 +3,7 @@ import { constants, closeSync, createReadStream, fstatSync, fsyncSync, lstatSync
 import type { BigIntStats } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import { BUSINESS_PROJECTION_VERSION } from './business-projection-contract';
 import type { BusinessDatabaseKey } from './business-runtime';
 
@@ -172,23 +172,75 @@ function memoMatches(pair: Pair): boolean {
       && sameIdentity(pair.data.identity, value.data) && sameIdentity(pair.receipt.identity, value.receipt);
   } finally { closeSync(fd); }
 }
-async function fullVerification(data: OpenFile, directory: Directory): Promise<string> {
-  const path = join(directory.anchor, 'data.sqlite');
-  assertDirectory(directory); assertFile(data, path); noJournal(directory);
-  const hash = createHash('sha256');
-  let bytes = 0;
-  for await (const chunk of createReadStream(path, {fd: data.fd, autoClose: false, start: 0,
-    end: Number(data.identity.size) - 1, highWaterMark: 1024 * 1024})) {
-    hash.update(chunk); bytes += chunk.length;
+// SQLite may scan several GiB. Keep a single thread only while this projection
+// needs integrity checks. No request context, credentials or runtime arguments.
+const integrityModule = new URL('data:text/javascript,' + encodeURIComponent(`
+  import { DatabaseSync } from 'node:sqlite';
+  import { parentPort } from 'node:worker_threads';
+  parentPort.on('message', path => {
+    const database = new DatabaseSync(path, {readOnly: true});
+    try {
+      if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw Error('SQLite integrity failed');
+    } finally { database.close(); }
+    parentPort.postMessage(true);
+  });
+`));
+
+export class ProjectionChecks {
+  #worker?: Worker;
+  #pending?: (passed: boolean) => void;
+  #closed = false;
+
+  async check(path: string) {
+    if (this.#closed || this.#pending) throw Error('Reporting component checker unavailable');
+    if (!this.#worker) {
+      this.#worker = new Worker(integrityModule, {env: {}, execArgv: []});
+      this.#worker.on('message', passed => this.#pending?.(passed === true));
+      // Wait for exit even on error before releasing the anchored descriptor.
+      this.#worker.once('error', () => { this.#closed = true; });
+      this.#worker.once('exit', () => { this.#closed = true; this.#pending?.(false); });
+    }
+    const worker = this.#worker;
+    try {
+      const passed = await new Promise<boolean>(resolve => {
+        this.#pending = resolve;
+        worker.postMessage(path);
+      });
+      if (!passed || this.#closed) throw Error('Reporting component integrity failed');
+    } finally { this.#pending = undefined; }
   }
-  if (String(bytes) !== data.identity.size) throw Error('Reporting component read was incomplete');
-  assertDirectory(directory); assertFile(data, path); noJournal(directory);
-  const database = new DatabaseSync(path, {readOnly: true});
+
+  async close() {
+    this.#closed = true;
+    await this.#worker?.terminate();
+  }
+}
+
+async function fullVerification(data: OpenFile, directory: Directory, checks?: ProjectionChecks): Promise<string> {
+  const path = join(directory.anchor, 'data.sqlite');
+  const validate = () => { assertDirectory(directory); assertFile(data, path); noJournal(directory); };
+  validate();
+  async function digest() {
+    const hash = createHash('sha256');
+    let bytes = 0;
+    for await (const chunk of createReadStream(path, {fd: data.fd, autoClose: false, start: 0,
+      end: Number(data.identity.size) - 1, highWaterMark: 1024 * 1024})) {
+      hash.update(chunk); bytes += chunk.length;
+    }
+    if (String(bytes) !== data.identity.size) throw Error('Reporting component read was incomplete');
+    validate();
+    return hash.digest('hex');
+  }
+  // Both independent scans must finish before the directory and file can
+  // close, even on failure. Revalidate each scan and the final joined result.
+  const scanner = checks ?? new ProjectionChecks();
   try {
-    if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw Error('Reporting component integrity failed');
-  } finally { database.close(); }
-  assertDirectory(directory); assertFile(data, path); noJournal(directory);
-  return hash.digest('hex');
+    const [sha, integrity] = await Promise.allSettled([digest(), scanner.check(path).then(validate)]);
+    if (sha.status === 'rejected') throw sha.reason;
+    if (integrity.status === 'rejected') throw integrity.reason;
+    validate();
+    return sha.value;
+  } finally { if (!checks) await scanner.close(); }
 }
 function publishMemo(pair: Pair) {
   if (!boot) return;
@@ -213,13 +265,13 @@ function publishMemo(pair: Pair) {
 
 /** Reuse only the exact verified pair in this boot; legacy cache verifies once. */
 export async function readVerifiedProjectionComponent(path: string, key: BusinessDatabaseKey,
-  version: string): Promise<ProjectionComponent | undefined> {
+  version: string, checks?: ProjectionChecks): Promise<ProjectionComponent | undefined> {
   try { lstatSync(dirname(path)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
   const pair = openPair(path, key, version);
   try {
     if (!memoMatches(pair)) {
-      if (await fullVerification(pair.data, pair.directory) !== pair.component.sha256) {
+      if (await fullVerification(pair.data, pair.directory, checks) !== pair.component.sha256) {
         throw Error('Reporting component checksum differs');
       }
       assertPair(pair);
@@ -232,14 +284,14 @@ export async function readVerifiedProjectionComponent(path: string, key: Busines
 
 /** The builder closes SQLite and makes data read-only before this verification. */
 export async function prepareProjectionComponent(path: string,
-  expected: Pick<ProjectionComponent, 'key' | 'version' | 'path'>) {
+  expected: Pick<ProjectionComponent, 'key' | 'version' | 'path'>, checks?: ProjectionChecks) {
   componentPath(path); componentPath(expected.path);
   if (!/^[a-f0-9]{64}$/.test(expected.version)) throw Error('Invalid reporting component identity');
   const directory = privateDirectory(dirname(path));
   let data: OpenFile | undefined;
   try {
     data = openFile(join(directory.anchor, 'data.sqlite'), dataLimit);
-    const sha256 = await fullVerification(data, directory);
+    const sha256 = await fullVerification(data, directory, checks);
     const component: ProjectionComponent = {...expected, bytes: Number(data.identity.size), sha256};
     writeFileSync(join(directory.anchor, 'receipt.json'), JSON.stringify({format: BUSINESS_PROJECTION_VERSION, ...component}),
       {mode: 0o400, flag: 'wx'});

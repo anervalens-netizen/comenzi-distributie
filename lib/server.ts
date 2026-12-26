@@ -11,6 +11,7 @@ import {AccountWriteError} from './session-repository-async';
 import {CustomerWriteError} from './customer-write-repository-async';
 import {ImportAuthorizationChangedError} from './import-write-authorization-async';
 import {businessErrorMessages} from './business-http-errors';
+import {ReportProjectionWaitExpired} from './business-projection-budget';
 import {sqlIdentifier,sqlQuery} from './sql-database';
 import {readAppSettingsSnapshot,readAgentSettingsSnapshot,readRegionalSettingsSnapshot,readManagerMailSettingsSnapshot,readOrderSettingsSnapshot} from './settings-repository-async';
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
@@ -228,7 +229,7 @@ export async function settingsForOrder(order:Pick<Order,'userId'>):Promise<Setti
   return cfg;
 }
 export function response(data: unknown,status=200,extra?: HeadersInit) { const headers=new Headers(extra);headers.set('Cache-Control','no-store');headers.set('X-Content-Type-Options','nosniff');return Response.json(data,{status,headers}); }
-export function handleError(err: unknown) {
+export function handleError(err: unknown, method?: string) {
   if(err instanceof AppError) return response({error:err.message,...(err.currentRevision!==undefined?{currentRevision:err.currentRevision}:{})},err.status);
   if(err instanceof CustomerWriteError||err instanceof ImportAuthorizationChangedError)return response({error:err.message},err.status);
   if(err instanceof AccountWriteError){
@@ -236,6 +237,10 @@ export function handleError(err: unknown) {
     return response({error:businessErrorMessages[err.code]||'Operațiunea nu este disponibilă în starea curentă. Reîncarcă datele și încearcă din nou.',...(revision===undefined?{}:{currentRevision:revision})},err.status);
   }
   captureError(err);
+  if(method==='GET' && err instanceof ReportProjectionWaitExpired) {
+    console.warn('Business report wait for the shared projection timed out');
+    return response({error:'Datele raportului se pregătesc. Încearcă din nou peste 30 de secunde.'},503,{'Retry-After':'30'});
+  }
   console.error('Request failed',err instanceof Error?err.message:'unknown');
   return response({error:'Operațiunea nu a reușit. Datele salvate rămân disponibile; încearcă din nou.'},500);
 }

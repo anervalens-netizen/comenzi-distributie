@@ -14,7 +14,7 @@ import { BUSINESS_PROJECTION_VERSION, PROJECTION_PATHS, REPORT_SCHEMA_KEYS, REPO
   type StorageColumn, type StorageSchema, type StorageTable } from './business-projection-contract';
 import { historyFileGeneration, historyLogicalRevision } from './history-source-generation';
 import { BusinessProjectionPreparing, prepareProjectionTransaction } from './business-projection-budget';
-import { prepareProjectionComponent, readVerifiedProjectionComponent, type ProjectionComponent } from './business-projection-verification';
+import { ProjectionChecks, prepareProjectionComponent, readVerifiedProjectionComponent, type ProjectionComponent } from './business-projection-verification';
 
 const GIB = 1024 ** 3;
 const reserveBytes = 40 * GIB;
@@ -179,11 +179,12 @@ export async function exportProjectionTable(transaction: SqlReader, schema: Stor
   return count;
 }
 
-async function component(transaction: SqlReader, root: string, state: BusinessSourceState, schema: StorageSchema): Promise<Component> {
+async function component(transaction: SqlReader, root: string, state: BusinessSourceState, schema: StorageSchema, checks: ProjectionChecks, signal: AbortSignal): Promise<Component> {
   const version = sourceSchemaVersion(state, schema.key);
   const finalDirectory = join(root, 'components', schema.key + '-' + version);
   const finalPath = join(finalDirectory, 'data.sqlite');
-  const existing = await readVerifiedProjectionComponent(finalPath, schema.key, version);
+  const existing = await readVerifiedProjectionComponent(finalPath, schema.key, version, checks);
+  signal.throwIfAborted();
   if (existing) return existing;
   const directory = join(root, 'building', randomUUID());
   mkdirSync(directory, {recursive: true, mode: 0o700});
@@ -203,6 +204,7 @@ async function component(transaction: SqlReader, root: string, state: BusinessSo
         database.exec(definition.sql);
       }
       await exportProjectionTable(transaction, schema, table, database, () => {
+        signal.throwIfAborted();
         const bytes = statSync(path).size;
         if (bytes > byteLimit || managedBytes(root)>byteLimit) throw new Error('Reporting cache exceeds its size limit');
         capacity(root);
@@ -212,16 +214,19 @@ async function component(transaction: SqlReader, root: string, state: BusinessSo
       if (object.type === 'table' || !tableNames.has(object.table) && object.type !== 'view') continue;
       if (schema.key === 'application' && (object.type !== 'index' || object.table === 'users')) continue;
       database.exec(object.sql);
+      // Keep consecutive synchronous index builds from monopolizing one HTTP turn.
+      if (object.type === 'index') { await yieldTurn(); signal.throwIfAborted(); }
     }
     database.exec('COMMIT');
     database.close();
     chmodSync(path, 0o400);
-    const verified = await prepareProjectionComponent(path, {key: schema.key, version, path: finalPath});
+    const verified = await prepareProjectionComponent(path, {key: schema.key, version, path: finalPath}, checks);
+    signal.throwIfAborted();
     mkdirSync(dirname(finalDirectory), {recursive: true, mode: 0o700});
     try { renameSync(directory, finalDirectory); published = true; }
     catch (error) {
       if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
-      const raced = await readVerifiedProjectionComponent(finalPath, schema.key, version);
+      const raced = await readVerifiedProjectionComponent(finalPath, schema.key, version, checks);
       if (!raced) throw error;
       return raced;
     }
@@ -281,6 +286,12 @@ async function awaitPublisher(deadline?: number): Promise<BusinessProjection> {
 }
 
 async function buildProjection(deadline?:number): Promise<BusinessProjection> {
+  const checks = new ProjectionChecks();
+  try { return await buildWithChecks(checks, deadline); }
+  finally { await checks.close(); }
+}
+
+async function buildWithChecks(checks: ProjectionChecks, deadline?:number): Promise<BusinessProjection> {
   const root = rootPath(), runtime = getBusinessRuntime();
   return runtime.database.read(async transaction => {
     await prepareProjectionTransaction(transaction,deadline);
@@ -295,7 +306,7 @@ async function buildProjection(deadline?:number): Promise<BusinessProjection> {
       if (ready.version !== version || ready.historyGeneration !== historyGeneration||!Array.isArray(ready.components)||ready.components.length!==REPORT_SCHEMA_KEYS.length) throw new Error('Invalid reporting collection');
       for(const key of REPORT_SCHEMA_KEYS){
         const expected=sourceSchemaVersion(state,key),path=join(root,'components',key+'-'+expected,'data.sqlite');
-        const item=await readVerifiedProjectionComponent(path,key,expected);if(!item||item.key!==key)throw new Error('Reporting collection component missing');components.push(item);
+        const item=await readVerifiedProjectionComponent(path,key,expected,checks);if(!item||item.key!==key)throw new Error('Reporting collection component missing');components.push(item);
       }
       const now=new Date();utimesSync(final,now,now);return result;
     }
@@ -307,7 +318,32 @@ async function buildProjection(deadline?:number): Promise<BusinessProjection> {
     if (admission.rows[0]?.admitted !== true) throw new BusinessProjectionPreparing('Reporting projection is being prepared');
     pruneCache(root,version,state);
     if(managedBytes(root)>byteLimit)throw new Error('Reporting cache exceeds its size limit');
-    for (const key of REPORT_SCHEMA_KEYS) components.push(await component(transaction, root, state, state.manifest.schemas.find(schema => schema.key === key)!));
+    // Only one lane may export from the pinned SQL transaction. Independently
+    // verify reusable components in another lane, e.g. after an import + reboot.
+    // Existence only schedules work. Both lanes still verify every component.
+    const reuse = new ProjectionChecks(), stop = new AbortController();
+    const plan = REPORT_SCHEMA_KEYS.map((key, index) => {
+      const expected = sourceSchemaVersion(state, key);
+      const path = join(root, 'components', key + '-' + expected, 'data.sqlite');
+      return {key, index, expected, path, existing: existsSync(path)};
+    });
+    async function collect(existing: boolean) {
+      try {
+        for (const item of plan) {
+          if (stop.signal.aborted || item.existing !== existing) continue;
+          const {key, index, expected, path} = item;
+          const value = existing
+            ? await readVerifiedProjectionComponent(path, key, expected, reuse)
+            : await component(transaction, root, state, state.manifest.schemas.find(schema => schema.key === key)!, checks, stop.signal);
+          if (!value || value.key !== key) throw Error('Reporting collection component missing');
+          components[index] = value;
+        }
+      } catch (error) { stop.abort(error); }
+    }
+    // Drain both lanes before releasing the transaction and its publisher lock.
+    try { await Promise.all([collect(true), collect(false)]); }
+    finally { await reuse.close(); }
+    stop.signal.throwIfAborted();
     const directory = join(root, 'collections', '.building-' + randomUUID());
     mkdirSync(directory, {recursive: true, mode: 0o700});
     let published = false;

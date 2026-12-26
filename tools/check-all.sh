@@ -29,6 +29,7 @@ node tools/test-business-http-errors.mjs
 node tools/test-business-import-runtime.mjs
 node tools/test-business-import-recovery.mjs
 node tools/test-business-projection.mjs
+node tools/test-business-projection-cold.mjs
 node tools/test-report-publication.mjs
 node tools/test-business-projection-verification.mjs
 python3 -W error::ResourceWarning tools/test-business-runtime-guard.py

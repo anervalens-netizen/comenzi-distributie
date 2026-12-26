@@ -9,7 +9,7 @@ mkdirSync('work',{recursive:true});
 const root=mkdtempSync(resolve('work/business-http-errors-')),checks=[],selected=process.argv[2]||'all';
 globalThis.__businessErrorCaptures=[];
 try{
-  await build({stdin:{contents:"export {handleError} from './lib/server';export {managerImportAuthority} from './lib/import-write-authorization-async';export {AccountWriteError} from './lib/session-repository-async';",loader:'ts',resolveDir:resolve('.')},
+  await build({stdin:{contents:"export {handleError} from './lib/server';export {managerImportAuthority} from './lib/import-write-authorization-async';export {AccountWriteError} from './lib/session-repository-async';export {ReportProjectionWaitExpired} from './lib/business-projection-budget';",loader:'ts',resolveDir:resolve('.')},
     outfile:join(root,'errors.mjs'),bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent',plugins:[{name:'no-runtime-effects',setup(plugin){
       plugin.onResolve({filter:/^@\/lib\/runtime$|^\.\/business-runtime-node$|^\.\/error-reporting$/},args=>({path:args.path,namespace:'fixture'}));
       plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'js',contents:args.path==='@/lib/runtime'?'export const env={};':
@@ -51,7 +51,22 @@ try{
     const response=api.handleError(unknown);assert.equal(response.status,500);
     assert.doesNotMatch(JSON.stringify(await response.json()),/fixture internal SQL detail/);
     assert.deepEqual(globalThis.__businessErrorCaptures,[unknown]);
+    const wait=new api.ReportProjectionWaitExpired('Business report deadline exceeded');
+    const preparing=api.handleError(wait,'GET');
+    assert.equal(preparing.status,503);
+    assert.equal(preparing.headers.get('Cache-Control'),'no-store');
+    assert.equal(preparing.headers.get('Retry-After'),'30');
+    assert.deepEqual(await preparing.json(),{error:'Datele raportului se pregătesc. Încearcă din nou peste 30 de secunde.'});
+    assert.deepEqual(globalThis.__businessErrorCaptures,[unknown,wait]);
+    const calculation=new Error(wait.message);
+    for(const [error,method] of [[calculation,'GET'],[wait,'POST']]){
+      const failed=api.handleError(error,method);
+      assert.equal(failed.status,500);
+      assert.equal(failed.headers.has('Retry-After'),false);
+    }
+    assert.deepEqual(globalThis.__businessErrorCaptures,[unknown,wait,calculation,wait]);
   }finally{console.error=original;}
   checks.push('unrecognized errors remain private HTTP 500 responses with error capture');
+  checks.push('only a GET projection wait timeout returns a temporary, uncached 503');
   console.log(JSON.stringify({passed:true,checks,liveDatabase:false,productionEffects:false}));
 }finally{delete globalThis.__businessErrorCaptures;rmSync(root,{recursive:true,force:true});}

@@ -900,7 +900,7 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
 async function run(req: Request) {
   return requestIdentity.run({},()=>timedResponse(async noteError=>{
     try { return await dispatch(req); }
-    catch(err) { noteError?.(err); return handleError(err); }
+    catch(err) { noteError?.(err); return handleError(err,req.method); }
   },runtimeKind==='node'?req:undefined));
 }
 export const GET=run;
