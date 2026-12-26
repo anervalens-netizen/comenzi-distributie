@@ -83,6 +83,28 @@ def plaintext(archive, pinned, stored_digest, identity, decrypt_scratch):
         yield output, restore.digest(output)
 
 
+def reusable_receipt(path, archive, stored_digest, identity_hash):
+    """Treat broken cache content as a miss, but propagate filesystem errors."""
+    try:
+        known = json.loads(path.read_text(encoding='utf-8'))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return None
+    if not isinstance(known, dict):
+        return None
+    databases = known.get('databases')
+    digest = known.get('sha256')
+    release = known.get('release')
+    if (known.get('schema') == 2 and known.get('status') == 'restored_not_started'
+            and known.get('archive') == archive.name and known.get('stored_sha256') == stored_digest
+            and known.get('identity_sha256') == identity_hash
+            and isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest)
+            and (identity_hash is not None or digest == stored_digest)
+            and isinstance(release, str) and re.fullmatch('[0-9a-f]{40}', release)
+            and isinstance(databases, dict) and databases.get('mobiup.sqlite') == 'ok'
+            and all(status == 'ok' for status in databases.values())):
+        return known
+    return None
+
 
 def verify(folder, receipt, scratch, *, identity=None, decrypt_scratch=None, max_used_ratio=0.75):
     if receipt.resolve().is_relative_to(folder.resolve()):
@@ -101,13 +123,8 @@ def verify(folder, receipt, scratch, *, identity=None, decrypt_scratch=None, max
                 raise ValueError('Encrypted archive requires an age identity')
             public_identity = subprocess.check_output(['age-keygen', '-y', str(identity)], timeout=15)
             identity_hash = hashlib.sha256(public_identity.strip()).hexdigest()
-        try:
-            known = json.loads(receipt.read_text())
-        except FileNotFoundError:
-            known = {}
-        if (known.get('schema') == 2 and known.get('status') == 'restored_not_started'
-                and known.get('archive') == archive.name and known.get('stored_sha256') == stored_digest
-                and known.get('identity_sha256') == identity_hash):
+        known = reusable_receipt(receipt, archive, stored_digest, identity_hash)
+        if known is not None:
             if not archive.samefile(pinned):
                 raise RuntimeError('Receiver archive was replaced during verification')
             return {**known, 'reused': True}
