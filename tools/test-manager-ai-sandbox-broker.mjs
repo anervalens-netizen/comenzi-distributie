@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -37,9 +37,17 @@ try {
   }));
   server.listen(path);
   await once(server,'listening');
+  chmodSync(path,0o600);
   const signal=AbortSignal.timeout(7000);
   const request={language:'python',code:'print(43)',database:sample,
     inputs:[{kind:'input',filename:'sample.bin',mime_type:'application/octet-stream',bytes:sample}],signal};
+  chmodSync(path,0o660);
+  await assert.rejects(executeBrokerSandbox(path,request),{status:503});
+  chmodSync(path,0o600);
+  chmodSync(dir,0o770);
+  await assert.rejects(executeBrokerSandbox(path,request),{status:503});
+  chmodSync(dir,0o700);
+  assert.equal(calls,0,'unsafe socket or parent must fail before dispatch');
   assert.equal(JSON.parse(await executeBrokerSandbox(path,request)).stdout,'43');
   const abort=new AbortController();
   const pending=executeBrokerSandbox(path,{...request,code:'wait',signal:abort.signal});

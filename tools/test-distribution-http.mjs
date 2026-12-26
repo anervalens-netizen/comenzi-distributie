@@ -370,7 +370,7 @@ try{
  await waitFor(()=>browser.evaluate(`document.querySelector('.vodafone-focus')?.textContent.includes(${JSON.stringify(focusSerial(40))})`),'Focus stock drill-down');
  await browser.evaluate(`[...document.querySelectorAll('.vodafone-focus button')].find(button=>button.textContent==='Închide detaliul').click()`);
 
- await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Evoluție lunară · Activări Digi"] strong')?.textContent==="2"`),'distinct Digi activations from separate periods after case-only replay');
+ await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Activări în perioada selectată · Digi · Evoluție lunară"] strong')?.textContent==="2"`),'distinct Digi activations from separate periods after case-only replay');
  for(const label of ['Activări Vodafone','SIM 0 · Vodafone','SIM cu credit · Vodafone','Comisionabile · Vodafone','Distribuite · Vodafone','Activări Digi']){
   await browser.evaluate('(()=>{const b=[...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==='+JSON.stringify('Evoluție lunară · '+label)+');b.focus();b.click()})()');
   await waitFor(()=>browser.evaluate('!!document.querySelector("[role=dialog] .monthly-sales-table")'),'activation monthly dialog '+label);
@@ -382,9 +382,9 @@ try{
   assert.equal(await browser.evaluate('document.activeElement?.getAttribute("aria-label")'),'Evoluție lunară · '+label);
  }
  await browser.evaluate(`document.querySelector('[aria-label="martie 2026"]').click()`);
- await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Evoluție lunară · Activări Digi"] strong')?.textContent==="3"`),'Digi card sums both sources for the selected months');
+ await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Activări în perioada selectată · Digi · Evoluție lunară"] strong')?.textContent==="3"`),'Digi card sums both sources for the selected months');
  assert(!(await browser.evaluate(`document.querySelector('[aria-label="Activări digi"]').textContent.includes("Raport oficial Digi")`)));
- await browser.evaluate(`document.querySelector('[aria-label="Evoluție lunară · Activări Digi"]').click()`);
+ await browser.evaluate(`document.querySelector('[aria-label="Activări în perioada selectată · Digi · Evoluție lunară"]').click()`);
  await waitFor(()=>browser.evaluate(`document.querySelector('[role="dialog"] [data-month="2026-03"] td')?.textContent==="1"`),'Digi historic activation month in the chart');
  assert.equal(await browser.evaluate(`document.querySelectorAll('[role="dialog"] .monthly-trend-plot path').length`),1);
  assert(!(await browser.evaluate(`document.querySelector('[role="dialog"]').textContent.includes('Evidență internă TR')`)));
@@ -396,7 +396,7 @@ try{
  await browser.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
  await waitFor(()=>browser.evaluate('!document.querySelector("[role=dialog]")'),'close Digi mixed-coverage trend');
  await browser.evaluate(`document.querySelector('[aria-label="martie 2026"]').click()`);
- await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Evoluție lunară · Activări Vodafone"] strong')?.textContent==="9"`),'restore the original activation selection');
+ await waitFor(()=>browser.evaluate(`document.querySelector('[aria-label="Activări în perioada selectată · Vodafone · Evoluție lunară"] strong')?.textContent==="9"`),'restore the original activation selection');
 
  for(const [width,height] of [[360,800],[390,844]]){
   await browser.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});await browser.evaluate('scrollTo(0,0)');

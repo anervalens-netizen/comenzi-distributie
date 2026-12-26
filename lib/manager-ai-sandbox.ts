@@ -1,10 +1,9 @@
-import { lstatSync } from 'node:fs';
 import { extname } from 'node:path';
 import type { ManagerAiCell } from './manager-ai';
 import type { ManagerAiPreparedArtifact } from './manager-ai-media-contract';
 import { normalizeManagerAiSandboxArtifact } from './manager-ai-sandbox-artifacts';
 import { executeLocalSandbox, localSandboxAvailable, maxArtifactBytes, maxFiles, SandboxFailure, type ManagerAiSandboxRequest } from './manager-ai-sandbox-execution';
-import { executeBrokerSandbox } from './manager-ai-sandbox-broker';
+import { brokerSocketAvailable, executeBrokerSandbox } from './manager-ai-sandbox-broker';
 import { fail } from './server';
 export type { ManagerAiSandboxRequest } from './manager-ai-sandbox-execution';
 
@@ -109,7 +108,7 @@ export function managerAiSandboxAvailable():boolean {
   if(process.env.MOBIUP_MANAGER_AI_SANDBOX_ENABLED!=='1')return false;
   const socket=process.env.MOBIUP_MANAGER_AI_SANDBOX_SOCKET;
   if(!socket)return localSandboxAvailable();
-  try { return lstatSync(socket).isSocket(); } catch { return false; }
+  return brokerSocketAvailable(socket);
 }
 
 let occupied=false;

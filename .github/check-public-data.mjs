@@ -16,23 +16,30 @@ const sensitivePatterns=[
 const fixturePath=/(?:^|\/)(?:__tests__|__fixtures__|tests?|fixtures?|specs?|test[-_]?data)(?:\/|$)|(?:^|\/)(?:tests?|fixtures?)[._-][^/]+$|[._-](?:test|spec|fixture)\.[^/]+$/i;
 const contactField=/\b(?:contact|contactName|contact_name|persoana|person|phone|phoneNumber|phone_number|telefon)\b/i;
 function hasContactContext(text,index,length){
- const before=text.slice(0,index),after=text.slice(index+length);
+ // Bound both the same-field and small-object contexts around this match.
+ const before=text.slice(Math.max(0,index-400),index),after=text.slice(index+length,index+length+400);
  const start=Math.max(before.lastIndexOf('\n'),before.lastIndexOf('{'),before.lastIndexOf('}'),before.lastIndexOf(';'))+1;
  const boundary=after.search(/[\n{};]/);
- const end=boundary<0?text.length:index+length+boundary;
- if(contactField.test(text.slice(Math.max(start,index-160),Math.min(end,index+length+160))))return true;
+ const end=boundary<0?after.length:boundary;
+ if(contactField.test(before.slice(Math.max(start,before.length-160))+text.slice(index,index+length)+after.slice(0,Math.min(end,160))))return true;
  // A small, flat object also supports multiline fixture/contact records without
  // borrowing labels from adjacent objects or unrelated lines. This is a text
  // heuristic, not a parser: nested/large records, computed strings and other
  // phone formats can escape detection; labels near unrelated digits can flag.
- const open=before.lastIndexOf('{'),close=text.indexOf('}',index+length);
- if(open<0||close<0||close-open>400)return false;
- const record=text.slice(open+1,close);
+ const open=before.lastIndexOf('{'),close=after.indexOf('}');
+ if(open<0||close<0||before.length-open+length+close>400)return false;
+ const record=text.slice(index-before.length+open+1,index+length+close);
  return !/[{};]/.test(record)&&record.split('\n').length<=6&&contactField.test(record);
 }
 export function inspectPublicFile(path,text='',{checkPersonalContact=true}={}){
  const issues=[];
- const add=(kind,index=0)=>issues.push({path,kind,line:text.slice(0,index).split('\n').length});
+ // Matches arrive in ascending order within each rule.
+ let line=1,cursor=0;
+ const add=(kind,index=0)=>{
+  if(index<cursor){line=1;cursor=0;}
+  while(cursor<index)if(text[cursor++]==='\n')line++;
+  issues.push({path,kind,line});
+ };
  if((privatePath.test(path)&&!path.endsWith('.env.example'))||privateDirs.test(path))add('private-file-path');
  if(/(?:^|\/)(?:screenshots|design-screenshots)(?:\/|$)/.test(path)||path.startsWith('public/products/'))add('private-or-generated-asset');
  for(const [kind,pattern] of sensitivePatterns){pattern.lastIndex=0;for(const m of text.matchAll(pattern))add(kind,m.index);}

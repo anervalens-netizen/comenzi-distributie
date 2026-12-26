@@ -1,4 +1,6 @@
 import { Buffer } from 'node:buffer';
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute } from 'node:path';
 import { createConnection, type Socket } from 'node:net';
 import { executeLocalSandbox, inputBytes, maxArtifactBytes, maxCodeBytes, maxDatabaseBytes, maxFiles, maxWorkerBytes, SandboxFailure, type ManagerAiSandboxRequest } from './manager-ai-sandbox-execution';
 
@@ -105,8 +107,22 @@ function writeFrame(socket:Socket,parts:readonly Uint8Array[]) {
   for(const part of parts)if(part.length)socket.write(part);
 }
 
+export function brokerSocketAvailable(path:string):boolean {
+  const uid=process.geteuid?.();
+  if(uid===undefined||!isAbsolute(path))return false;
+  try {
+    const dir=dirname(path);
+    if(realpathSync(dir)!==dir)return false;
+    const parent=lstatSync(dir);
+    if(!parent.isDirectory()||(parent.uid!==0&&parent.uid!==uid)||(parent.mode&0o022)!==0)return false;
+    const entry=lstatSync(path);
+    return entry.isSocket()&&entry.uid===uid&&(entry.mode&0o777)===0o600;
+  } catch { return false; }
+}
+
 export async function executeBrokerSandbox(path:string,request:ManagerAiSandboxRequest):Promise<string> {
   request.signal.throwIfAborted();
+  if(!brokerSocketAvailable(path))throw unavailable();
   const parts=encodeRequest(request);
   const socket=createConnection(path);
   const signal=AbortSignal.any([request.signal,AbortSignal.timeout(lifetimeMs)]);

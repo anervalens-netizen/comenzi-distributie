@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -51,6 +52,26 @@ class BrokerReleaseTest(unittest.TestCase):
             self.assertEqual(active(second).read_bytes(), b"second")
             self.assertEqual(active(first).read_bytes(), b"first")
             self.assertIsNone(active(legacy))
+            obsolete = release(5, b"obsolete")
+            module.prepare(obsolete, store, uid)
+            stale = store / ".broker-abcdefgh"
+            stale.write_bytes(b"interrupted")
+            os.utime(stale, (1, 1))
+            fresh = store / ".broker-zbcdefgh"
+            fresh.write_bytes(b"pending")
+            unrelated = store / "unmanaged"
+            unrelated.write_bytes(b"retained")
+            module.prune(second, first, store, uid)
+            self.assertTrue(stale.exists(), "preserve artifacts when other releases remain")
+            for retired in (legacy, same, obsolete):
+                shutil.move(retired, folder / ("retired-" + retired.name))
+            module.prune(second, first, store, uid)
+            (folder / ("retired-" + legacy.name)).rename(legacy)
+            self.assertEqual(active(second).read_bytes(), b"second")
+            self.assertEqual(active(first).read_bytes(), b"first")
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists() and unrelated.exists())
+            self.assertEqual(len(list(store.glob("*.mjs"))), 2)
             (second / module.FILENAME).write_bytes(b"unexpected")
             with self.assertRaises(ValueError):
                 module.prepare(second, store, uid)

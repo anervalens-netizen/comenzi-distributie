@@ -16,6 +16,11 @@ const mobile='07'+[2,6,0,4,8,1,5,9].join('');
 const grouped=mobile.slice(1).match(/.{3}/g).join(' ');
 const formats=[mobile,`+40${mobile.slice(1)}`,`0040${mobile.slice(1)}`,`+40 ${grouped}`,`0040 ${grouped}`,`+40 (${grouped.slice(0,3)}) ${grouped.slice(4)}`,`+40-${grouped.replaceAll(' ','-')}`,`0040.${grouped.replaceAll(' ','.')}`];
 const flagged=(path,text)=>inspectPublicFile(path,text).some(x=>x.kind==='possible-personal-contact');
+const rows=Array.from({length:2000},(_,i)=>`{contact:'Synthetic ${i}',phone:'${mobile}'}`).join('\n');
+const contacts=inspectPublicFile('src/demo.ts',rows).filter(issue=>issue.kind==='possible-personal-contact');
+assert.deepEqual(contacts.map(c=>c.line),Array.from({length:2000},(_,i)=>i+1));
+assert.ok(flagged('src/demo.ts',`${'x'.repeat(500)}{contact:'Synthetic',\nphone:'${mobile}'}`));
+assert.ok(!flagged('src/demo.ts',`contact;${'x'.repeat(500)} ${mobile}`));
 for(const phone of formats){
  assert.ok(flagged('tools/test-demo.mjs',`const sample='${phone}';`),'test filename rejects suspect mobile');
  assert.ok(flagged('src/demo.ts',`{contact:'Synthetic',phone:'${phone}'}`),'contact and phone need no address or tax ID');
