@@ -43,6 +43,18 @@ same-user cache trust boundary; it is not a signature against a compromised
 cache owner. It does not cache authorization, source revisions or report results.
 Database snapshot and live access-scope checks remain unchanged.
 
+Unpinned activation reports and combined partner pages materialize only the
+application, both operator ledgers and reports, and Vodafone Focus evidence.
+They retain the full publication version and recheck the caller's access.
+The smaller collection shares verified files and the publisher lock with the
+complete projection. A pinned report, warmup or import still needs a complete
+projection. The optional synthetic measurement includes the SQLite export,
+report worker and final version check on separate cold caches.
+
+```sh
+MEASURE_ACTIVATION_PROJECTION=1 node tools/test-business-projection-cold.mjs
+```
+
 ## Commercial Focus and portfolio reads
 
 In PostgreSQL mode, commercial Focus reads sales and customer history through

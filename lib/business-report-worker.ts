@@ -16,10 +16,13 @@ import type { BusinessReportOperation } from './business-report-runtime';
 if (process.env.MOBIUP_REPORT_PROJECTION !== '1' || process.env.MOBIUP_DATABASE_ENGINE !== 'sqlite') {
   throw new Error('An explicitly isolated reporting projection is required');
 }
-const {operation, args} = workerData as {operation: BusinessReportOperation; args: unknown[]};
+const {operation, args, publicationDirectory} = workerData as {operation: BusinessReportOperation; args: unknown[]; publicationDirectory?: string};
 async function calculate() {
   switch (operation) {
-    case 'activations': return readActivationsLocal(...args as Parameters<typeof readActivationsLocal>);
+    case 'activations': {
+      const [month, sites, provider, query] = args as Parameters<typeof readActivationsLocal>;
+      return readActivationsLocal(month, sites, provider, query, undefined, undefined, publicationDirectory);
+    }
     case 'combined-activations': return readPartnerPage(...args as Parameters<typeof readPartnerPage>);
     case 'verify-sim': return verifySim(...args as Parameters<typeof verifySim>);
     case 'client-sales': {
