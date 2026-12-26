@@ -64,8 +64,12 @@ function managedBytes(root:string){
   return total;
 }
 /** Only disposable cache entries are removed. In-flight reads are bounded to 11 minutes. */
-function pruneCache(root:string,current:string){
-  const cutoff=Date.now()-30*60_000,used=new Set<string>();
+function pruneCache(root:string,current:string,state:BusinessSourceState){
+  const cutoff=Date.now()-30*60_000;
+  // The pending collection has no receipt yet. Its unchanged components can
+  // outlive every earlier collection. Retain only exact snapshot identities
+  // here and let component() perform the usual file and receipt verification.
+  const used=new Set(REPORT_SCHEMA_KEYS.map(key=>key+'-'+sourceSchemaVersion(state,key)));
   const collections=join(root,'collections');
   if(existsSync(collections))for(const name of readdirSync(collections)){
     if(/^\.building-[a-f0-9-]{36}$/.test(name)){
@@ -301,7 +305,7 @@ async function buildProjection(deadline?:number): Promise<BusinessProjection> {
     const admission = await transaction.query(sqlQuery('read', 'SELECT 0 AS admitted',
       'SELECT pg_catalog.pg_try_advisory_xact_lock(1129270605,2) AS admitted'));
     if (admission.rows[0]?.admitted !== true) throw new BusinessProjectionPreparing('Reporting projection is being prepared');
-    pruneCache(root,version);
+    pruneCache(root,version,state);
     if(managedBytes(root)>byteLimit)throw new Error('Reporting cache exceeds its size limit');
     for (const key of REPORT_SCHEMA_KEYS) components.push(await component(transaction, root, state, state.manifest.schemas.find(schema => schema.key === key)!));
     const directory = join(root, 'collections', '.building-' + randomUUID());
