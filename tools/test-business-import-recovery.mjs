@@ -27,7 +27,7 @@ try{
     './server':'export const fail=(status,message)=>{throw Object.assign(Error(message),{status});};export const requireManager=user=>{if(user.role!=="manager")throw Error("Manager required");};export const response=(body,status=200)=>Response.json(body,{status});export const jsonBody=request=>request.json();export const readLimited=async request=>Buffer.from(await request.arrayBuffer());',
     'history-worker':'import {EventEmitter} from "node:events";export const spawn=()=>{const child=new EventEmitter();child.pid=process.pid;child.unref=()=>{};return child;};',
   };
-  await build({stdin:{contents:"export * from './lib/business-import-stage';export * from './lib/business-import-publish';export * from './lib/business-projection-contract';export * from './lib/business-projection-verification';export * from './lib/business-runtime';export * from './lib/client-history-import-node';",loader:'ts',resolveDir:resolve('.')},
+  await build({stdin:{contents:"export * from './lib/business-import-stage';export * from './lib/business-import-reserve';export * from './lib/business-import-publish';export * from './lib/business-projection-contract';export * from './lib/business-projection-verification';export * from './lib/business-runtime';export * from './lib/client-history-import-node';",loader:'ts',resolveDir:resolve('.')},
     outfile:join(root,'fixture.mjs'),bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent',plugins:[{name:'synthetic-business-boundaries',setup(plugin){
       plugin.onResolve({filter:/^\.\/business-|^\.\/import-write-authorization$|^\.\/server$/},args=>Object.hasOwn(fixtures,args.path)?{path:args.path,namespace:'fixture'}:undefined);
       plugin.onResolve({filter:/^node:child_process$/},args=>args.importer.endsWith('/client-history-import-node.ts')?{path:'history-worker',namespace:'fixture'}:undefined);
@@ -111,6 +111,43 @@ try{
       }
     }
     checks.push('SIM seeds share private read-only baselines, with Vodafone reference data for the first Digi sales import');
+    const source=globalThis.__historyStageFixture.projection,cache=process.env.MOBIUP_PG_PROJECTION_DIR;
+    source.components=['vodafone_ledger','vodafone_report'].map(key=>{
+      const path=join(projection,api.PROJECTION_PATHS[key]);
+      return {key,path,version:'a'.repeat(64),bytes:statSync(path).size,sha256:createHash('sha256').update(readFileSync(path)).digest('hex')};
+    });
+    const reserve=join(cache,'sim-reserve-v1'),ledger=join(reserve,api.PROJECTION_PATHS.vodafone_ledger);
+    const cancelled=new AbortController();cancelled.abort();
+    await assert.rejects(api.warmImportReserve(source,cancelled.signal),{name:'AbortError'});
+    const warm=await api.warmImportReserve(source);
+    if(warm!=='skipped'){
+      assert.equal(warm,'ready');
+      assert.equal(await api.warmImportReserve(source),'current');
+      const saved=statSync(ledger),request=makeRequest();request.job.kind='sim_sales_vodafone';
+      assert.equal(saved.nlink,1);assert.notEqual(saved.ino,statSync(source.components[0].path).ino);
+      const interrupted=join(cache,'import-stages','.preparing-'+request.job.id);
+      mkdirSync(interrupted,{mode:0o700});
+      writeFileSync(join(interrupted,'partial'),'abandoned before publication');
+      const first=await prepare(request);
+      assert.equal(existsSync(interrupted),false);
+      assert.equal(existsSync(join(first.directory,'partial')),false);
+      assert.equal(api.readStage(first.directory).phase,'preview');
+      assert.equal(statSync(join(first.directory,'baseline',api.PROJECTION_PATHS.vodafone_ledger)).ino,saved.ino);
+      assert.equal(existsSync(reserve),false);
+      assert.equal(api.claimImportReserve(source,first.directory),undefined);
+      assert.equal(await api.warmImportReserve(source),'ready');
+      const [component]=source.components;
+      component.version='b'.repeat(64);
+      assert.equal(api.claimImportReserve(source,first.directory),undefined);
+      component.version='a'.repeat(64);
+      chmodSync(ledger,0o600);writeFileSync(ledger,'modified');chmodSync(ledger,0o400);
+      assert.equal(api.claimImportReserve(source,first.directory),undefined);
+      const retry=makeRequest();retry.job.kind='sim_activations_vodafone';
+      const second=await prepare(retry);
+      assert.deepEqual(readFileSync(join(second.directory,'baseline',api.PROJECTION_PATHS.vodafone_ledger)),readFileSync(component.path));
+      for(const path of [first.directory,second.directory])rmSync(path,{recursive:true});
+      checks.push('A verified reserve can be used once. Modified and stale copies are never admitted');
+    }
   }
   if(selected==='all'||selected==='source'){
     const request=makeRequest(),{directory,context}=await prepare(request);

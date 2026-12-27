@@ -151,4 +151,109 @@ class ImportDeltaTest(unittest.TestCase):
         self.assertFalse((ordinary / 'delta-receipt.json').exists())
 
 
+
+class SimChangesTest(unittest.TestCase):
+    def fixture(self):
+        from sim_changes import Changes
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root/'data').mkdir()
+        (root/'baseline').mkdir()
+        schema = 'vodafone_ledger'
+        path = 'activations.sqlite'
+        columns = [{'name': name, 'affinity': kind, 'nullable': False}
+                   for name, kind in [('id','integer'), ('v','text')]]
+        table = {'name': 'activation_movements', 'columns': columns, 'primaryKey': ['id']}
+        context = {'format': 'comenzi-business-import-stage-v1', 'sourceVersion': 'v1', 'actionId': 'example',
+                   'changedSchemas': [schema], 'paths': {schema: path}, 'resultPaths': {schema: path},
+                   'manifest': {'schemas': [{'key': schema, 'tables': [table]}]}}
+        (root/'context.json').write_text(json.dumps(context))
+        db = sqlite3.connect(root/'data'/path)
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE activation_movements(id INTEGER PRIMARY KEY, v TEXT UNIQUE);
+                            INSERT INTO activation_movements VALUES(1,'first'),(2,'second'),(3,'third');""")
+        changes = Changes(root, context)
+        changes.begin(db, schema)
+        return root, db, changes
+
+    def complete(self, root, db, changes):
+        db.commit()
+        changes.finish(db, 'vodafone_ledger')
+        db.close()
+        changes.seal(root/'data')
+
+    def test_first_image_replace_key_move_and_rollback(self):
+        root, db, changes = self.fixture()
+        db.executescript("""BEGIN;
+            DELETE FROM activation_movements;
+            ROLLBACK;
+            BEGIN;
+            UPDATE activation_movements SET v='intermediate' WHERE id=2;
+            INSERT OR REPLACE INTO activation_movements VALUES(2,'first');
+            UPDATE activation_movements SET id=5 WHERE id=3;
+            INSERT OR IGNORE INTO activation_movements VALUES(7,'first');
+            INSERT INTO activation_movements VALUES(6,'temporary');
+            DELETE FROM activation_movements WHERE id=6;
+            COMMIT;""")
+        self.complete(root, db, changes)
+        receipt = delta.build(root/'context.json', reserve=0)
+        events = [json.loads(line) for line in (root/'delta.ndjson').read_text().splitlines()]
+        self.assertEqual(receipt['changes'], 4)
+        self.assertEqual([(e['kind'], e['cells'][0][1]) for e in events[2:-2]],
+                         [('delete','1'), ('upsert','2'), ('delete','3'), ('upsert','5')])
+
+    def test_changed_files_fail_before_receipt(self):
+        for path in ('baseline/vodafone_ledger.before', 'baseline/vodafone_ledger.after',
+                     'data/activations.sqlite', 'baseline/sim-changes.json'):
+            root, db, changes = self.fixture()
+            self.complete(root, db, changes)
+            with (root/path).open('ab') as stream:
+                stream.write(b'x')
+            with self.assertRaises(ValueError):
+                delta.build(root/'context.json', reserve=0)
+            self.assertFalse((root/'delta-receipt.json').exists())
+
+    def test_ledger_lookup_work_is_bounded(self):
+        root, db, changes = self.fixture()
+        # A scan of the growing journal per insert exceeds this instruction
+        # budget even on a small batch. No machine-dependent time threshold.
+        calls = 0
+        def step():
+            nonlocal calls
+            calls += 1
+            return calls > 500
+        db.set_progress_handler(step, 1000)
+        db.executemany('INSERT INTO activation_movements VALUES(?,?)', ((i, str(i)) for i in range(10,1010)))
+        db.set_progress_handler(None, 0)
+        self.complete(root, db, changes)
+        self.assertEqual(delta.build(root/'context.json', reserve=0)['changes'], 1000)
+
+    def test_seed_refuses_alias_or_unapplied_wal(self):
+        import sim_changes
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed = root/'data/generations/postgresql-snapshot'
+            seed.mkdir(parents=True)
+            stage = seed.parent/'stage'
+            stage.mkdir()
+            (root/'baseline').mkdir()
+            path = seed/'activations.sqlite'
+            path.write_bytes(b'example')
+            path.chmod(0o400)
+            os.link(path, root/'baseline'/path.name)
+            os.link(path, root/'external')
+            with self.assertRaises(ValueError):
+                sim_changes.seed(root, seed, stage)
+            (root/'external').unlink()
+            wal = seed/(path.name+'-wal')
+            wal.write_bytes(b'pending')
+            with self.assertRaises(ValueError):
+                sim_changes.seed(root, seed, stage)
+            wal.write_bytes(b'')
+            sim_changes.seed(root, seed, stage)
+            self.assertEqual((stage/path.name).stat().st_nlink, 1)
+            self.assertEqual((stage/path.name).read_bytes(), b'example')
+
+
 if __name__ == '__main__': unittest.main()

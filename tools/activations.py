@@ -57,6 +57,8 @@ def date(value):
 
 
 def xml_rows(archive, target, strings):
+    ns = '{' + NS['s'] + '}'
+    value_tag, formula_tag, text_tag = ns+'v', ns+'f', ns+'t'
     with archive.open(target) as stream:
         parents = []
         for event, element in ET.iterparse(stream, events=('start', 'end')):
@@ -76,7 +78,7 @@ def xml_rows(archive, target, strings):
                     if col > 33 or col in cells:
                         raise ImportError('Unexpected or duplicate column')
                     kind = cell.get('t', 'n')
-                    value = cell.findtext('s:v', default='', namespaces=NS)
+                    value = cell.findtext(value_tag, default='')
                     if kind == 's':
                         try:
                             index = int(value)
@@ -86,8 +88,8 @@ def xml_rows(archive, target, strings):
                         except (IndexError, ValueError):
                             raise ImportError('Invalid shared string') from None
                     elif kind == 'inlineStr':
-                        value = ''.join(n.text or '' for n in cell.findall('.//s:t', NS))
-                    if cell.find('s:f', NS) is not None or kind == 'e':
+                        value = ''.join(n.text or '' for n in cell.iter(text_tag))
+                    if cell.find(formula_tag) is not None or kind == 'e':
                         raise ImportError('Formulas and Excel errors are not accepted')
                     cells[col] = (value, kind, cell.get('s', '0'))
                 yield int(element.get('r')), cells

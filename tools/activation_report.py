@@ -97,7 +97,7 @@ def _build_report(directory, rules=None):
             temporary.unlink(missing_ok=True)
 
 
-def build_report_incremental(directory, delta, expected_generation, rules=None):
+def build_report_incremental(directory, delta, expected_generation, rules=None, *, changes=None):
     """Update an existing schema-3 projection for a closed ledger delta.
 
     The caller must supply all old/new serials, IMEIs and raw TR sites, including
@@ -110,10 +110,10 @@ def build_report_incremental(directory, delta, expected_generation, rules=None):
     root=Path(directory).resolve()
     with (root / '.activation-job.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        return _build_report_incremental(root,delta,expected_generation,rules)
+        return _build_report_incremental(root,delta,expected_generation,rules,changes)
 
 
-def _build_report_incremental(root,delta,expected_generation,rules):
+def _build_report_incremental(root,delta,expected_generation,rules,changes):
     serials=set(delta['serials']); imeis=set(delta['imeis']); sites=set(delta['sites'])
     if any(len(v)!=3 or not all(isinstance(x,str) for x in v) for v in serials | imeis):
         raise ValueError('Invalid affected identities')
@@ -126,10 +126,13 @@ def _build_report_incremental(root,delta,expected_generation,rules):
         smeta=dict(source.execute('SELECT key,value FROM activation_meta'))
         if smeta.get('schema_version')!='3' or smeta.get('facts_version')!=FACTS_VERSION:
             raise ValueError('Unsupported source or facts version')
-        with tempfile.NamedTemporaryFile(dir=root,prefix='.activation-report-',suffix='.sqlite',delete=False) as f:
-            temporary=Path(f.name)
-        shutil.copyfile(old,temporary)
-        target=sqlite3.connect(temporary)
+        if changes:
+            target=sqlite3.connect(old.as_uri()+'?mode=ro',uri=True)
+        else:
+            with tempfile.NamedTemporaryFile(dir=root,prefix='.activation-report-',suffix='.sqlite',delete=False) as f:
+                temporary=Path(f.name)
+            shutil.copyfile(old,temporary)
+            target=sqlite3.connect(temporary)
         meta=dict(target.execute('SELECT key,value FROM report_meta'))
         rules_json=json.dumps(rules,sort_keys=True,separators=(',',':')) if rules else ''
         if (not expected_generation or meta.get('sourceGeneration')!=expected_generation or
@@ -140,6 +143,15 @@ def _build_report_incremental(root,delta,expected_generation,rules):
         imports=source.execute("SELECT sha256,operator,row_count,parser_version FROM activation_imports WHERE status='complete' ORDER BY sha256").fetchall()
         if not set(map(tuple,json.loads(meta['sourceImports']))).issubset(set(imports)):
             raise IncrementalReportUnavailable('Report source imports are not a subset; full rebuild required')
+        if changes:
+            # All fallback decisions precede consuming the seed. A full
+            # rebuild must retain the old report for exhaustive comparison.
+            from sim_changes import seed
+            target.close()
+            seed(changes.root,root.parent/'postgresql-snapshot',root,report=True)
+            target=sqlite3.connect(old)
+            changes.begin(target,'vodafone_report')
+            source.execute('PRAGMA cache_size=-98304')
         target.execute('BEGIN')
         # The affected identities are prepared once and read in batches; a
         # per-identity round trip would dominate the import on a large ledger.
@@ -191,10 +203,12 @@ def _build_report_incremental(root,delta,expected_generation,rules):
         if not meta['sourceGeneration']:raise ValueError('Missing source generation')
         target.executemany('INSERT OR REPLACE INTO report_meta VALUES(?,?)',meta.items())
         target.commit()
+        if changes:changes.finish(target,'vodafone_report')
         counts=dict(target.execute("SELECT CASE WHEN month='' THEN 'undated' ELSE 'dated' END,SUM(count) FROM monthly GROUP BY 1"))
         target.close();target=None
-        with temporary.open('rb') as f:os.fsync(f.fileno())
-        os.replace(temporary,old);temporary=None
+        with (temporary or old).open('rb') as f:os.fsync(f.fileno())
+        if temporary:
+            os.replace(temporary,old);temporary=None
         fd=os.open(root,os.O_RDONLY)
         try:os.fsync(fd)
         finally:os.close(fd)

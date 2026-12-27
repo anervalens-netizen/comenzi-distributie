@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage, validate and atomically publish one network generation under an explicit private root."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import fcntl
 import json
@@ -86,6 +87,8 @@ def verify_report(path,generation,rebuilt):
     """
     connection=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
     try:
+        connection.execute('PRAGMA cache_size=-196608')
+        connection.execute(f'PRAGMA mmap_size={1280*1024**2}')
         meta=dict(connection.execute('SELECT key,value FROM report_meta'))
         if meta.get('sourceGeneration')!=generation:raise ValueError('Invalid activation report')
         if rebuilt and [row[0] for row in connection.execute('PRAGMA integrity_check')]!=['ok']:raise ValueError('Invalid activation report')
@@ -94,7 +97,7 @@ def verify_report(path,generation,rebuilt):
     return activations.digest(path)
 
 
-def run_job(directory,batches,rules=None,before_publish=None,publication_guard=None,before_stage=None,force_reconcile=False,repair_excel_dates=False):
+def run_job(directory,batches,rules=None,before_publish=None,publication_guard=None,before_stage=None,force_reconcile=False,repair_excel_dates=False,changes=None):
     if (force_reconcile or repair_excel_dates) and batches:raise ValueError('Maintenance cannot mix in new imports')
     if force_reconcile and repair_excel_dates:raise ValueError('Choose one maintenance mode')
     root=Path(directory).resolve();root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -107,13 +110,18 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
         if current!=root and (current.parent!=generations or not current.is_dir()):raise ValueError('Invalid current generation')
         if before_stage:before_stage(current)
         stage=generations/str(uuid.uuid4());stage.mkdir(mode=0o700)
+        pool=ThreadPoolExecutor(max_workers=2) if changes else None
         try:
             source_path=current/'activations.sqlite'
             if source_path.exists():
                 with import_trace.phase('stage-copy'):
-                    source=sqlite3.connect(source_path.as_uri()+'?mode=ro',uri=True);target=sqlite3.connect(stage/'activations.sqlite')
-                    try:source.backup(target)
-                    finally:source.close();target.close()
+                    if changes:
+                        from sim_changes import seed
+                        seed(changes.root,current,stage)
+                    else:
+                        source=sqlite3.connect(source_path.as_uri()+'?mode=ro',uri=True);target=sqlite3.connect(stage/'activations.sqlite')
+                        try:source.backup(target)
+                        finally:source.close();target.close()
                 originals=current/'activation-originals'
                 if originals.exists():
                     (stage/'activation-originals').mkdir(mode=0o700)
@@ -123,6 +131,7 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
             c=activations.connect(stage,staged=True)
             receipts=[]; import_ids=[]; old_generation=None; new_generation=None; delta=None; date_repair=None
             try:
+                if changes:changes.begin(c,'vodafone_ledger')
                 old=c.execute("SELECT value FROM activation_meta WHERE key='generation'").fetchone()
                 old_generation=old[0] if old else None
                 with import_trace.phase('ledger-import'):
@@ -154,7 +163,8 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
                     raise
                 with import_trace.phase('ledger-verify'):
                     activations.verify_batches(c,import_ids)
-                    verify_ledger(c)
+                    if changes:changes.finish(c,'vodafone_ledger')
+                    else:verify_ledger(c)
                 row=c.execute("SELECT value FROM activation_meta WHERE key='generation'").fetchone()
                 new_generation=row[0] if row else None
                 # The published bytes are made durable before the pointer moves.
@@ -166,6 +176,23 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
                 shutil.rmtree(stage)
                 return {'generation':current.name,'previousGeneration':current.name,
                         'imports':[],'dateRepair':date_repair,'unchanged':True}
+            def check_ledger():
+                with import_trace.phase('ledger-integrity'):
+                    db=sqlite3.connect((stage/'activations.sqlite').as_uri()+'?mode=ro',uri=True)
+                    try:
+                        db.execute('PRAGMA cache_size=-262144')
+                        db.execute(f'PRAGMA mmap_size={640*1024**2}')
+                        verify_ledger(db)
+                    finally:db.close()
+            def focus():
+                try:
+                    with import_trace.phase('focus-evidence'):
+                        return build_focus_evidence(stage)
+                except (OSError,sqlite3.DatabaseError,ValueError) as exc:
+                    return 'unavailable: '+type(exc).__name__
+            if pool:
+                checked=pool.submit(check_ledger)
+                evidence=pool.submit(focus)
             report_path=current/'activation-report.sqlite'
             fallback=None
             rebuilt=True
@@ -184,21 +211,17 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
                 with import_trace.phase('report-incremental'):
                     os.link(report_path,stage/'activation-report.sqlite')
                     try:
-                        report=build_report_incremental(stage,delta,old_generation,rules)
+                        report=build_report_incremental(stage,delta,old_generation,rules,changes=changes)
                     except IncrementalReportUnavailable as exc:
                         fallback=str(exc)
             if fallback:
                 with import_trace.phase('report-full'):
                     report=build_report(stage,rules)
                     report['rebuildReason']=fallback
-            try:
-                with import_trace.phase('focus-evidence'):
-                    report['focusEvidence']=build_focus_evidence(stage)
-            except (OSError,sqlite3.DatabaseError,ValueError) as exc:
-                # The authoritative ledger/report can still be published and read normally.
-                report['focusEvidence']='unavailable: '+type(exc).__name__
+            report['focusEvidence']=evidence.result() if pool else focus()
             with import_trace.phase('report-verify'):
                 report['sha256']=verify_report(stage/'activation-report.sqlite',new_generation,rebuilt)
+            if pool:checked.result()
             if before_publish:before_publish(stage)
             for name in ['activations.sqlite','activation-report.sqlite']:
                 with (stage/name).open('rb') as f:os.fsync(f.fileno())
@@ -221,6 +244,8 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
         except BaseException:
             # Keep failed staging and originals for private diagnosis. The old pointer is unchanged.
             raise
+        finally:
+            if pool:pool.shutdown(wait=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,required=True);p.add_argument('--manifest',type=Path,required=True);p.add_argument('--rules',type=Path);p.add_argument('--force-reconcile',action='store_true');p.add_argument('--repair-excel-dates',action='store_true')
