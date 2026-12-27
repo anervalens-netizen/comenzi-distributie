@@ -727,8 +727,12 @@ invoice is reported as such.
 A staged SIM import of the PostgreSQL cutover runs in four phases: the private
 copy of the immutable projection, the private calculation in disposable SQLite
 copies, the typed delta between the snapshot and the calculated result, and the
-PostgreSQL publication of that delta. The first three phases scale with the size
-of the projected ledger, the publication with the number of changed rows.
+PostgreSQL publication of that delta. The complete projection is verified first.
+A SIM stage copies the application settings database and the selected operator's
+components once. Its read-only seed shares private files with the baseline.
+The calculation writes a separate generation. Digi sales also pin the Vodafone
+ledger when no internal Digi sales exist yet, for historical site aliases.
+The source revision checks still cover every dependency.
 
 `node tools/bench-business-import-phases.mjs --rows 18000 --history 6`
 measures the four phases separately on an isolated synthetic fixture and prints
