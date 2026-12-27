@@ -303,7 +303,15 @@ def run(request,stage_only=False):
  with os.fdopen(admission_fd,'a') as admission:
   fcntl.flock(admission,fcntl.LOCK_EX)
   with import_trace.phase('publish-job'):
-   result=activation_job.run_job(root,[batch],rules,before_publish=before_publish,publication_guard=guard,before_stage=before_stage)
+   changes=None
+   if stage_only and provider=='vodafone':
+    from sim_changes import Changes
+    # A legacy schema migration can write before recording begins.
+    # Keep exhaustive comparison for that path.
+    with ro(current/'activations.sqlite') as check:
+     if check.execute("SELECT value FROM activation_meta WHERE key='schema_version'").fetchone()==('3',):
+      changes=Changes(*validate_private_stage())
+   result=activation_job.run_job(root,[batch],rules,before_publish=before_publish,publication_guard=guard,before_stage=before_stage,changes=changes)
  active=published(root)
  if active.name!=result['generation']:raise ValueError('Published generation changed before readback')
  with ro(active/'activations.sqlite') as ledger:
@@ -316,6 +324,7 @@ def run(request,stage_only=False):
  # The published report must be byte-identical to the report verified before
  # the pointer moved; a digest is cheaper and stronger than a second scan.
  if activations.digest(active/'activation-report.sqlite')!=result['report'].get('sha256'):raise ValueError('Published report mismatch')
+ if changes:changes.seal(active)
  return {'state':'completed','receipt':json.loads(saved[0]),'result':{'generation':active.name,'provider':provider}}
 
 if __name__=='__main__':

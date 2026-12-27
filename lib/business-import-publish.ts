@@ -113,7 +113,10 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
         if(mode!=='keyed'||!Array.isArray(item.cells)||item.cells.length!==table.primaryKey.length)throw Error('Invalid typed deletion');
         await flush();
         const values=table.primaryKey.map((key,n)=>parameter(item.cells[n],table!.columns.find(c=>c.name===key)!)) as SqlValue[];
-        const deleted=await transaction.query(write('DELETE FROM '+tableName+' WHERE '+table.primaryKey.map((key,n)=>storageIdentifier(key)+' IS NOT DISTINCT FROM $'+(n+1)).join(' AND ')),values);
+        // Ordinary equality admits a primary-key index scan. Keep the
+        // null-safe predicate for a nullable historical identity.
+        const match=values.includes(null)?' IS NOT DISTINCT FROM $':'=$';
+        const deleted=await transaction.query(write('DELETE FROM '+tableName+' WHERE '+table.primaryKey.map((key,n)=>storageIdentifier(key)+match+(n+1)).join(' AND ')),values);
         if(deleted.changes!==1)throw Error('Import delete precondition differs');changes++;continue;
       }
       if((item.kind==='upsert'&&mode==='keyed'||item.kind==='insert'&&mode==='replace')&&Array.isArray(item.cells)&&item.cells.length===table.columns.length){

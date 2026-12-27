@@ -5,6 +5,7 @@ import {constants,createReadStream,existsSync,lstatSync,mkdirSync,readFileSync,r
 import {open} from 'node:fs/promises';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
+import {claimImportReserve} from './business-import-reserve';
 import {getBusinessProjection} from './business-projection-node';
 import {sourceDigest,sourceSchemaVersion,type BusinessSourceState} from './business-source-state';
 import {PROJECTION_PATHS,REPORT_SCHEMA_KEYS,type BusinessStorageManifest} from './business-projection-contract';
@@ -76,11 +77,15 @@ export function cleanupPublishedStage(directory:string){
 }
 async function retainStages(currentId:string){
   const root=dirname(stageDirectory(currentId));let pending=0;
-  for(const id of readdirSync(root)){
+  for(const name of readdirSync(root)){
+    const preparing=name.startsWith('.preparing-'),id=preparing?name.slice('.preparing-'.length):name;
     if(!uuid.test(id)||id===currentId)continue;
-    const directory=join(root,id),release=await stageLock(id);
+    const directory=join(root,name),release=await stageLock(id);
     if(!release){pending++;continue;}
     try{
+      // This name is never visible to a calculation. Only a crashed
+      // preparation can leave it behind after releasing its job lock.
+      if(preparing){privateDirectory(directory);rmSync(directory,{recursive:true});continue;}
       if(!existsSync(join(directory,'context.json'))){pending++;continue;}
       const context=readStage(directory),age=Date.now()-lstatSync(join(directory,'context.json')).mtimeMs;
       if(context.phase==='published'){cleanupPublishedStage(directory);if(age>7*24*60*60_000)rmSync(directory,{recursive:true});}
@@ -149,12 +154,17 @@ export function assertStageIdentity(stage:ImportStage,request:StagedImportReques
     ||stage.sourceSize!==job.source.size)throw Error('Import stage belongs to another operation');
 }
 export async function prepareStage(request:StagedImportRequest):Promise<{directory:string;context:ImportStage}>{
-  const source=await verifySource(request),directory=stageDirectory(request.job.id);
-  if(existsSync(directory)){
-    const context=readStage(directory);assertStageIdentity(context,request);
+  const source=await verifySource(request),targetDirectory=stageDirectory(request.job.id);
+  if(existsSync(targetDirectory)){
+    const context=readStage(targetDirectory);assertStageIdentity(context,request);
     if(context.phase!=='preview')throw Error('Staged import requires receipt reconciliation');
-    return {directory,context};
+    return {directory:targetDirectory,context};
   }
+  // SIM seeds use relative links. Publish the entire preview atomically.
+  // History generations include their absolute path and must stay in place.
+  const sim=request.job.kind.startsWith('sim_');
+  const directory=sim?join(dirname(targetDirectory),'.preparing-'+request.job.id):targetDirectory;
+  if(sim&&existsSync(directory)){privateDirectory(directory);rmSync(directory,{recursive:true});}
   // Reservation must be atomic across different job IDs, not only retries of
   // one job. Hold this short global lock through retention and mkdir only.
   const admission=await stageLock(request.job.id,true);
@@ -167,17 +177,22 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
   const projection=await getBusinessProjection(),scope=domains(request.job.kind);
   const baseline=join(directory,'baseline'),data=join(directory,'data');
   mkdirSync(baseline,{mode:0o700});mkdirSync(data,{mode:0o700});
-  const sim=request.job.kind.startsWith('sim_');
+  const prepared=sim&&request.job.kind.endsWith('_vodafone')?claimImportReserve(projection,directory):undefined;
   const pin=(key:BusinessDatabaseKey)=>{
     const original=realpathSync(join(projection.directory,PROJECTION_PATHS[key])),saved=join(baseline,PROJECTION_PATHS[key]),target=join(data,PROJECTION_PATHS[key]);
     const entry=lstatSync(original);if(!entry.isFile()||(entry.mode&0o222)!==0)throw Error('Projection source is not immutable');
     mkdirSync(dirname(saved),{recursive:true,mode:0o700});mkdirSync(dirname(target),{recursive:true,mode:0o700});
     // Published reporting components must keep one link throughout an import.
     // Pin an independent baseline, then share only stage-owned read-only data.
-    stageCapacity(directory,entry.size);
-    copyFileSync(original,saved,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
+    if(prepared&&(key==='vodafone_ledger'||key==='vodafone_report')){
+      stageCapacity(directory);
+      renameSync(join(prepared,PROJECTION_PATHS[key]),saved);
+    }else{
+      stageCapacity(directory,entry.size);
+      copyFileSync(original,saved,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
+    }
     chmodSync(saved,0o400);
-    // SIM jobs open the seed read-only and build a separate generation.
+    // SIM previews share only an independent, stage-owned read-only seed.
     // Only the history worker edits its initial files in place.
     if(!sim&&scope.changed.includes(key)){
       stageCapacity(directory,entry.size);
@@ -188,6 +203,7 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
   if(sim){
     pin('application');
     for(const key of scope.changed)pin(key);
+    if(prepared)rmSync(prepared,{recursive:true});
   }else for(const key of REPORT_SCHEMA_KEYS)pin(key);
   let rules:string|null=null,catalogFingerprint:string|undefined;
   if(request.job.kind==='sales_location'){
@@ -255,7 +271,9 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
   copyFileSync(source,join(spool,'source'+sourceExtension(request.job.source.filename)),constants.COPYFILE_FICLONE);
   chmodSync(join(spool,'source'+sourceExtension(request.job.source.filename)),0o400);
   if(await fileDigest(join(spool,'source'+sourceExtension(request.job.source.filename)))!==request.job.source.sha256)throw Error('Staged source copy differs');
-  saveStage(directory,context);return {directory,context};
+  saveStage(directory,context);
+  if(sim)renameSync(directory,targetDirectory);
+  return {directory:targetDirectory,context};
   }catch(error){rmSync(directory,{recursive:true,force:true});throw error;}
 }
 export async function runStageProcess(directory:string,script:string,input:unknown,seconds:number,python=false):Promise<Record<string,unknown>>{

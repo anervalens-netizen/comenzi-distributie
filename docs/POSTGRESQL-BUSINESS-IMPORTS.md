@@ -51,6 +51,35 @@ Reconciliation reads the immutable receipt and never repeats calculation or
 publication. Missing receipts with a prior uncertain attempt stay unresolved.
 Confirmed commits remain confirmed if disposable-file cleanup fails.
 
+## Vodafone staging
+
+The optional reserve lives under the private projection root. The existing
+PostgreSQL Vodafone warmup needs write access to that root and enough time
+left before its deadline. It prepares at most one pair up to 8 GiB while
+retaining at least 48 GiB free. It verifies both SHA256 digests and binds
+the file identities to the current boot and component versions. A preview
+claims the pair with a directory rename. Missing, stale or consumed pairs
+fall back to the regular stage copy. An interrupted SIM preparation has a
+separate name and can be discarded only under its job lock. Once published,
+the normal stage and receipt reconciliation rules apply.
+
+Only the PostgreSQL worker consumes the private seed. The shared reporting
+components remain immutable. The ledger and incremental report use temporary
+triggers on their respective writer connections. Rollbacks discard changes.
+Key moves retain both identities. The worker explicitly enables recursive
+triggers for implicit deletes on replacement. Before and after images are
+bound to the action and final file identities. Smaller and unkeyed tables,
+full report rebuilds and focus evidence retain full comparison. Report
+calculation and evidence generation can run while the reconciled ledger
+is verified. The worker waits for all checks before moving its private
+pointer. A calculated stage never authorizes a PostgreSQL write by itself.
+
+For timing, record the scheduled reserve build, preview admission, parser,
+calculation, typed delta and SQL commit separately. Compare the same inputs
+and revisions, including duplicate imports and the persisted receipt. A
+prepared import timing excludes the reserve build. A cold measurement must
+include all preparation performed for that request.
+
 ## Resource and recovery boundaries
 
 Calculations have explicit time, output and memory limits. Output overflow and

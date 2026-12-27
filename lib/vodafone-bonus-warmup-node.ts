@@ -1,3 +1,4 @@
+import {warmImportReserve} from './business-import-reserve';
 import {statSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isAbsolute,join} from 'node:path';
@@ -32,6 +33,11 @@ async function warmCurrentPostgresLedger(deadline:number) {
   const config=await withinReportDeadline(deadline,()=>configuration(settings));
   const status=await requestBusinessReport<ReturnType<typeof warmVodafoneBonusLedger>>(
     'warm-vodafone-bonus',[{...config,scope:null,month:null}],projection,deadline);
+  const remaining=remainingReportTime(deadline);
+  if(remaining>300_000){
+    try{await warmImportReserve(projection,AbortSignal.timeout(remaining-90_000));}
+    catch{console.warn('SIM reserve unavailable. Imports will copy the verified projection on demand.');}
+  }
   if(projection.version!==await withinReportDeadline(deadline,businessReportingVersion) ||
       JSON.stringify(config)!==JSON.stringify(await withinReportDeadline(deadline,()=>configuration(settings)))){
     throw new ActivationPartnerProjectionChanged('Vodafone configuration changed during warmup');

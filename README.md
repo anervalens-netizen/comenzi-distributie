@@ -728,11 +728,21 @@ A staged SIM import of the PostgreSQL cutover runs in four phases: the private
 copy of the immutable projection, the private calculation in disposable SQLite
 copies, the typed delta between the snapshot and the calculated result, and the
 PostgreSQL publication of that delta. The complete projection is verified first.
-A SIM stage copies the application settings database and the selected operator's
-components once. Its read-only seed shares private files with the baseline.
-The calculation writes a separate generation. Digi sales also pin the Vodafone
-ledger when no internal Digi sales exist yet, for historical site aliases.
-The source revision checks still cover every dependency.
+SIM previews share independent read-only inputs within their private stage.
+The scheduled Vodafone warmup can prepare one verified, single-use ledger and
+report pair. A missing or stale reserve falls back to copying on demand.
+Measure reserve preparation separately from import time and include it for
+cold starts. Digi sales also pin the Vodafone ledger when no internal Digi
+sales exist yet, for historical site aliases. Source revision checks still
+cover every dependency.
+
+The PostgreSQL Vodafone worker takes exclusive ownership of the disposable
+seed before editing. SQLite transaction triggers retain the original value
+of each touched key in the large ledger and incremental report tables.
+The worker compares those rows with the final values, keeps full multiset
+comparison for unkeyed tables, and completes integrity and relationship
+checks before publication. Legacy migrations retain exhaustive comparison.
+See [PostgreSQL business imports](docs/POSTGRESQL-BUSINESS-IMPORTS.md).
 
 `node tools/bench-business-import-phases.mjs --rows 18000 --history 6`
 measures the four phases separately on an isolated synthetic fixture and prints

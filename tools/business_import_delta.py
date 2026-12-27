@@ -119,10 +119,20 @@ def build(context_path, *, reserve=RESERVE):
             result_path = root / 'data' / context['resultPaths'][key]
             if not result_path.resolve(strict=True).is_relative_to(root / 'data'):
                 raise ValueError('Staged result escaped its private directory')
-            before, after = connect(source_path), connect(result_path)
+            from sim_changes import LARGE, check_journals, snapshots
+            pair = snapshots(root, context, key, result_path)
+            if (key == 'vodafone_report' and not pair and ordinary(source_path).samefile(ordinary(result_path))
+                    and not source_path.stat().st_mode & 0o222):
+                check_journals(source_path, result_path)
+                # Exact replay reused the same immutable report inode.
+                continue
+            before = connect(pair[0] if pair else source_path)
+            complete = connect(result_path)
+            subset = connect(pair[1]) if pair else None
             try:
                 for table in schema['tables']:
                     name = table['name']
+                    after = subset if subset and name in LARGE[key] else complete
                     with import_trace.phase('delta table '+key+'.'+name):
                         line_limit = HISTORY_REFERENCE_LINE if key == 'history' and name == 'history_references' else MAX_LINE
                         row_limit = (64 if key == 'history' and name == 'history_references' else 32) * 1024**2
@@ -204,7 +214,9 @@ def build(context_path, *, reserve=RESERVE):
                                     for row in after.execute(select): emit({'kind': 'insert', 'cells': wire(row, columns)}); changes += 1
                             finally: scratch.close()
                         if emitted: emit({'kind': 'end_table'})
-            finally: before.close(); after.close()
+            finally:
+                before.close(); complete.close()
+                if subset: subset.close()
         emit({'kind': 'end', 'tables': tables, 'changes': changes})
         stream.flush(); os.fsync(stream.fileno())
     scratch_path = root / 'delta-digests.sqlite'
