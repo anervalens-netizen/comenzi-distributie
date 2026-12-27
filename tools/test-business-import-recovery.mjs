@@ -18,6 +18,7 @@ let writes=0;
 try{
   const stateModule=JSON.stringify(resolve('lib/business-source-state.ts'));
   const fixtures={
+    'reserve-files':'export * from "node:fs";import {renameSync as move} from "node:fs";export function renameSync(src,dst){globalThis.__reserveMove?.(src,dst);move(src,dst);}',
     './business-projection-node':'export async function getBusinessProjection(){return globalThis.__historyStageFixture.projection;}',
     './business-source-state':'export {sourceDigest,sourceSchemaVersion} from '+stateModule+';export async function readBusinessSourceState(){return globalThis.__historyStageFixture.state;}',
     './business-import-runtime':'export const getBusinessImportRuntime=()=>globalThis.__historyStageFixture.runtime;export const businessImportAuthority=()=>async()=>{};export const withBusinessImport=(...args)=>globalThis.__historyStageFixture.write(...args);',
@@ -30,6 +31,7 @@ try{
   await build({stdin:{contents:"export * from './lib/business-import-stage';export * from './lib/business-import-reserve';export * from './lib/business-import-publish';export * from './lib/business-projection-contract';export * from './lib/business-projection-verification';export * from './lib/business-runtime';export * from './lib/client-history-import-node';",loader:'ts',resolveDir:resolve('.')},
     outfile:join(root,'fixture.mjs'),bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent',plugins:[{name:'synthetic-business-boundaries',setup(plugin){
       plugin.onResolve({filter:/^\.\/business-|^\.\/import-write-authorization$|^\.\/server$/},args=>Object.hasOwn(fixtures,args.path)?{path:args.path,namespace:'fixture'}:undefined);
+      plugin.onResolve({filter:/^node:fs$/},args=>args.importer.endsWith('/business-import-reserve.ts')?{path:'reserve-files',namespace:'fixture'}:undefined);
       plugin.onResolve({filter:/^node:child_process$/},args=>args.importer.endsWith('/client-history-import-node.ts')?{path:'history-worker',namespace:'fixture'}:undefined);
       plugin.onResolve({filter:/^\/.*business-source-state\.ts$/,namespace:'fixture'},args=>({path:args.path,namespace:'file'}));
       plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:fixtures[args.path],loader:'js'}));
@@ -139,7 +141,27 @@ try{
       const [component]=source.components;
       component.version='b'.repeat(64);
       assert.equal(api.claimImportReserve(source,first.directory),undefined);
+      // A stale slot must be renamed out of reach before deleting any member.
+      const retired=join(cache,'.sim-reserve-building-v1','retired');
+      let moved=false;
+      globalThis.__reserveMove=(src,dst)=>{
+        if(src===reserve){assert.equal(dst,retired);assert.ok(existsSync(ledger));moved=true;}
+      };
+      try{assert.equal(await api.warmImportReserve(source),'ready');}
+      finally{delete globalThis.__reserveMove;}
+      assert.ok(moved);
+      assert.equal(existsSync(retired),false);
+      // A replacement can also win between the initial proof and the claim.
+      // The claimed files must never be used after that race.
+      globalThis.__reserveMove=(src,dst)=>{
+        assert.equal(src,reserve);assert.equal(dst,join(first.directory,'reserve'));
+        rmSync(ledger);
+      };
+      try{assert.equal(api.claimImportReserve(source,first.directory),undefined);}
+      finally{delete globalThis.__reserveMove;}
+      assert.equal(existsSync(join(first.directory,'reserve')),false);
       component.version='a'.repeat(64);
+      assert.equal(await api.warmImportReserve(source),'ready');
       chmodSync(ledger,0o600);writeFileSync(ledger,'modified');chmodSync(ledger,0o400);
       assert.equal(api.claimImportReserve(source,first.directory),undefined);
       const retry=makeRequest();retry.job.kind='sim_activations_vodafone';

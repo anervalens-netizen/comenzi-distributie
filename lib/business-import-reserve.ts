@@ -67,8 +67,12 @@ export async function warmImportReserve(projection:BusinessProjection,signal?:Ab
   mkdirSync(building,{mode:0o700});
   try{
     if(existsSync(slot)){
-      try{folder(slot);rmSync(slot,{recursive:true});}
+      // Race the consumer by rename, never by unlinking individual files
+      // from a directory the consumer could move into a private preview.
+      const retired=join(building,'retired');
+      try{folder(slot);renameSync(slot,retired);}
       catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      rmSync(retired,{force:true,recursive:true});
     }
     const free=()=>{const disk=statfsSync(base,{bigint:true});return disk.bavail*disk.bsize;};
     if(free()<BigInt(48*gib+bytes))return 'skipped';
@@ -102,6 +106,11 @@ export function claimImportReserve(projection:BusinessProjection,directory:strin
   if(!matches(projection,slot))return;
   try{renameSync(slot,claimed);}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
-  if(!matches(projection,claimed))throw Error('SIM reserve changed during admission');
+  if(!matches(projection,claimed)){
+    // A replacement may have won the race after the initial check.
+    // Drop only our private claim and copy the verified source instead.
+    rmSync(claimed,{recursive:true,force:true});
+    return;
+  }
   return claimed;
 }
