@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
 import fcntl
 import json
 import os
@@ -16,6 +17,11 @@ import import_trace
 from activation_focus_evidence import build_focus_evidence
 from activation_report import build_report, build_report_incremental, IncrementalReportUnavailable
 from activation_versions import FACTS_VERSION
+
+
+def submit_phase(pool, task):
+    # Each worker needs its own copy of the parent trace nesting state.
+    return pool.submit(copy_context().run, task)
 
 
 @contextmanager
@@ -191,8 +197,8 @@ def run_job(directory,batches,rules=None,before_publish=None,publication_guard=N
                 except (OSError,sqlite3.DatabaseError,ValueError) as exc:
                     return 'unavailable: '+type(exc).__name__
             if pool:
-                checked=pool.submit(check_ledger)
-                evidence=pool.submit(focus)
+                checked=submit_phase(pool, check_ledger)
+                evidence=submit_phase(pool, focus)
             report_path=current/'activation-report.sqlite'
             fallback=None
             rebuilt=True

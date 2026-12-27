@@ -16,7 +16,22 @@ LARGE = {
 }
 
 
+def check_journals(*paths):
+    for path in paths:
+        for suffix in ('-wal', '-journal', '-shm'):
+            sidecar = Path(str(path) + suffix)
+            if not os.path.lexists(sidecar):
+                continue
+            # A read-only preview can create an empty WAL and a shared
+            # memory index. Neither contains transactions. Leave them at
+            # the old path. Never detach a database with pending frames.
+            if (sidecar.is_symlink() or not sidecar.is_file() or suffix == '-journal' or
+                    (suffix == '-wal' and sidecar.stat().st_size != 0)):
+                raise ValueError('Unexpected SIM journal')
+
+
 def identity(path):
+    check_journals(path)
     stat = ordinary(path).stat()
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
@@ -33,17 +48,7 @@ def seed(root, current, stage, *, report=False):
         raise ValueError('Expected independent read-only SIM seed')
     if report and (destination.is_symlink() or not destination.samefile(source)):
         raise ValueError('Unexpected report copy')
-    for path in (source, base, destination):
-        for suffix in ('-wal', '-journal', '-shm'):
-            sidecar = Path(str(path) + suffix)
-            if not os.path.lexists(sidecar):
-                continue
-            # A read-only preview can create an empty WAL and a shared
-            # memory index. Neither contains transactions. Leave them at
-            # the old path. Never detach a database with pending frames.
-            if (sidecar.is_symlink() or not sidecar.is_file() or suffix == '-journal' or
-                    (suffix == '-wal' and sidecar.stat().st_size != 0)):
-                raise ValueError('Unexpected SIM journal')
+    check_journals(source, base, destination)
     if report:
         source.unlink()
     else:

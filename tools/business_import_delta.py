@@ -119,10 +119,11 @@ def build(context_path, *, reserve=RESERVE):
             result_path = root / 'data' / context['resultPaths'][key]
             if not result_path.resolve(strict=True).is_relative_to(root / 'data'):
                 raise ValueError('Staged result escaped its private directory')
-            from sim_changes import LARGE, snapshots
+            from sim_changes import LARGE, check_journals, snapshots
             pair = snapshots(root, context, key, result_path)
             if (key == 'vodafone_report' and not pair and ordinary(source_path).samefile(ordinary(result_path))
                     and not source_path.stat().st_mode & 0o222):
+                check_journals(source_path, result_path)
                 # Exact replay reused the same immutable report inode.
                 continue
             before = connect(pair[0] if pair else source_path)

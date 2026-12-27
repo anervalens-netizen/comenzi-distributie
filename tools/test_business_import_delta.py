@@ -214,6 +214,16 @@ class SimChangesTest(unittest.TestCase):
                 delta.build(root/'context.json', reserve=0)
             self.assertFalse((root/'delta-receipt.json').exists())
 
+    def test_sidecar_after_seal_fails_before_receipt(self):
+        for path in ('baseline/vodafone_ledger.before-wal', 'baseline/vodafone_ledger.after-journal',
+                     'data/activations.sqlite-wal'):
+            root, db, changes = self.fixture()
+            self.complete(root, db, changes)
+            (root/path).write_bytes(b'pending')
+            with self.assertRaisesRegex(ValueError, 'Unexpected SIM journal'):
+                delta.build(root/'context.json', reserve=0)
+            self.assertFalse((root/'delta-receipt.json').exists())
+
     def test_ledger_lookup_work_is_bounded(self):
         root, db, changes = self.fixture()
         # A scan of the growing journal per insert exceeds this instruction

@@ -39,6 +39,20 @@ class JobTests(unittest.TestCase):
    self.assertEqual([p["seconds"] for p in trace.snapshot()], [2,4,1])
    self.assertEqual(trace.payload()["totalSeconds"],5)
 
+ def test_parallel_trace_does_not_double_count_worker(self):
+  from concurrent.futures import ThreadPoolExecutor
+  from activation_job import submit_phase
+  import import_trace as trace
+  def check():
+   with trace.phase("ledger-integrity"):
+    pass
+  with ThreadPoolExecutor(max_workers=1) as pool, patch.object(trace,"_enabled",True), patch.object(trace,"_phases",[]):
+   with patch.object(trace.time,"perf_counter",side_effect=[0,1,3,4]):
+    with trace.phase("publish-job"):
+     submit_phase(pool,check).result()
+   self.assertEqual([p["seconds"] for p in trace.snapshot()],[2,4])
+   self.assertEqual(trace.payload()["totalSeconds"],4)
+
  def test_diagnostic_write_error_preserves_fallback(self):
   import io, os, import_trace
   stream=io.StringIO()
