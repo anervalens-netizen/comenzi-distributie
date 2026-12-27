@@ -167,7 +167,8 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
   const projection=await getBusinessProjection(),scope=domains(request.job.kind);
   const baseline=join(directory,'baseline'),data=join(directory,'data');
   mkdirSync(baseline,{mode:0o700});mkdirSync(data,{mode:0o700});
-  for(const key of REPORT_SCHEMA_KEYS){
+  const sim=request.job.kind.startsWith('sim_');
+  const pin=(key:BusinessDatabaseKey)=>{
     const original=realpathSync(join(projection.directory,PROJECTION_PATHS[key])),saved=join(baseline,PROJECTION_PATHS[key]),target=join(data,PROJECTION_PATHS[key]);
     const entry=lstatSync(original);if(!entry.isFile()||(entry.mode&0o222)!==0)throw Error('Projection source is not immutable');
     mkdirSync(dirname(saved),{recursive:true,mode:0o700});mkdirSync(dirname(target),{recursive:true,mode:0o700});
@@ -176,12 +177,18 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
     stageCapacity(directory,entry.size);
     copyFileSync(original,saved,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
     chmodSync(saved,0o400);
-    if(scope.changed.includes(key)){
+    // SIM jobs open the seed read-only and build a separate generation.
+    // Only the history worker edits its initial files in place.
+    if(!sim&&scope.changed.includes(key)){
       stageCapacity(directory,entry.size);
       copyFileSync(saved,target,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
       chmodSync(target,0o600);
     }else linkSync(saved,target);
-  }
+  };
+  if(sim){
+    pin('application');
+    for(const key of scope.changed)pin(key);
+  }else for(const key of REPORT_SCHEMA_KEYS)pin(key);
   let rules:string|null=null,catalogFingerprint:string|undefined;
   if(request.job.kind==='sales_location'){
     catalogFingerprint=historyCatalogFingerprint(join(baseline,PROJECTION_PATHS.application));
@@ -194,19 +201,30 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
       activity.prepare("UPDATE meta SET value=? WHERE key='snapshot'").run(JSON.stringify({...previous,sourceLogicalRevision:logical,sourceGeneration:historyFileGeneration(path)}));
     }finally{history.close();activity.close();}
   }
-  if(request.job.kind.startsWith('sim_')){
+  if(sim){
     const app=new DatabaseSync(join(data,PROJECTION_PATHS.application),{readOnly:true});
     try{const row=app.prepare("SELECT value FROM settings WHERE key='distribution-rules-v1'").get();if(typeof row?.value!=='string')throw Error('Distribution rules unavailable');rules=row.value;}
     finally{app.close();}
+    // Before Digi has internal sales, import_engine_sim may bootstrap its
+    // site aliases from Vodafone. Keep the revision fence in either case.
+    let reference=false;
+    if(request.job.kind==='sim_sales_digi'){
+      const digi=new DatabaseSync(join(data,PROJECTION_PATHS.digi_ledger),{readOnly:true});
+      try{reference=!digi.prepare("SELECT 1 FROM activation_imports WHERE source_kind='internal' LIMIT 1").get();}
+      finally{digi.close();}
+      if(reference)pin('vodafone_ledger');
+    }
     for(const provider of ['vodafone','digi'] as const){
+      const active=request.job.kind.endsWith('_'+provider);
+      if(!active&&!(reference&&provider==='vodafone'))continue;
       const root=provider==='digi'?join(data,'digi'):data,seed=join(root,'generations','postgresql-snapshot');
       mkdirSync(seed,{recursive:true,mode:0o700});
-      for(const name of ['activations.sqlite','activation-report.sqlite']){
+      for(const name of active?['activations.sqlite','activation-report.sqlite']:['activations.sqlite']){
         const path=join(root,name);renameSync(path,join(seed,name));
       }
-      if(provider==='vodafone')renameSync(join(data,PROJECTION_PATHS.vodafone_focus),join(seed,'vodafone-focus-evidence.sqlite'));
+      if(active&&provider==='vodafone')renameSync(join(data,PROJECTION_PATHS.vodafone_focus),join(seed,'vodafone-focus-evidence.sqlite'));
       symlinkSync('generations/postgresql-snapshot',join(root,'current'));
-      if(request.job.kind.endsWith('_'+provider)){
+      if(active){
         const ledger=new DatabaseSync(join(seed,'activations.sqlite'),{readOnly:true});
         let prior=false;try{prior=!!ledger.prepare('SELECT 1 FROM activation_imports WHERE sha256=?').get(request.job.source.sha256);}finally{ledger.close();}
         if(prior){

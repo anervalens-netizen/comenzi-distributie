@@ -48,6 +48,8 @@ try{
     }
     if(key==='application')db.exec(`CREATE TABLE customers(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       INSERT INTO customers VALUES('a','{"cui":"RO10"}'),('ă:','{}'),('z','{"cui":""}')`);
+    if(key==='application')db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); INSERT INTO settings VALUES('distribution-rules-v1','{}')");
+    if(key==='digi_ledger'||key==='vodafone_ledger')db.exec('CREATE TABLE activation_imports(sha256 TEXT PRIMARY KEY,source_kind TEXT)');
     if(key==='partner_activity')db.exec("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);INSERT INTO meta VALUES('snapshot','{}')");
     db.close();chmodSync(path,0o400);
     if(key==='application'||key==='history'){
@@ -79,6 +81,37 @@ try{
     return {mode:'execute',action:'preview',action_id:id,directHistory,job:{id,kind:'sales_location',actor:{id:'fixture-manager'},source:{filename:'fixture.xlsx',sha256:hash,size:bytes.length},payload:{commit_authorization:{userId:'fixture-manager'}}}};
   };
   const prepare=request=>api.withImportStageLock(request.job.id,()=>api.prepareStage(request));
+  if(selected==='all'||selected==='sim'){
+    const digi=join(projection,api.PROJECTION_PATHS.digi_ledger);
+    for(const [kind,bootstrap] of [['sim_sales_vodafone',false],['sim_activations_vodafone',false],
+      ['sim_activations_digi',false],['sim_sales_digi',true],['sim_sales_digi',false]]){
+      const request=makeRequest();request.job.kind=kind;
+      const {directory,context}=await prepare(request);
+      const provider=kind.endsWith('_digi')?'digi':'vodafone';
+      const changed=provider==='digi'?['digi_ledger','digi_report']:['vodafone_ledger','vodafone_report','vodafone_focus'];
+      assert.deepEqual(context.changedSchemas,changed);
+      assert.deepEqual(Object.keys(context.revisions),provider==='digi'?[...changed,'vodafone_ledger']:changed);
+      const pinned=new Set(['application',...changed,...(bootstrap?['vodafone_ledger']:[])]);
+      for(const key of api.REPORT_SCHEMA_KEYS){
+        const path=api.PROJECTION_PATHS[key],saved=join(directory,'baseline',path);
+        const seed=key==='application'?join(directory,'data',path):join(directory,'data',dirname(path),'current',path.split('/').at(-1));
+        assert.equal(existsSync(saved),pinned.has(key),kind+' baseline '+key);
+        assert.equal(existsSync(seed),pinned.has(key),kind+' seed '+key);
+        const original=statSync(join(projection,path));assert.equal(original.nlink,1);
+        if(!pinned.has(key))continue;
+        assert.notEqual(statSync(saved).ino,original.ino);
+        assert.equal(statSync(seed).ino,statSync(saved).ino);
+        assert.equal(statSync(seed).mode&0o777,0o400);
+      }
+      rmSync(directory,{recursive:true});
+      if(bootstrap){
+        chmodSync(digi,0o600);const ledger=new DatabaseSync(digi);
+        try{ledger.exec("INSERT INTO activation_imports VALUES('earlier','internal')");}
+        finally{ledger.close();chmodSync(digi,0o400);}
+      }
+    }
+    checks.push('SIM seeds share private read-only baselines, with Vodafone reference data for the first Digi sales import');
+  }
   if(selected==='all'||selected==='source'){
     const request=makeRequest(),{directory,context}=await prepare(request);
     for(const [key,{component,version}] of published){
