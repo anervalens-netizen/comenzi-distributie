@@ -24,6 +24,7 @@ python3 -W error::ResourceWarning tools/sqlite-migration/test_sqlite_migration.p
 node tools/test-application-database.mjs
 node tools/test-application-schema.mjs
 node tools/test-authority-session-sqlite.mjs
+node tools/test-automation-authority.mjs
 node tools/test-business-cloudflare-boundary.mjs
 node tools/test-business-http-errors.mjs
 node tools/test-business-import-runtime.mjs

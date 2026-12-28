@@ -39,7 +39,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import seed from '@/resources/seed.json';
 import templateHashes from '@/resources/template-hashes.json';
 import templates from '@/resources/templates.json';
-import { AppError, db, response, handleError, assertOrigin, jsonBody, readLimited, textField, seedDatabase, userView, requireUser, requireManager, requireGlobalManager, isGlobalManager, requireAgentAccess, requireWarehouseAccess, currentUser, refreshSession, SESSION_TTL_SECONDS, SESSION_TTL_MS, sha256, sessionToken, verifyPassword, hashPassword, catalog, warehouses, getOrder, orderView, settings, readAppSettings, managerMailSettings, regionalOperationalSettings, settingsForOrder, weekKey, fail } from '@/lib/server';
+import { displayUser,presentAccount,isAutomationId,digiEvidence, AppError, db, response, handleError, assertOrigin, jsonBody, readLimited, textField, seedDatabase, userView, requireUser, requireManager, requireGlobalManager, isGlobalManager, requireAgentAccess, requireWarehouseAccess, currentUser, refreshSession, SESSION_TTL_SECONDS, SESSION_TTL_MS, sha256, sessionToken, verifyPassword, hashPassword, catalog, warehouses, getOrder, orderView, settings, readAppSettings, managerMailSettings, regionalOperationalSettings, settingsForOrder, weekKey, fail } from '@/lib/server';
 import { templateExport, combinedExport, repairOrderExport, simExport, mailFor, emlFor } from '@/lib/exports';
 import { readCatalog, changeProduct, readProductPhoto } from '@/lib/catalog';
 import { stockImportStatus, stockView, stockUpload } from '@/lib/stock-server';
@@ -62,12 +62,12 @@ function nationalReadScope(user:User):User {
   return user.role==='manager'?{...user,managerScope:'global'}:user;
 }
 async function getUsers(viewer:User) {
-  if(postgresBusinessEnabled())return businessApplication().users.getUsers(businessIdentity());
+  if(postgresBusinessEnabled())return (await businessApplication().users.getUsers(businessIdentity())).map(presentAccount);
   const select=selectUsersWithClientCounts();
   const query=viewer.role==='manager'?db().prepare(select+" ORDER BY role DESC,name"):db().prepare(select+" WHERE u.id=? OR EXISTS (SELECT 1 FROM manager_agents ma WHERE ma.manager_id=? AND ma.agent_id=u.id) ORDER BY role DESC,name").bind(viewer.id,viewer.id);
   const [result,assignments]=await Promise.all([query.all<Record<string,unknown>>(),db().prepare('SELECT manager_id,agent_id FROM manager_agents ORDER BY manager_id,agent_id').all<{manager_id:string;agent_id:string}>()]);
   return result.results.map(row=>{
-    const base={...userView(row),clientCount:Number(row.client_count)};
+    const base={...presentAccount(userView(row)),clientCount:Number(row.client_count)};
     if(base.role!=='manager')return base;
     const managedAgentIds=assignments.results.filter(item=>item.manager_id===base.id).map(item=>item.agent_id);
     return {...base,managedAgentIds};
@@ -316,7 +316,7 @@ async function finalize(id: string,user: User,req: Request) {
 async function reportingProfile(user: User): Promise<User> {
   if(postgresBusinessEnabled())return businessReportingProfile(user);
   const configured = await db().prepare("SELECT 1 FROM settings WHERE key='distribution-rules-v1'").first();
-  return commissionPreviewProfile({...user, distributionConfigured: Boolean(configured)});
+  return commissionPreviewProfile({...displayUser(user), distributionConfigured: Boolean(configured)});
 }
 async function dispatch(req: Request) {
   if(req.method!=='GET') assertOrigin(req);
@@ -425,6 +425,10 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
         return nativeScope?current:nationalReadScope(current);
       },
     }:undefined);
+    if(isAutomationId(user.id)){
+      if(report.provider!=='digi'||report.scoped||report.month!==params.get('month'))fail(403,'Raport nepermis pentru acest cont tehnic.');
+      return response(digiEvidence(report));
+    }
     if(overviewPhase&&report.provider==='vodafone'&&!returnFocusCards)report.separateFocusScope=true;
     if(view==='focus-export'){
       if(report.provider!=='vodafone'||!report.focusWorkbook)fail(404,'Raportul Focus nu este disponibil în această selecție.');

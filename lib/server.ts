@@ -1,3 +1,5 @@
+import {automationRequestAllowed} from './automation-authority';
+export {displayUser,presentAccount,isAutomationId,digiEvidence} from './automation-authority';
 import {activationMailRequestAllowed,isActivationMailIdentity} from './activation-mail-authority';
 import {parseWeeklyLimit} from './weekly-order-limit';
 import {canViewActivations} from './activation-access';
@@ -74,10 +76,12 @@ export async function currentUser(req: Request) {
     const context=requestIdentity.getStore();
     if(context)context.identity=session?{userId:session.user.id,tokenHash}:undefined;
     const user=session?businessUser(session.user):null;
+    if(user&&!automationRequestAllowed(req,user))fail(403,'Contul tehnic nu are acces la această operațiune.');
     return user&&isActivationMailIdentity(user)&&!activationMailRequestAllowed(req,user)?null:user;
   }
   const row=await db().prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').bind(sha256(token),Date.now()).first<Record<string,unknown>>();
   const user=row?userView(row):null;
+  if(user&&!automationRequestAllowed(req,user))fail(403,'Contul tehnic nu are acces la această operațiune.');
   return user&&isActivationMailIdentity(user)&&!activationMailRequestAllowed(req,user)?null:user;
 }
 export async function refreshSession(req: Request) {
