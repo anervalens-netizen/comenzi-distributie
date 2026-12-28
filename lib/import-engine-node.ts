@@ -1,3 +1,4 @@
+import {automationKind,isAutomationId,automationName,arsisPage,arsisKind} from './automation-authority';
 import {createHash,randomUUID} from 'node:crypto';
 import {chmod,lstat,mkdir,open,readFile,rename,rm,statfs} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
@@ -29,7 +30,37 @@ async function engine(path:string,method='GET',body?:unknown){
  return data as {job?:EngineJob;jobs?:EngineJob[];next_cursor?:string};
 }
 type EngineJob={actor?:{id?:string};kind?:string;channel?:string;[key:string]:unknown};
-function actor(user:User){return {id:user.id,label:user.name,type:isActivationMailIdentity(user)||process.env.MOBIUP_EVA_USER_ID===user.id?'service' as const:'human' as const};}
+import {isDeepStrictEqual} from 'node:util';
+
+// Arsis compares existing publications regardless of who submitted them. Do not copy
+// the full actor, filename, events, customer details or approval options into the list.
+function fields(value:unknown,keys:string[]) {
+  const item=value as Record<string,unknown>|undefined;
+  return Object.fromEntries(keys.flatMap(k=>{
+    const v=item?.[k];
+    return v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number'?[[k,v]]:[];
+  }));
+}
+function arsisEvidence(job:EngineJob){
+  const receipt=job.receipt as Record<string,unknown>|undefined;
+  const source=fields(job.source,['sha256','date_start','date_end','source_at']);
+  const actor=fields(job.actor,['type']);
+  const matched=Boolean(job.actor?.id&&isDeepStrictEqual(job.actor,receipt?.actor));
+  const hasSource=Boolean(job.source&&isDeepStrictEqual(job.source,receipt?.source));
+  const period=receipt?.declared_period;
+  const hasPeriod=isDeepStrictEqual(period,{start:source.date_start,end:source.date_end});
+  return {
+    ...fields(job,['id','kind','state','created_at','updated_at','action_id']),actor,source,
+    preview:fields(job.preview,['rows','rows_in_file','rows_imported','rowCount','rowsWithIssues',...(
+      job.kind==='sales_agent'?['firstDate','lastDate','fileHash','historical','requiresHistoricalAcknowledgement','requiresRegressionAcknowledgement']:[])]),
+    receipt:receipt&&{
+      ...fields(receipt,['effect','action_id','provider','source_kind','source_at','source_sha256']),
+      verified:receipt.verified===true&&matched,
+      ...(matched?{actor}:{}),...(hasSource?{source}:{}),...(hasPeriod?{declared_period:period}:{})
+    }
+  };
+}
+function actor(user:User){return {id:user.id,label:user.name,type:isActivationMailIdentity(user)||isAutomationId(user.id)?'service' as const:'human' as const};}
 function canSee(user:User,job:EngineJob){return user.managerScope==='global'||job.actor?.id===user.id;}
 function sourceHeader(req:Request,name:string){return (req.headers.get('X-Import-'+name)||'').trim();}
 async function lockAdmission(folder:string){
@@ -42,13 +73,24 @@ async function lockAdmission(folder:string){
  if(!ready){child.stdin.end();await exited.catch(()=>{});fail(423,'Un alt fișier este în curs de încărcare. Reîncearcă după finalizare.');}
  return async()=>{if(!stopped)child.stdin.end();await exited.catch(()=>{});};
 }
-export async function importsCatalog(_req:Request,user:User){requireManager(user);return response({version:1,application:'comenzi',kinds:importCatalog});}
+export async function importsCatalog(_req:Request,user:User){requireManager(user);return response({version:1,application:'comenzi',kinds:isAutomationId(user.id)?importCatalog.filter(entry=>automationKind(entry.id)):importCatalog});}
 export async function importsJobs(req:Request,user:User){
  requireManager(user);
  if(req.method==='GET'){
   if(isActivationMailIdentity(user))fail(403,'Canal de import neautorizat.');
-  const query=new URL(req.url).searchParams;const allowed=new URLSearchParams();for(const k of ['limit','before','kind'])if(query.has(k))allowed.set(k,query.get(k)!);
-  const data=await engine('/v1/jobs?'+allowed.toString());return response({...data,jobs:(data.jobs||[]).filter(j=>canSee(user,j))});
+  const query=new URL(req.url).searchParams;
+  if(isAutomationId(user.id)){
+   if(!arsisPage(query))fail(403,'Interogare de jurnal nepermisă.');
+   const {jobs,next_cursor}=await engine('/v1/jobs?'+query.toString());
+   if(!Array.isArray(jobs)||jobs.length>Number(query.get('limit'))||
+      jobs.some(job=>job.kind!==query.get('kind'))||
+      (next_cursor!=null&&(!jobs.length||typeof next_cursor!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(next_cursor))))
+    fail(502,'Jurnalul nu poate confirma interogarea.');
+   return response({jobs:jobs.map(arsisEvidence),next_cursor});
+  }
+  const allowed=new URLSearchParams();for(const k of ['limit','before','kind'])if(query.has(k))allowed.set(k,query.get(k)!);
+  const data=await engine('/v1/jobs?'+allowed.toString());return response({...data,jobs:(data.jobs||[]).filter(j=>canSee(user,j)).map(job=>
+    isAutomationId(job.actor?.id)?{...job,actorDisplayName:automationName}:job)});
  }
  const id=sourceHeader(req,'Id').toLowerCase(),kind=sourceHeader(req,'Kind'),entry=importCatalog.find(x=>x.id===kind);
  if(!uuid.test(id)||!entry)fail(400,'ID sau tip de import invalid.');
@@ -62,9 +104,11 @@ export async function importsJobs(req:Request,user:User){
  const company=kind==='sim_activations_vodafone'?'Vodafone':suppliedCompany;
  if(!/^[0-9a-f]{64}$/.test(hash)||!date(start)||!date(end)||start>end||sourceAt&&!date(sourceAt)||('requires_source_at' in entry&&!sourceAt)||('requires_company' in entry&&!company)||company.length>200)fail(400,'Metadate de import invalide.');
  const channel=sourceHeader(req,'Channel')||'browser';
- if(channel==='mail'||isActivationMailIdentity(user)){
+ if(isAutomationId(user.id)){
+  if(isActivationMailIdentity(user)||channel!=='eva'||!automationKind(kind))fail(403,'Canal de import neautorizat.');
+ }else if(channel==='mail'||isActivationMailIdentity(user)){
   if(channel!=='mail'||activationMailKind(user)!==kind||extension!=='.xlsx')fail(403,'Canal de import neautorizat.');
- }else if(channel!=='browser'&&(channel!=='eva'||!process.env.MOBIUP_EVA_USER_ID||user.id!==process.env.MOBIUP_EVA_USER_ID))fail(403,'Canal de import neautorizat.');
+ }else if(channel!=='browser')fail(403,'Canal de import neautorizat.');
  const {root}=config(),folder=join(root,'import-engine-spool');await mkdir(folder,{recursive:true,mode:0o700});
  if(!(await lstat(folder)).isDirectory()||(await lstat(folder)).isSymbolicLink())fail(503,'Directorul pentru importuri nu este valid.');
  const unlock=await lockAdmission(folder);
@@ -101,6 +145,13 @@ export async function importsJobs(req:Request,user:User){
 export async function importsJob(req:Request,user:User,id:string,part?:string){
  requireManager(user);if(!uuid.test(id))fail(400,'Import invalid.');const current=await engine('/v1/jobs/'+id);const job=current.job;
  if(!job||!canSee(user,job))fail(404,'Importul nu a fost găsit.');
+ // Daily status may recheck a completed Arsis publication that another actor submitted.
+ if(isAutomationId(user.id)&&job.actor?.id!==user.id&&job.id===id&&job.state==='completed'&&
+    arsisKind(job.kind)&&req.method==='GET'&&part===undefined)return response({job:arsisEvidence(job)});
+ if(isAutomationId(user.id)&&(
+    job.actor?.id!==user.id||job.channel!=='eva'||!automationKind(job.kind)||job.id!==id||
+    !(req.method==='GET'&&part===undefined||req.method==='POST'&&(part==='commit'||part==='preview'&&job.kind==='stock_tr'))
+ ))fail(404,'Importul nu a fost găsit.');
  if(isActivationMailIdentity(user)&&(
     job.actor?.id!==user.id||job.kind!==activationMailKind(user)||job.channel!=='mail'||
     (req.method==='POST'?part!=='commit':req.method!=='GET'||part!==undefined)

@@ -1,3 +1,4 @@
+import {displayUser,presentAccount} from './automation-authority';
 import {notificationTargets} from './notification-audience';
 import {commissionPreviewProfile} from './commission-preview-access';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -29,7 +30,7 @@ async function target(id:string,role:'manager'|'agent',version:unknown):Promise<
 }
 export async function businessReportingProfile(user:User):Promise<User>{
   const configured=await db().prepare(sqlQuery('read',"SELECT 1 FROM settings WHERE key='distribution-rules-v1'",'SELECT 1 FROM "application".settings WHERE key=\'distribution-rules-v1\'')).first();
-  return commissionPreviewProfile({...user,distributionConfigured:Boolean(configured)});
+  return commissionPreviewProfile({...displayUser(user),distributionConfigured:Boolean(configured)});
 }
 export async function businessLogin(req:Request):Promise<Response>{
   const body=await jsonBody(req),username=textField(body.username,80).toLowerCase();
@@ -131,19 +132,19 @@ export async function businessCoreRoute(req:Request,path:string[],user:User):Pro
   if(path[1]==='managers'&&method==='POST'&&!path[2]){
     requireGlobalManager(user);const actor=await businessActor(),body=await jsonBody(req);
     await app.accounts.createManager(actor,{id:randomUUID(),username:textField(body.username,80).toLowerCase(),name:textField(body.name,100),agentIds:agents(body),passwordHash:await hashPassword(password(body.password))});
-    return response({users:await app.users.getUsers(identity)});
+    return response({users:(await app.users.getUsers(identity)).map(presentAccount)});
   }
   if(path[1]==='managers'&&path[2]&&method==='PUT'){
     requireGlobalManager(user);const actor=await businessActor(),body=await jsonBody(req),current=await target(path[2],'manager',body.version);
     await app.accounts.updateManager(actor,{target:current,username:textField(body.username,80).toLowerCase(),name:textField(body.name,100),agentIds:current.managerScope==='global'?[]:agents(body),
       ...(body.password===undefined?{}:{passwordHash:await hashPassword(password(body.password))})});
-    return response({users:await app.users.getUsers(identity)});
+    return response({users:(await app.users.getUsers(identity)).map(presentAccount)});
   }
   if(path[1]==='users'&&path[2]&&method==='PUT'){
     const actor=await businessActor(),body=await jsonBody(req),current=await target(path[2],'agent',body.version);
     if(body.username!==undefined||body.password!==undefined)await app.accounts.updateAgentCredentials(actor,current,textField(body.username,80).toLowerCase(),await hashPassword(password(body.password)));
     else await app.accounts.updateAgentProfile(actor,current,{name:textField(body.name,100),warehouseName:textField(body.warehouseName,200),siteCode:textField(body.siteCode,80)});
-    return response({users:await app.users.getUsers(identity)});
+    return response({users:(await app.users.getUsers(identity)).map(presentAccount)});
   }
   if(path[1]==='users'&&method==='POST'){
     const actor=await businessActor(),body=await jsonBody(req);
@@ -154,7 +155,7 @@ export async function businessCoreRoute(req:Request,path:string[],user:User):Pro
     }else{
       requireGlobalManager(user);await app.accounts.createAgent(actor,{id:randomUUID(),username:textField(body.username,80).toLowerCase(),name:textField(body.name,100),warehouseId:textField(body.warehouseId),passwordHash:await hashPassword(password(textField(body.password,128)))},warehouses.map(row=>row.id));
     }
-    return response({users:await app.users.getUsers(identity)});
+    return response({users:(await app.users.getUsers(identity)).map(presentAccount)});
   }
   if(path[1]==='clients'&&path[2]&&method==='PUT')return response(await app.customerWrites.edit(await businessActor(),path[2],await jsonBody(req)));
   if(path[1]==='import-clients'&&method==='POST')return response(await app.customerWrites.importClients(await businessActor(),await jsonBody(req)));

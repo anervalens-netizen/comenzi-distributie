@@ -8,7 +8,17 @@ import {pathToFileURL} from 'node:url';
 import {build} from 'esbuild';
 const root=await mkdtemp(join(tmpdir(),'import-api-test-'));
 const requests=[];
-const server=createServer(async(req,res)=>{let body='';for await(const b of req)body+=b;requests.push({url:req.url,authorization:req.headers.authorization,body:body&&JSON.parse(body)});res.setHeader('Content-Type','application/json');res.end(JSON.stringify({job:body?JSON.parse(body):{actor:{id:'synthetic-manager'}}}));});
+let journal;
+const server=createServer(async(req,res)=>{
+ let body='';for await(const b of req)body+=b;
+ requests.push({url:req.url,authorization:req.headers.authorization,body:body&&JSON.parse(body)});
+ res.setHeader('Content-Type','application/json');
+ if(req.method==='GET'&&journal){
+  const result=req.url.startsWith('/v1/jobs?')?journal:{job:journal.jobs[0]};
+  return res.end(JSON.stringify(result));
+ }
+ res.end(JSON.stringify({job:body?JSON.parse(body):{actor:{id:'synthetic-manager'}}}));
+});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 try {
  process.env.MOBIUP_DATA_DIR=root;process.env.IMPORT_ENGINE_URL=`http://127.0.0.1:${server.address().port}`;process.env.IMPORT_ENGINE_KEY='synthetic-key';
@@ -45,5 +55,34 @@ try {
  const first=api.importsJobs(slow,user);await new Promise(r=>setTimeout(r,100));
  await assert.rejects(()=>api.importsJobs(submit(content,{'X-Import-Id':randomUUID()}),user),e=>e.status===423,'concurrent admission is rejected without blocking the first stream');
  controller.enqueue(content.subarray(3));controller.close();await first;
+ // A publication by another account can prevent duplicate work but cannot be edited.
+ const automation={...user,id:randomUUID()};
+ process.env.MOBIUP_EVA_USER_ID=automation.id;
+ const base='http://local/api/imports/jobs';
+ const list=()=>api.importsJobs(new Request(base+'?kind=sales_agent&limit=1'),automation);
+ const detail=(method='GET',part)=>api.importsJob(new Request(base+'/'+id,{method}),automation,id,part);
+ const actor={id:user.id,label:'omitted',type:'human'},source={sha256:hash,filename:'omitted'};
+ const receipt={verified:true,actor,source,options:{note:'omitted'}};
+ const entry={id,kind:'sales_agent',state:'completed',actor,source,receipt,
+  preview:{rows:12,details:['omitted']},events:['omitted']};
+ journal={jobs:[entry],next_cursor:'page_2'};
+ const page=await (await list()).json(),evidence=page.jobs[0];
+ assert.equal(page.next_cursor,'page_2');
+ assert.deepEqual(evidence.actor,{type:'human'});
+ assert.deepEqual(evidence.preview,{rows:12});
+ assert.deepEqual(evidence.receipt,{verified:true,actor:{type:'human'},source:{sha256:hash}});
+ assert.equal(JSON.stringify(page).includes('omitted'),false);
+ assert.deepEqual(await (await detail()).json(),{job:evidence});
+ for(const part of ['preview','commit'])await assert.rejects(()=>detail('POST',part),e=>e.status===404);
+ journal.jobs=[{...entry,state:'running'}];
+ await assert.rejects(()=>detail(),e=>e.status===404);
+ journal.jobs=[{...entry,receipt:{...receipt,actor:{...actor,id:automation.id}}}];
+ const mismatch=(await (await list()).json()).jobs[0].receipt;
+ assert.equal(mismatch.verified,false);assert.equal('actor' in mismatch,false);
+ for(const invalid of [{jobs:[entry,entry]},{jobs:[{...entry,kind:'stock_tr'}]},
+    {jobs:[entry],next_cursor:'bad cursor'},{jobs:[],next_cursor:'page_2'}]){
+  journal=invalid;
+  await assert.rejects(()=>list(),e=>e.status===502);
+ }
  console.log('Import API synthetic tests passed');
 } finally {await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true});}
