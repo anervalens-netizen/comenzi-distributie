@@ -20,9 +20,11 @@ class DigiOperatorTests(unittest.TestCase):
     def official(self,serial='0000000000000000010',date='2026-10-15',company='EXAMPLECO'):
         return {'Distribuitor':company,'Seria SIM (iccid)':serial,'Data activare':date}
 
-    def operator(self,rows,at='2026-10-29',numeric=None,numeric_date=False,trailing=False,**kw):
+    def operator(self,rows,at='2026-10-29',numeric=None,numeric_date=False,trailing=False,serial_headers=None,**kw):
         self.n+=1
-        p=f.fixture(self.root/f'op-{self.n}.xlsx',rows,headers=['Distribuitor','Seria SIM (iccid)','Data activare'],header_row=1,numeric=numeric)
+        labels=['Seria SIM (iccid)'] if serial_headers is None else serial_headers
+        headers=['Distribuitor',*labels,'Data activare']
+        p=f.fixture(self.root/f'op-{self.n}.xlsx',rows,headers=headers,header_row=1,numeric=numeric)
         with zipfile.ZipFile(p) as z:items={n:z.read(n) for n in z.namelist()}
         items['xl/workbook.xml']=items['xl/workbook.xml'].replace(b'name="SIM"',b'name="activari"')
         if trailing:
@@ -36,6 +38,39 @@ class DigiOperatorTests(unittest.TestCase):
         options=dict(operator='digi',source_kind='operator',company='ExampleCo',source_at=at,period_start='2026-10-01',period_end='2026-10-28')
         options.update(kw)
         return a.import_files(self.c,self.root/'data',[p],**options),p,options
+
+    def test_uppercase_iccid_header_preserves_exact_text_and_replay(self):
+        record=self.official()
+        label='Seria SIM (ICCID)'
+        serial=record[label]=record.pop('Seria SIM (iccid)')
+        result,path,options=self.operator([record],serial_headers=[label],trailing=True)
+        self.assertEqual(result['files'][0]['rows'],1)
+        self.assertEqual(self.fact()['serial'],serial)
+        self.assertEqual(a.import_files(self.c,self.root/'data',[path],**options)['files'][0]['status'],'already_imported')
+
+    def test_ambiguous_or_inexact_serial_headers_and_numeric_alias_are_rejected(self):
+        lower,upper='Seria SIM (iccid)','Seria SIM (ICCID)'
+        for labels in ([lower,upper],[upper,lower],[upper,upper],[lower,lower],[],
+                       ['Seria SIM (Iccid)'],[upper+' '],['Seria sim (ICCID)'],[upper]):
+            record=self.official()
+            for label in labels:
+                record[label]=record[lower]
+            numeric=upper if labels==[upper] else None
+            with self.subTest(labels=labels),self.assertRaises(ValueError):
+                self.operator([record],serial_headers=labels,numeric=numeric)
+        self.assertEqual(self.c.execute('SELECT COUNT(*) FROM activation_imports').fetchone()[0],0)
+
+    def test_second_serial_after_a_gap_is_rejected(self):
+        p=f.fixture(self.root/'sparse.xlsx',[self.official()],headers=list(self.official()),header_row=1)
+        with zipfile.ZipFile(p) as z:items={n:z.read(n) for n in z.namelist()}
+        items['xl/workbook.xml']=items['xl/workbook.xml'].replace(b'name="SIM"',b'name="activari"')
+        sheet='xl/worksheets/sheet1.xml'
+        extra=b'<c r="I1" t="inlineStr"><is><t>Seria SIM (ICCID)</t></is></c>'
+        items[sheet]=items[sheet].replace(b'</row>',extra+b'</row>',1)
+        with zipfile.ZipFile(p,'w') as z:
+            for n,data in items.items():z.writestr(n,data)
+        with self.assertRaisesRegex(a.ImportError,'Unexpected operator headers'):
+            list(a.versions.operator_records(p,a.workbook,'digi'))
 
     def test_exact_serial_activates_blank_internal_and_stays_after_internal_refresh(self):
         self.internal([f.digi_row(Activat='',DataDigi='')])
