@@ -40,7 +40,12 @@ try{
     banner:{js:"import {createRequire as fixtureCreateRequire} from 'node:module';const require=fixtureCreateRequire(import.meta.url);"},plugins:[{
     name:'synthetic-agent-account-boundary',
     setup(build){
-      build.onResolve({filter:/^@\/lib\//},({path})=>['@/lib/request-timing','@/lib/request-authority','@/lib/request-write-context'].includes(path)?{path:resolve(path.slice(2)+'.ts')}:{path,namespace:'agent-account-test'});
+      build.onResolve({filter:/^@\/lib\//},({path})=>['@/lib/request-timing','@/lib/request-authority','@/lib/request-write-context','@/lib/report-observer'].includes(path)?{path:resolve(path.slice(2)+'.ts')}:{path,namespace:'agent-account-test'});
+      // Execute the real routing and session boundary. Never open a reporting
+      // source in the synthetic account fixture, even on a routing regression.
+      build.onResolve({filter:/^\.\/report-observer-data$/},()=>({path:'projection',namespace:'observer-test'}));
+      build.onLoad({filter:/.*/,namespace:'observer-test'},()=>({contents:
+        "export function readObserverActivations(){throw new Error('Unexpected report access')} export const readObserverBonus=readObserverActivations;"}));
       build.onLoad({filter:/.*/,namespace:'agent-account-test'},({path})=>{
         if(path==='@/lib/server')return {loader:'js',resolveDir:process.cwd(),contents:`import {verifyPassword as originalVerifyPassword} from ${JSON.stringify(serverPath)};export * from ${JSON.stringify(serverPath)};export const hashPassword=password=>globalThis.__agentAccountFixture.hash(password);export const verifyPassword=(...args)=>globalThis.__agentAccountFixture.verify?globalThis.__agentAccountFixture.verify(...args):originalVerifyPassword(...args);`};
         if(path==='@/lib/runtime')return {loader:'js',contents:`export const runtimeKind='node';export const env={DB:globalThis.__agentAccountFixture};export const operationalStatus=()=>({});`};
@@ -96,6 +101,10 @@ try{
   const outputLines=[],originalInfo=console.info;
   try {
     console.info=line=>outputLines.push(line);
+    const mixed=await meterRoute.GET(new Request('https://synthetic.invalid/api/partner/search',{
+      headers:{Cookie:'mobiup_session='+actorToken+'; __Host-report-observer=invalid'}}));
+    assert.equal(mixed.status,403);
+    assert.deepEqual(outputLines,[]);
     for(const [path,label,handler] of handlers){
       const called=[];
       fixture.routeProbe=name=>{
