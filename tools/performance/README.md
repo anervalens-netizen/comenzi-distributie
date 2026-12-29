@@ -159,3 +159,33 @@ verify final publication and paginate to check the reference row. JSON includes
 observed fetch durations, UI timings and a failure stage/code on nonzero exit.
 Compare the same reference and tab conditions across releases. UI p95 requires
 30 successful samples per phase. The default phase timeout is 60000 ms (`timeoutMs`).
+
+### Isolated, single-point observations
+
+The optional Node-only page `/observe` uses two technical identities outside
+the business user and session tables. A manager can read activation totals
+and one closed bonus row. An agent can read the same activation totals only.
+Neither account can list customers, export detail, change a selection beyond
+the pinned periods, use offline data, or invoke a business write. The ordinary
+authenticated browser flow above remains separate.
+
+Set the server-only `MOBIUP_REPORT_OBSERVER_FILE` to an absolute, private
+regular file owned by the service user or root. The JSON keys are `siteCode`,
+`pointCode`, `months` (twelve consecutive month keys), `bonusMonth` (one
+closed month in that list), `manager` and `agent`. Each role field is a
+distinct lowercase SHA-256 hex digest of an independently generated random
+32-byte token encoded as unpadded base64url. Keep only the digests on the
+server. Provision the matching token only in an isolated browser context
+via the secure, HttpOnly, SameSite=Strict, host-only `__Host-report-observer`
+cookie at path `/`. Do not reuse personal sessions. Replace the policy
+atomically to rotate or remove access. A missing policy disables both roles.
+
+Use the corresponding `observer-manager` or `observer-agent` account ID and
+a fresh reference ID per point, scope or comparison change. Validate expected
+values independently. An operator feed without point attribution uses
+`digi: null` for these identities only. This requires a fresh scoped response
+and an explicit unavailability message instead of a zero. The timing field
+is `digiUnavailable`, never `digiTotal`. Site-wide commissions are excluded.
+The manager register contains one anonymized row, P1. Its closed publication
+and expected bonus are checked. Do not compare scoped timings with the full
+commercial dashboard, the national ledger or another deployment.

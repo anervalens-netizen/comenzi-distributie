@@ -2,7 +2,7 @@ import {dirname,isAbsolute,resolve} from 'node:path';
 
 const capabilityModules=['business-runtime','business-runtime-node','business-application','business-core-http',
  'business-import-runtime','business-projection-node','business-report-runtime'];
-const nativeModules=[...capabilityModules,'business-sales','sql-postgres','business-import-publish','business-import-stage',
+const nativeModules=[...capabilityModules,'report-observer','report-observer-data','business-sales','sql-postgres','business-import-publish','business-import-stage',
  'business-report-worker','order-export-storage-node','stock-parser-node','manager-ai-provider-node'];
 const plain=id=>id.replace(/\\/g,'/').split('?')[0];
 
@@ -13,6 +13,7 @@ export function businessCloudflareBoundary(directory){
   const target=resolve(root,'lib',name==='business-sales'?'business-sales-cloudflare.ts':'business-cloudflare.ts');
   for(const extension of ['', '.ts'])redirects.set(resolve(root,'lib',name+extension),target);
  }
+ for(const extension of ['', '.ts'])redirects.set(resolve(root,'lib/report-observer'+extension),resolve(root,'lib/report-observer-cloudflare.ts'));
  const forbidden=new Set(nativeModules.map(name=>plain(resolve(root,'lib',name+'.ts'))));
  return {
   name:'business-cloudflare-boundary',enforce:'pre',

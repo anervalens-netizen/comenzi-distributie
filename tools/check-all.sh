@@ -191,6 +191,8 @@ node tools/test-partner-detail-remediation.mjs
 node tools/test-partner-detail-http.mjs
 node tools/test-performance-lab.mjs
 node tools/test-report-probe.mjs
+node tools/test-report-observer.mjs
+node tools/test-report-observer-data.mjs
 node tools/test-client-sales-performance.mjs
 node tools/bench-inventory.mjs
 node tools/test-pwa-preparation.mjs

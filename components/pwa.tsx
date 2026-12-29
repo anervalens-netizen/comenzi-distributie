@@ -72,6 +72,7 @@ export function prepareOfflineShell(requestedRole?:'agent'|'manager'|'legacy'):P
 export function PwaInstall(){
  const [install,setInstall]=useState<InstallEvent|null>(null),[waiting,setWaiting]=useState<ServiceWorker|null>(null),[error,setError]=useState(''),[pending,setPending]=useState(true),[activating,setActivating]=useState(false);
  useEffect(()=>{
+  if(location.pathname==='/observe'||location.pathname==='/observe/')return;
   let disposed=false,bootstrapReady=false,role:'agent'|'manager'|null=currentRole,idleId:number|undefined,timerId:ReturnType<typeof setTimeout>|undefined,pendingRead=0;
   const offer=(event:Event)=>{event.preventDefault();setInstall(event as InstallEvent);};
   const update=()=>{const sequence=++pendingRead;void pendingOperationCount().then(count=>{if(!disposed&&sequence===pendingRead)setPending(count>0);}).catch(()=>{if(!disposed&&sequence===pendingRead)setPending(true);});};

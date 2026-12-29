@@ -11,6 +11,10 @@ const base = {origin:'https://example.invalid',role:'manager',release:'a'.repeat
 const annual = {...base,scenario:'annual',month:'2025-08',expected:{vodafone:1234,digi:0,simZero:400,simCredit:499,coverage:'partial',eligible:0}};
 const bonus = {...base,scenario:'bonus',month:'2026-06',expected:{rows:2,pointCode:'EXAMPLE-1',sim0Bonus:0,totalBonus:1234}};
 
+const unavailable = {...annual,expected:{...annual.expected,digi:null}};
+assert.throws(()=>reference(unavailable));
+assert.throws(()=>reference({...unavailable,accountId:'observer-agent'}));
+assert.equal(reference({...unavailable,accountId:'observer-manager'}).expected.digi,null);
 const months = reference(annual).months;
 assert.deepEqual(months,['2025-08','2025-09','2025-10','2025-11','2025-12','2026-01','2026-02','2026-03','2026-04','2026-05','2026-06','2026-07']);
 assert.deepEqual(reference({...annual,role:'agent'}).scope.projects,[]);

@@ -31,7 +31,8 @@ export function reference(input) {
   scope.projects = [...selected].sort((a,b) => a.localeCompare(b));
   const months = [month];
   if (scenario === 'annual') {
-    requireConfig(['vodafone','digi','simZero','simCredit'].every(key => integer(expected[key])));
+    requireConfig(['vodafone','simZero','simCredit'].every(key => integer(expected[key])));
+    requireConfig(integer(expected.digi) || (expected.digi === null && accountId === 'observer-' + role));
     requireConfig(['complete','partial','outside_scope','missing'].includes(expected.coverage));
     const numeric = ['complete','partial'].includes(expected.coverage);
     requireConfig(numeric ? integer(expected.eligible) : expected.eligible === undefined);
