@@ -189,6 +189,12 @@ def workbook(path, *, sheet_name="SIM", required_headers=None, header_row=None):
                 if rn == header_row:
                     header = [cells.get(i, ('', ''))[0] for i in range(1, len(cells)+1)]
                     while header and not header[-1]: header.pop()
+                    if sheet_name == 'activari' and 'Seria SIM (iccid)' in required_headers:
+                        # Count every cell, including a second serial beyond a gap in the header.
+                        serials = ('Seria SIM (iccid)', 'Seria SIM (ICCID)')
+                        if sum(cell[0] in serials for cell in cells.values()) != 1:
+                            raise ImportError('Unexpected operator headers')
+                        header = [serials[0] if name == serials[1] else name for name in header]
                     if len(set(header)) != len(header) or not set(required_headers).issubset(header):
                         raise ImportError('Unexpected operator headers')
                     continue
