@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import type {BusinessProjection} from './business-projection-node';
 import {PROJECTION_PATHS} from './business-projection-contract';
 
+type ReserveSource=Pick<BusinessProjection,'directory'|'components'>;
 const keys=['vodafone_ledger','vodafone_report'] as const;
 const gib=1024**3;
 const boot='/proc/sys/kernel/random/boot_id';
@@ -26,7 +27,7 @@ function identity(path:string){
     throw Error('Unsafe reserve component');
   return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join('.');
 }
-function evidence(projection:BusinessProjection,path:string){
+function evidence(projection:ReserveSource,path:string){
   folder(path);
   return JSON.stringify([readFileSync(boot,'utf8'),...keys.map(key=>{
     const item=projection.components.find(c=>c.key===key);
@@ -38,7 +39,7 @@ function evidence(projection:BusinessProjection,path:string){
     return [key,item.version,item.sha256,item.bytes,identity(source),identity(join(path,name))];
   })]);
 }
-function matches(projection:BusinessProjection,path:string){
+function matches(projection:ReserveSource,path:string){
   try{
     const memo=join(path,'proof.json');
     const expected=evidence(projection,path);
@@ -101,7 +102,7 @@ export async function warmImportReserve(projection:BusinessProjection,signal?:Ab
   }finally{rmSync(building,{force:true,recursive:true});}
 }
 
-export function claimImportReserve(projection:BusinessProjection,directory:string){
+export function claimImportReserve(projection:ReserveSource,directory:string){
   const slot=join(root(),'sim-reserve-v1'),claimed=join(directory,'reserve');
   if(!matches(projection,slot))return;
   try{renameSync(slot,claimed);}

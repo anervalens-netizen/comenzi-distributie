@@ -26,7 +26,7 @@ function pump() {
   }
 }
 
-function calculate<T>(operation: BusinessReportOperation, args: unknown[], projection: {directory:string; publicationDirectory?:string}, deadline: number): Promise<T> {
+function calculate<T>(operation: BusinessReportOperation, args: unknown[], projection: {directory:string; publicationDirectory?:string; salesOnly?:true}, deadline: number): Promise<T> {
   const file = ['business-report-worker.mjs', 'dist/standalone/business-report-worker.mjs'].map(path => resolve(path)).find(existsSync);
   if (!file) return Promise.reject(new Error('PostgreSQL report worker is missing'));
   return new Promise<T>((accept, reject) => {
@@ -50,6 +50,10 @@ function calculate<T>(operation: BusinessReportOperation, args: unknown[], proje
         for (const key of ['PATH', 'LANG', 'LC_ALL', 'TZ', 'NODE_ENV']) if (process.env[key]) environment[key] = process.env[key]!;
         Object.assign(environment, {MOBIUP_DATA_DIR: projection.directory, MOBIUP_ACTIVATIONS_DIR: projection.directory,
           MOBIUP_DATABASE_ENGINE: 'sqlite', MOBIUP_REPORT_PROJECTION: '1'});
+        if (projection.salesOnly) {
+          if (operation !== 'sales-view') throw Error('Invalid sales projection consumer');
+          environment.MOBIUP_REPORT_SALES_ONLY = '1';
+        }
         worker = new Worker(file, {workerData: {operation, args, publicationDirectory: projection.publicationDirectory}, env: environment,
           resourceLimits: {maxOldGenerationSizeMb: 384, maxYoungGenerationSizeMb: 32}});
         worker.once('message', (message: {ok: boolean; result?: T; kind?: string}) => {
@@ -75,16 +79,18 @@ function calculate<T>(operation: BusinessReportOperation, args: unknown[], proje
 
 /** Scope is supplied per request; no report authorization is stored in the cache. */
 export async function requestBusinessReport<T>(operation: BusinessReportOperation, args: unknown[], source?: BusinessProjection, overallDeadline?:number): Promise<T> {
-  if (source && 'publicationDirectory' in source) throw Error('Pinned reports require a complete business projection');
+  if (source && ('publicationDirectory' in source || 'salesOnly' in source)) throw Error('Pinned reports require a complete business projection');
   if (admitted >= MAX_PENDING) throw new Error('Business report queue is full');
   admitted++;
   const deadline = Math.min(overallDeadline??Infinity,performance.now() + (deadlines[operation] ?? 30_000));
   try {
     const request = structuredClone(args);
-    const readProjection = (): Promise<{directory:string; version:string; publicationDirectory?:string}> =>
+    const readProjection = (): Promise<{directory:string; version:string; publicationDirectory?:string; salesOnly?:true}> =>
       operation === 'activations' || operation === 'combined-activations'
         ? getBusinessProjection(undefined, 'activations')
-        : getBusinessProjection();
+        : operation === 'sales-view' && typeof request[0] === 'string'
+          ? getBusinessProjection(undefined, 'sales', request[0])
+          : getBusinessProjection();
     // A report may outlive its publication during an import. Only unpinned
     // reads can restart. Keep one admission slot, scope and absolute deadline.
     for (let attempt = 0; ; attempt++) {

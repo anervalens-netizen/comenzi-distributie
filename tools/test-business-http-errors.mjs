@@ -9,7 +9,7 @@ mkdirSync('work',{recursive:true});
 const root=mkdtempSync(resolve('work/business-http-errors-')),checks=[],selected=process.argv[2]||'all';
 globalThis.__businessErrorCaptures=[];
 try{
-  await build({stdin:{contents:"export {handleError} from './lib/server';export {managerImportAuthority} from './lib/import-write-authorization-async';export {AccountWriteError} from './lib/session-repository-async';export {ReportProjectionWaitExpired} from './lib/business-projection-budget';",loader:'ts',resolveDir:resolve('.')},
+  await build({stdin:{contents:"export {handleError} from './lib/server';export {managerImportAuthority} from './lib/import-write-authorization-async';export {AccountWriteError} from './lib/session-repository-async';export {BusinessProjectionPreparing,ReportProjectionWaitExpired} from './lib/business-projection-budget';",loader:'ts',resolveDir:resolve('.')},
     outfile:join(root,'errors.mjs'),bundle:true,platform:'node',format:'esm',packages:'external',logLevel:'silent',plugins:[{name:'no-runtime-effects',setup(plugin){
       plugin.onResolve({filter:/^@\/lib\/runtime$|^\.\/business-runtime-node$|^\.\/error-reporting$/},args=>({path:args.path,namespace:'fixture'}));
       plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'js',contents:args.path==='@/lib/runtime'?'export const env={};':
@@ -58,15 +58,25 @@ try{
     assert.equal(preparing.headers.get('Retry-After'),'30');
     assert.deepEqual(await preparing.json(),{error:'Datele raportului se pregătesc. Încearcă din nou peste 30 de secunde.'});
     assert.deepEqual(globalThis.__businessErrorCaptures,[unknown,wait]);
+    const busy=new api.BusinessProjectionPreparing('Reporting projection is being prepared');
+    const publishing=api.handleError(busy,'GET');
+    assert.equal(publishing.status,503);
+    for(const result of [preparing,publishing]){
+      assert.equal(result.headers.get('Cache-Control'),'no-store');
+      assert.equal(result.headers.get('Retry-After'),'30');
+      assert.equal(result.headers.get('X-Report-State'),'preparing');
+    }
+    assert.deepEqual(await publishing.json(),{error:'Datele raportului se pregătesc. Încearcă din nou peste 30 de secunde.'});
+    assert.deepEqual(globalThis.__businessErrorCaptures,[unknown,wait,busy]);
     const calculation=new Error(wait.message);
-    for(const [error,method] of [[calculation,'GET'],[wait,'POST']]){
+    for(const [error,method] of [[calculation,'GET'],[wait,'POST'],[busy,'POST']]){
       const failed=api.handleError(error,method);
       assert.equal(failed.status,500);
       assert.equal(failed.headers.has('Retry-After'),false);
     }
-    assert.deepEqual(globalThis.__businessErrorCaptures,[unknown,wait,calculation,wait]);
+    assert.deepEqual(globalThis.__businessErrorCaptures,[unknown,wait,busy,calculation,wait,busy]);
   }finally{console.error=original;}
   checks.push('unrecognized errors remain private HTTP 500 responses with error capture');
-  checks.push('only a GET projection wait timeout returns a temporary, uncached 503');
+  checks.push('GET projection wait and publisher contention return uncached 503 with retry hints');
   console.log(JSON.stringify({passed:true,checks,liveDatabase:false,productionEffects:false}));
 }finally{delete globalThis.__businessErrorCaptures;rmSync(root,{recursive:true,force:true});}

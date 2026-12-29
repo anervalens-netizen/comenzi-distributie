@@ -22,8 +22,10 @@ const data=new Map();
    data.set(key+'.'+name,rows.map(row=>Object.fromEntries(columns.map((c,i)=>[c.name,row[i]]))));
   };
   if(key==='sales'){
-   table('sales_months','month,import_id integer,imported_at',[['2026-01',1,'2026-01-03']]);
-   table('sales_rows','id integer,import_id integer,site_code,location,item_code,date,order_number,quantity integer,price_cents integer,value_cents integer',[[1,1,'SITE','WARE','X','2026-01-02','DOC1',3,50,150]]);
+   table('sales_meta','key,value',[['revision','1']]);
+   table('sales_imports','id integer,imported_by',[[1,'fixture']]);
+   table('sales_months','month,import_id integer,imported_at,filename,file_hash,revision integer',[['2026-01',1,'2026-01-03','example.xlsx','synthetic',1]]);
+   table('sales_rows','id integer,import_id integer,site_code,location,item_code,date,order_number,quantity integer,price_cents integer,value_cents integer,month,item_name,brand,category,sub_category,agent',[[1,1,'SITE','WARE','X','2026-01-02','DOC1',3,50,150,'2026-01','Item','B','C','S','A']]);
   } else if(key==='partner_activity') table('meta','key,value',[['snapshot',metadata]]);
   else if(key==='history'){
    table('history_revision','id integer,epoch,revision integer',[[1,epoch,1]]);
@@ -43,12 +45,16 @@ const control={state:'ready',contract_version:'comenzi-business-pg-v1',schema_na
   epoch,revision:'1',manifest_json:manifest,manifest_sha256:createHash('sha256').update(manifest).digest('hex')};
 const revisions=keys.map(source_key=>({source_key,revision:'1'}));
 const exported=new Set();
+let forbidPublication=false,beforeRevisionRead;
 let reading=false,active=false,snapshots=0,failExport=false;
 function rows(sql){
   if(sql.includes('pg_catalog.set_config('))return [{}];
   if(sql.includes('business_storage_manifest')||sql.includes('history_revision')&&sql.includes('business_runtime_contract'))return [control];
-  if(sql.includes('business_source_revisions'))return revisions;
-  if(sql.includes('pg_try_advisory_xact_lock'))return [{admitted:true}];
+  if(sql.includes('business_source_revisions')){beforeRevisionRead?.();return revisions;}
+  if(sql.includes('pg_try_advisory_xact_lock')){
+    assert(!forbidPublication,'Unexpected publisher lock');
+    return [{admitted:true}];
+  }
   const [,key,table]=sql.match(/FROM "([a-z_]+)"\."([a-z_]+)"/)??[];
   assert.ok(data.has(key+'.'+table));
   if(failExport && key==='history')throw Error('Synthetic export failure');
@@ -104,6 +110,35 @@ try{
   await scan(reportKeys);
   await scan([]);
   for(const name of readdirSync(components))rmSync(join(components,name,'verification.json'),{force:true});
+  // The unpinned monthly read needs no new collection or unrelated scans,
+  // even when an operator import has invalidated the previous full version.
+  const salesView=(scope,source)=>api.requestBusinessReport('sales-view',['2026-01',scope],source);
+  const operator=revisions.find(row=>row.source_key==='vodafone_report');
+  operator.revision='2';forbidPublication=true;
+  const direct=await api.getBusinessProjection(undefined,'sales','2026-01');
+  assert.equal(direct.salesOnly,true);
+  assert.deepEqual((await salesView('SITE')).summary,{rows:1,quantity:3,value:1.5});
+  assert.equal((await salesView('OTHER')).summary.rows,0);
+  snapshots=0;
+  beforeRevisionRead=()=>{if(snapshots===2)operator.revision='3';};
+  try {
+    assert.equal((await salesView('SITE')).summary.rows,1);
+    assert.equal(snapshots,4,'a changed publication requires a fresh calculation and version check');
+  } finally {beforeRevisionRead=undefined;}
+  assert.deepEqual(readdirSync(direct.directory).sort(),['data.sqlite','receipt.json','verification.json']);
+  assert.equal(readdirSync(collections).length,1);
+  const verified=readdirSync(components).filter(name=>readdirSync(join(components,name)).includes('verification.json'));
+  assert.equal(verified.length,1);assert.match(verified[0],/^sales-/);
+  await assert.rejects(salesView('SITE',direct),/complete business projection/);
+  await assert.rejects(api.getBusinessProjection(undefined,'sales','2025-12'),/Unexpected publisher lock/);
+  const salesRevision=revisions.find(row=>row.source_key==='sales');
+  salesRevision.revision='2';
+  await assert.rejects(salesView('SITE'),/Unexpected publisher lock/);
+  salesRevision.revision='1';operator.revision='1';forbidPublication=false;
+  const full=await api.getBusinessProjection();
+  assert.equal((await api.getBusinessProjection(undefined,'sales','2025-12')).directory,full.directory);
+  assert.deepEqual(await salesView('SITE'),await salesView('SITE',full));
+  for(const name of readdirSync(components))rmSync(join(components,name,'verification.json'),{force:true});
   const changed=['history','partner_activity'];
   for(const row of revisions)if(changed.includes(row.source_key))row.revision='2';
   await scan(changed);
@@ -128,6 +163,7 @@ try{
   const bytes=readFileSync(sales),offset=bytes.indexOf(Buffer.from('DOC1'));
   assert.ok(offset>0);bytes[offset]=75;
   chmodSync(sales,0o600);writeFileSync(sales,bytes);chmodSync(sales,0o400);
+  await assert.rejects(salesView('SITE'),/checksum/);
   await assert.rejects(report(),/checksum/);
   assert.equal(readdirSync(collections).length,2);
   assert.deepEqual(readdirSync(join(cache,'building')),[]);

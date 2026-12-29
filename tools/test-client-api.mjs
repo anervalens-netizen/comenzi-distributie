@@ -20,6 +20,36 @@ try {
     await api('x','POST',{});
     assert.deepEqual(budgets,[110000,20000,20000,20000]);
   } finally {globalThis.setTimeout=realSetTimeout;}
+  // Advance only the server-directed wait. Actual fetch deadlines stay armed.
+  const sales='sales?month=2026-01',waiting={status:503,headers:{'X-Report-State':'preparing','Retry-After':'30'}};
+  const retryResponse=()=>Response.json({error:'Preparing'},waiting);
+  const result={month:'2026-01',summary:{},sites:[],daily:[],products:[]};
+  let waits=0,attempts=0,onWait;
+  try {
+    globalThis.setTimeout=(callback,budget,...args)=>{
+      if(budget!==30000)return realSetTimeout(callback,budget,...args);
+      waits++;onWait?.();return realSetTimeout(callback,0,...args);
+    };
+    globalThis.fetch=async()=>++attempts===1?retryResponse():Response.json(result);
+    let notifications=0;
+    assert.deepEqual(await api(sales,'GET',undefined,undefined,{onSalesPreparing:()=>notifications++}),result);
+    assert.deepEqual([attempts,waits,notifications],[2,1,1]);
+    globalThis.fetch=async()=>{attempts++;return retryResponse();};
+    const unavailable=e=>e instanceof ApiError&&e.status===503;
+    attempts=waits=0;await assert.rejects(api(sales),unavailable);assert.deepEqual([attempts,waits],[2,1]);
+    attempts=waits=0;await assert.rejects(api(sales,'POST',{}),unavailable);await assert.rejects(api('sales/clients'),unavailable);
+    assert.deepEqual([attempts,waits],[2,0]);
+    globalThis.fetch=async()=>{attempts++;return Response.json({error:'Unavailable'},{status:503});};
+    attempts=0;await assert.rejects(api(sales),unavailable);assert.deepEqual([attempts,waits],[1,0]);
+    globalThis.fetch=async()=>{attempts++;return retryResponse();};
+    const controller=new AbortController();onWait=()=>controller.abort();
+    attempts=waits=0;await assert.rejects(api(sales,'GET',undefined,controller.signal),{name:'AbortError'});
+    assert.deepEqual([attempts,waits],[1,1]);
+    onWait=()=>setLocalWorkUserId('other',storage);
+    attempts=waits=0;await assert.rejects(api(sales),e=>e instanceof ApiError&&e.status===409);
+    assert.deepEqual([attempts,waits],[1,1]);
+    setLocalWorkUserId('user-a',storage);await authenticate();
+  } finally {globalThis.setTimeout=realSetTimeout;}
   globalThis.fetch=async()=>new Response(JSON.stringify({error:'Conflict test'}),{status:409,headers:{'Content-Type':'application/json'}});
   await assert.rejects(()=>api('orders/o1','PUT',{}),error=>error instanceof ApiError && error.status===409 && error.message==='Conflict test');
 
