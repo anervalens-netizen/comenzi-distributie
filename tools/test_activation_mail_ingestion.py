@@ -108,6 +108,54 @@ class WireAuthority(unittest.TestCase):
             msg['Received'] = hop + ' id ABC123; Mon, 05 Jan 2026 10:00:00 +0200'
         return msg.as_bytes(policy=email.policy.SMTP)
 
+    def tls_submission(self):
+        return self.submitted().replace(
+            b'(Authenticated sender:',
+            b'(using TLSv1.2 with cipher ECDHE-RSA-AES256-GCM-SHA384 (256/256 bits))\r\n'
+            b'\t(No client certificate requested) (Authenticated sender:',
+        ).replace(b'ESMTPA', b'ESMTPSA')
+
+    @patch.object(worker, 'signed_message', side_effect=AssertionError('unexpected DNS lookup'))
+    def test_exact_digi_tls_submission(self, _signature):
+        raw = self.tls_submission()
+        for candidate in (raw, raw.replace(b'+0200', b'+0200 (EET)'), self.submitted().replace(b'ESMTPA', b'ESMTPSA')):
+            msg = email.message_from_bytes(candidate, policy=email.policy.default)
+            self.assertEqual(worker.authenticate(candidate, msg, self.config), ('example.xlsx', b'workbook bytes'))
+
+    @patch.object(worker, 'signed_message', return_value=False)
+    def test_digi_tls_trace_rejects_unexpected_metadata_and_ambiguous_authority(self, _signature):
+        raw = self.tls_submission()
+        for before, after in (
+            (b'ESMTPSA', b'ESMTPA'), (b'ESMTPSA', b'ESMTPS'), (b'TLSv1.2', b'TLSv1.3'),
+            (b'AES256', b'AES128'), (b'256/256', b'128/256'), (b'256/256', b'256/128'),
+            (b'(No client certificate requested)', b''), (b'using TLS', b'using tls'),
+            (b'(Authenticated sender:', b'(extra) (Authenticated sender:'),
+            (b'(Authenticated sender:', b'(Authenticated sender: other@example.com) (Authenticated sender:'),
+            (b'source@example.com)', b'other@example.com)'),
+            (b'(mx.example.com) with ESMTPSA', b'(other.example.com) with ESMTPSA'),
+            (b'from localhost', b'from external'), (b'amavisd-new', b'other'),
+            (b'<source@', b'<other@'), (b'From: source@', b'From: other@'),
+            (b'+0200', b'+0200 (EET) unexpected'), (b'+0200', b'+0200 (Authenticated sender: other@example.com)'),
+        ):
+            with self.subTest(change=after):
+                candidate = raw.replace(before, after)
+                self.assertNotEqual(candidate, raw)
+                msg = email.message_from_bytes(candidate, policy=email.policy.default)
+                with self.assertRaises(worker.Held):
+                    worker.authenticate(candidate, msg, self.config)
+        hop = b'Received: from other by mx.example.com; Mon, 05 Jan 2026 10:00:00 +0200\r\n'
+        for candidate in (hop + raw, raw.replace(b'Received: from client', hop + b'Received: from client'),
+                          b'Return-Path: <source@example.com>\r\n' + raw, b'From: source@example.com\r\n' + raw):
+            self.assertNotEqual(candidate, raw)
+            msg = email.message_from_bytes(candidate, policy=email.policy.default)
+            with self.assertRaises(worker.Held):
+                worker.authenticate(candidate, msg, self.config)
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        for override in ({'operator': 'vodafone'}, {'trusted_submission_host': 'other.example.com'},
+                         {'trusted_submission_host': None}, {'senders': set(), 'forwarders': {'source@example.com'}}):
+            with self.assertRaises(worker.Held):
+                worker.authenticate(raw, msg, {**self.config, **override})
+
     @patch.object(worker, 'signed_message', side_effect=AssertionError('unexpected DNS lookup'))
     def test_local_sender_with_ordinary_forward_and_subject_variants(self, _signature):
         for subject in ('FW: Raport activari ', 'Activări Digi', 'Re: Fwd: DIGI_Activari_01-04',
