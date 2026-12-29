@@ -25,10 +25,14 @@ type Component = ProjectionComponent;
 export type BusinessProjection = Readonly<{directory: string; version: string; state: BusinessSourceState;
   components: readonly Component[]; historyGeneration: string}>;
 
-// A partial publication cannot be used for imports, warmups or a pinned report.
+// Report-only readers never receive import state. SIM preparation shares the
+// checked files, but gets its own snapshot and cannot satisfy a pinned report.
 type ActivationProjection = Readonly<{directory: string; version: string; publicationDirectory: string}>;
-type Projection = BusinessProjection | ActivationProjection;
-type Profile = 'full' | 'activations';
+type SalesProjection = Readonly<{directory: string; version: string; salesOnly: true}>;
+type SimStageProjection = Pick<BusinessProjection, 'directory' | 'state' | 'components'> &
+  Readonly<{publicationDirectory: string}>;
+type Projection = BusinessProjection | ActivationProjection | SimStageProjection;
+type Profile = 'full' | 'activations' | 'sim-stage';
 const activationKeys = ['application', 'vodafone_ledger', 'vodafone_report', 'digi_ledger', 'digi_report', 'vodafone_focus'] as const;
 const activationProfile = 'activations-v1';
 
@@ -316,11 +320,50 @@ function readComponent(path:string, key:StorageSchema['key'], version:string, ch
   return read;
 }
 
+function reportingVersion(state: BusinessSourceState) {
+  return sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));
+}
+
+// Imported months require only sales.sqlite. A publisher can be rebuilding
+// unrelated operator ledgers while this exact immutable component is ready.
+// This path never exports data or accepts a stale sales revision. The caller
+// still checks the full publication version after the worker finishes.
+async function importedSalesProjection(month: string): Promise<SalesProjection | undefined> {
+  const root = rootPath();
+  const state = await getBusinessRuntime().database.read(readBusinessSourceState);
+  const expected = sourceSchemaVersion(state, 'sales');
+  const directory = join(root, 'components', 'sales-' + expected);
+  const path = join(directory, 'data.sqlite');
+  const checks = new ProjectionChecks();
+  try {
+    const item = await readComponent(path, 'sales', expected, checks);
+    if (!item) return;
+    // Keep a directly used component inside the same retention window as
+    // a ready collection, even if a newer generation appears during the read.
+    const now = new Date();
+    utimesSync(directory, now, now);
+    const db = new DatabaseSync(path, {readOnly: true});
+    try {
+      // Match currentSalesImport. A missing import needs the history fallback
+      // from a full projection and must never turn into an empty sales report.
+      const current = db.prepare('SELECT 1 FROM sales_months m JOIN sales_imports i ON i.id=m.import_id WHERE m.month=?').get(month);
+      if (!current) return;
+    } finally { db.close(); }
+    return {directory, version: reportingVersion(state), salesOnly: true};
+  } finally { await checks.close(); }
+}
+
 const flights = new Map<Profile, Promise<Projection>>();
 /** All ten source versions and every exported row come from one database snapshot. */
+export function getBusinessProjection(deadline:undefined, profile:'sim-stage'): Promise<SimStageProjection>;
 export function getBusinessProjection(deadline?:number): Promise<BusinessProjection>;
 export function getBusinessProjection(deadline:undefined, profile:'activations'): Promise<ActivationProjection>;
-export function getBusinessProjection(deadline?:number, profile:Profile='full'): Promise<Projection> {
+export function getBusinessProjection(deadline:undefined, profile:'sales', month:string): Promise<SalesProjection | BusinessProjection>;
+export function getBusinessProjection(deadline?:number, profile:Profile|'sales'='full', month?:string): Promise<Projection | SalesProjection> {
+  if (profile === 'sales' && month !== undefined) {
+    return importedSalesProjection(month).then<SalesProjection | BusinessProjection>(ready => ready ?? getBusinessProjection());
+  }
+  if (profile === 'sales') throw Error('A sales projection requires a month');
   // The initiating caller owns the transaction budget. Followers share its work
   // and a bounded follower can stop waiting without changing that transaction.
   const current = flights.get(profile);
@@ -358,16 +401,18 @@ async function buildWithChecks(checks: ProjectionChecks, profile:Profile, deadli
     await prepareProjectionTransaction(transaction,deadline);
     const state = await readBusinessSourceState(transaction);
     const historyGeneration = await readHistoryGeneration(transaction, runtime.schemas);
-    const version = sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));
+    const version = reportingVersion(state);
     // Keep the full source fence and the logical path used by Focus revisions.
     // Only the materialized files and the cache identity differ.
-    const partial = profile === 'activations';
+    const partial = profile === 'activations' || profile === 'sim-stage';
     const keys = partial ? activationKeys : REPORT_SCHEMA_KEYS;
     const activationCollection = activationProfile + '-' + version;
     const collection = partial ? activationCollection : version;
     const final = join(root, 'collections', collection);
     const components: Component[] = [];
-    const result = partial ? {directory: final, version, publicationDirectory: join(root, 'collections', version)}
+    const publicationDirectory = join(root, 'collections', version);
+    const result = profile === 'sim-stage' ? {directory: final, state, components, publicationDirectory}
+      : profile === 'activations' ? {directory: final, version, publicationDirectory}
       : {directory: final, version, state, components, historyGeneration};
     const receipt = join(final, 'ready.json');
     const folder = partial ? lstatSync(final,{throwIfNoEntry:false}) : undefined;
@@ -399,6 +444,11 @@ async function buildWithChecks(checks: ProjectionChecks, profile:Profile, deadli
     const admission = await transaction.query(sqlQuery('read', 'SELECT 0 AS admitted',
       'SELECT pg_catalog.pg_try_advisory_xact_lock(1129270605,2) AS admitted'));
     if (admission.rows[0]?.admitted !== true) throw new BusinessProjectionPreparing('Reporting projection is being prepared');
+    // A report and a SIM preview may target the same subset. If the other
+    // publisher won while we waited, reopen and validate its entire receipt.
+    if (partial && lstatSync(final,{throwIfNoEntry:false})) {
+      throw new BusinessProjectionPreparing('Reporting projection just published');
+    }
     pruneCache(root,version,activationCollection,state);
     if(managedBytes(root)>byteLimit)throw new Error('Reporting cache exceeds its size limit');
     // Only one lane may export from the pinned SQL transaction. Independently
@@ -455,6 +505,6 @@ async function buildWithChecks(checks: ProjectionChecks, profile:Profile, deadli
 export async function businessReportingVersion(): Promise<string> {
   return getBusinessRuntime().database.read(async transaction => {
     const state = await readBusinessSourceState(transaction);
-    return sourceDigest(JSON.stringify([BUSINESS_PROJECTION_VERSION, REPORT_SCHEMA_KEYS.map(key => sourceSchemaVersion(state, key))]));
+    return reportingVersion(state);
   });
 }

@@ -47,8 +47,14 @@ Unpinned activation reports and combined partner pages materialize only the
 application, both operator ledgers and reports, and Vodafone Focus evidence.
 They retain the full publication version and recheck the caller's access.
 The smaller collection shares verified files and the publisher lock with the
-complete projection. A pinned report, warmup or import still needs a complete
-projection. The optional synthetic measurement includes the SQLite export,
+complete projection. SIM previews use the same checked files through a separate
+staging profile. They keep the full source state from the transaction, pin private
+copies and retain the publication checks for every dependency, including the
+Vodafone ledger for Digi. Unrelated sales history changes no longer force a
+history export during SIM preparation. Pinned reports, warmups and history
+imports still require a complete projection.
+
+The optional synthetic measurement includes the SQLite export,
 report worker and final version check on separate cold caches.
 
 ```sh

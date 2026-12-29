@@ -50,6 +50,7 @@ export function activationTables(key,table,objects){
 export async function testActivationProjection({api,rows,keys,exported,revisions,cache}){
   const {requestBusinessReport:report,getBusinessProjection:project}=api;
   const activationKeys=['application','vodafone_ledger','vodafone_report','digi_ledger','digi_report','vodafone_focus'];
+  let onAdmission;
   let held=false,contention=0,invalidManifest=false,restored=false,bulkRows=0;
   const sql={async read(read){
     let lock=false;
@@ -58,6 +59,7 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
       if(text.includes('pg_try_advisory_xact_lock')){
         if(held){contention++;return {rows:[{admitted:false}],changes:0};}
         held=lock=true;
+        onAdmission?.();
       }
       const result=rows(text);
       if(restored && result[0]?.data_generation)return {rows:[{...result[0],data_generation:'11111111-2222-3333-4444-666666666666'}]};
@@ -73,11 +75,18 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
   process.env.MOBIUP_PG_PROJECTION_DIR=cache;
   exported.clear();
   const subset=()=>project(undefined,'activations');
+  const stage=()=>project(undefined,'sim-stage');
   const first=subset();
   assert.equal(first,subset());
   const slim=await first;
   assert.deepEqual([...exported],activationKeys);
   assert.equal('historyGeneration' in slim,false);
+  assert.equal('state' in slim,false);
+  const seed=await stage();
+  assert.equal('historyGeneration' in seed,false);
+  assert.equal(seed.directory,slim.directory);
+  assert.deepEqual(seed.components.map(item=>item.key),activationKeys);
+  await assert.rejects(report('sales-view',[],seed),/complete business projection/);
   assert.deepEqual(readdirSync(slim.directory).sort(),['activation-report.sqlite','activations.sqlite','digi','mobiup.sqlite','ready.json','vodafone-focus-evidence.sqlite']);
   assert.deepEqual(readdirSync(join(slim.directory,'digi')).sort(),['activation-report.sqlite','activations.sqlite']);
   await assert.rejects(report('sales-view',[],slim),/complete business projection/);
@@ -86,13 +95,31 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
   const receipt=join(slim.directory,'ready.json'),saved=join(cache,'saved');
   renameSync(receipt,saved);
   await assert.rejects(subset(),/Incomplete activation collection/);
+  await assert.rejects(stage(),/Incomplete activation collection/);
   const old=new Date(Date.now()-3600000);
   utimesSync(slim.directory,old,old);
   const full=await project();
   renameSync(saved,receipt);
   assert.notEqual(slim.directory,full.directory);
   assert.equal(slim.version,full.version);
+  assert.deepEqual(seed.state,full.state);
+  assert.equal(seed.publicationDirectory,full.directory);
   assert.equal(slim.publicationDirectory,full.directory);
+  // A different publisher can complete the subset just before this reader
+  // obtains the lock. Reopen its receipt, including all integrity checks.
+  for(const broken of [false,true]){
+    renameSync(slim.directory,saved);
+    onAdmission=()=>{
+      onAdmission=undefined;
+      renameSync(saved,slim.directory);
+      if(broken)renameSync(receipt,saved);
+    };
+    if(broken){
+      await assert.rejects(stage(),/Incomplete activation collection/);
+      renameSync(saved,receipt);
+    }else assert.deepEqual((await stage()).components,seed.components);
+    assert.equal(onAdmission,undefined);
+  }
   const parity=async(operation,args)=>{
     const reference=await report(operation,args,full);
     assert.deepEqual(await report(operation,args),reference);
@@ -146,6 +173,7 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
   const corrupt={...JSON.parse(text),profile:'other'};
   chmodSync(receipt,0o600);writeFileSync(receipt,JSON.stringify(corrupt));
   await assert.rejects(subset(),/Invalid reporting collection/);
+  await assert.rejects(stage(),/Invalid reporting collection/);
   writeFileSync(receipt,text);chmodSync(receipt,0o400);
   const path=join(slim.directory,'activation-report.sqlite'),target=readlinkSync(path);
   renameSync(target,saved);
@@ -167,12 +195,18 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
   }
   invalidManifest=true;
   await assert.rejects(subset(),/source state is not admitted/);
+  await assert.rejects(stage(),/source state is not admitted/);
   invalidManifest=false;
 
   // Change a source outside the profile. The global publication fence still
   // changes and rejects the pinned report without materializing unrelated data.
   const bump=key=>{const row=revisions.find(r=>r.source_key===key);row.revision=String(Number(row.revision)+1);};
   exported.clear();bump('history');
+  const refreshed=await stage();
+  assert.notEqual(refreshed.state.revisions.history,seed.state.revisions.history);
+  assert.notEqual(refreshed.directory,seed.directory);
+  assert.deepEqual(refreshed.components,seed.components);
+  assert.equal(exported.size,0);
   const args=[month,['S'],'digi',query];
   await assert.rejects(report('activations',args,full),/source changed/);
   const changed=await report('activations',args);
@@ -220,6 +254,7 @@ export async function testActivationProjection({api,rows,keys,exported,revisions
   malformed.components=[];
   chmodSync(oldReceipt,0o600);writeFileSync(oldReceipt,JSON.stringify(malformed));chmodSync(oldReceipt,0o400);
   await assert.rejects(subset(),/Invalid reporting collection/);
+  await assert.rejects(stage(),/Invalid reporting collection/);
   restored=true;exported.clear();
   const afterRestore=await report('activations',args);
   assert.notEqual(afterRestore.publication,whole.version);

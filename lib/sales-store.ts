@@ -15,9 +15,11 @@ let connection: DatabaseSync | undefined;
 
 function database() {
   if (connection) return connection;
-  mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
+  const projection = process.env.MOBIUP_REPORT_PROJECTION==='1';
+  const component = projection && process.env.MOBIUP_REPORT_SALES_ONLY==='1';
+  if (!component) mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
   if(process.env.MOBIUP_DATABASE_ENGINE==='postgresql')throw new Error('Authoritative sales storage is PostgreSQL');
-  connection = new DatabaseSync(salesDatabasePath,{readOnly:process.env.MOBIUP_REPORT_PROJECTION==='1'});
+  connection = new DatabaseSync(component ? resolve(dataDirectory, 'data.sqlite') : salesDatabasePath, {readOnly: projection});
   connection.function('sales_location_key', { deterministic: true }, value => salesLocationKey(String(value || '')));
   if(process.env.MOBIUP_REPORT_PROJECTION==='1'){connection.exec('PRAGMA query_only=ON');return connection;}
   connection.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -213,6 +215,7 @@ export function salesCoverageChange(month: string, incoming: readonly SalesRow[]
 export function getSalesView(month: string, siteCode?: SalesScope, fromMonth = month, toMonth = month, catalog: readonly SalesCatalogEntry[] = seedSalesCatalog): SalesView {
   const classifySalesProduct = createSalesProductClassifier(catalog);
   const current = currentSalesImport(month);
+  if (!current && process.env.MOBIUP_REPORT_PROJECTION==='1' && process.env.MOBIUP_REPORT_SALES_ONLY==='1') throw Error('Imported sales month missing from verified projection');
   const revision = salesRevision();
   const filter = salesScopeFilter(siteCode);
   const months = salesMonths(siteCode).map(item => ({ month: String(item.month), importedAt: String(item.importedAt), filename: String(item.filename), fileHash: String(item.fileHash), revision: Number(item.revision), rowCount: Number(item.rowCount || 0) }));

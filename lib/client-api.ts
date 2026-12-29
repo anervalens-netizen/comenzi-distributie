@@ -4,7 +4,7 @@ import { currentLocalWorkGeneration, currentLocalWorkUserId, LOCAL_WORK_USER_EVE
 
 export const SESSION_EXPIRED_EVENT='mobiup-session-expired';
 export const DATA_FRESHNESS_EVENT='mobiup-data-freshness';
-export type ApiReadOptions={preferCache?:boolean;maxAgeMs?:number;forceRefresh?:boolean};
+export type ApiReadOptions={preferCache?:boolean;maxAgeMs?:number;forceRefresh?:boolean;onSalesPreparing?:()=>void};
 
 export class ApiError extends Error {
   status: number;
@@ -15,6 +15,16 @@ export class ApiError extends Error {
     this.status=status;
     this.data=data;
   }
+}
+
+class SalesPreparing extends ApiError {}
+function waitForSales(signal?:AbortSignal){
+  return new Promise<void>((resolve,reject)=>{
+    const cancel=()=>{clearTimeout(timer);reject(signal?.reason??new DOMException('Cerere anulată.','AbortError'));};
+    const timer=setTimeout(()=>{signal?.removeEventListener('abort',cancel);resolve();},30_000);
+    if(signal?.aborted)cancel();
+    else signal?.addEventListener('abort',cancel,{once:true});
+  });
 }
 
 // A definitive session loss also fences requests started while already anonymous.
@@ -137,7 +147,8 @@ export async function networkApi<T=Record<string,unknown>>(path: string,method='
   const controller=new AbortController();
   const cancel=()=>controller.abort(signal?.reason);signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
   const customerCommit=method==='POST'&&path==='admin/import-clients'&&record(body)&&body.preview!==true&&body.verifyCurrent!==true;
-  const budget=customerCommit?110000:method==='GET'&&/^vodafone\/bonuses(?:\?|$)/.test(path)?50000:20000;
+  const budget=customerCommit?110000:method==='GET'&&/^vodafone\/bonuses(?:\?|$)/.test(path)?50000:
+    method==='GET'&&/^sales(?:\?|$)/.test(path)?40000:20000;
   const timer=setTimeout(()=>controller.abort(new DOMException('Cererea a depășit timpul de așteptare.','TimeoutError')),budget);
   const headers:Record<string,string>={};if(isPrivate&&requestOwner)headers['X-Operation-User']=requestOwner;
   const options:RequestInit={method,credentials:'same-origin',signal:controller.signal,headers};
@@ -161,6 +172,10 @@ export async function networkApi<T=Record<string,unknown>>(path: string,method='
     if(res.status===401&&path.split('/').at(-1)!=='login'&&requestEpoch===sessionEpoch&&requestOwner===currentLocalWorkUserId()&&requestGeneration===currentLocalWorkGeneration()){
       await rejectSession(requestFence);
       if(typeof window!=='undefined')window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    if(method==='GET'&&/^sales(?:\?|$)/.test(path)&&res.status===503&&
+       res.headers.get('X-Report-State')==='preparing'&&res.headers.get('Retry-After')==='30') {
+      throw new SalesPreparing(res.status,message,data);
     }
     throw new ApiError(res.status,message,data);
   }
@@ -219,7 +234,16 @@ export async function api<T=Record<string,unknown>>(path:string,method='GET',bod
  try{
   const result=method==='DELETE'&&/^orders\/[^/]+$/.test(path)
    ?await deleteOrderDurably(owner,path.slice(7),()=>networkApi<T>(path,method,body,signal))
-   :await networkApi<T>(path,method,body,signal);
+   :await networkApi<T>(path,method,body,signal).catch(async error=>{
+     // Only retry a server-confirmed pending sales read, once. Never replay
+     // a write or continue across a cancelled view, logout or account change.
+     if(!(error instanceof SalesPreparing))throw error;
+     await confirmAuthority();
+     options.onSalesPreparing?.();
+     await waitForSales(signal);
+     await confirmAuthority();
+     return networkApi<T>(path,method,body,signal,undefined,owner);
+   });
   if(path==='auth/logout')return result;
   await confirmAuthority();
   if(!path.startsWith('auth/')&&!bootstrapPath(path))assertScope(owner,generation);

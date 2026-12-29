@@ -19,7 +19,7 @@ try{
   const stateModule=JSON.stringify(resolve('lib/business-source-state.ts'));
   const fixtures={
     'reserve-files':'export * from "node:fs";import {renameSync as move} from "node:fs";export function renameSync(src,dst){globalThis.__reserveMove?.(src,dst);move(src,dst);}',
-    './business-projection-node':'export async function getBusinessProjection(){return globalThis.__historyStageFixture.projection;}',
+    './business-projection-node':'export async function getBusinessProjection(_,profile){const f=globalThis.__historyStageFixture;f.profile=profile;return f.projection;}',
     './business-source-state':'export {sourceDigest,sourceSchemaVersion} from '+stateModule+';export async function readBusinessSourceState(){return globalThis.__historyStageFixture.state;}',
     './business-import-runtime':'export const getBusinessImportRuntime=()=>globalThis.__historyStageFixture.runtime;export const businessImportAuthority=()=>async()=>{};export const withBusinessImport=(...args)=>globalThis.__historyStageFixture.write(...args);',
     './business-runtime-node':'export const postgresBusinessEnabled=()=>true;export const getBusinessRuntime=()=>globalThis.__historyStageFixture.runtime;',
@@ -88,7 +88,9 @@ try{
     for(const [kind,bootstrap] of [['sim_sales_vodafone',false],['sim_activations_vodafone',false],
       ['sim_activations_digi',false],['sim_sales_digi',true],['sim_sales_digi',false]]){
       const request=makeRequest();request.job.kind=kind;
+      globalThis.__historyStageFixture.profile=null;
       const {directory,context}=await prepare(request);
+      assert.equal(globalThis.__historyStageFixture.profile,'sim-stage');
       const provider=kind.endsWith('_digi')?'digi':'vodafone';
       const changed=provider==='digi'?['digi_ledger','digi_report']:['vodafone_ledger','vodafone_report','vodafone_focus'];
       assert.deepEqual(context.changedSchemas,changed);
@@ -172,7 +174,9 @@ try{
     }
   }
   if(selected==='all'||selected==='source'){
+    globalThis.__historyStageFixture.profile=null;
     const request=makeRequest(),{directory,context}=await prepare(request);
+    assert.equal(globalThis.__historyStageFixture.profile,undefined);
     for(const [key,{component,version}] of published){
       const before=await api.readVerifiedProjectionComponent(component,key,version);
       assert.ok(before,'Published reporting must remain valid while a preview owns its baseline');

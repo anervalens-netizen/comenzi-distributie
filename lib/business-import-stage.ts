@@ -174,7 +174,10 @@ export async function prepareStage(request:StagedImportRequest):Promise<{directo
   // This block precedes all calculation and PostgreSQL mutations. A failed
   // preparation owns only disposable copies and must not exhaust the stage cap.
   try{
-  const projection=await getBusinessProjection(),scope=domains(request.job.kind);
+  const scope=domains(request.job.kind);
+  // Only SIM seeds use the six checked activation components. The stage still
+  // pins its own immutable files and fences every dependency at publication.
+  const projection=sim?await getBusinessProjection(undefined,'sim-stage'):await getBusinessProjection();
   const baseline=join(directory,'baseline'),data=join(directory,'data');
   mkdirSync(baseline,{mode:0o700});mkdirSync(data,{mode:0o700});
   const prepared=sim&&request.job.kind.endsWith('_vodafone')?claimImportReserve(projection,directory):undefined;

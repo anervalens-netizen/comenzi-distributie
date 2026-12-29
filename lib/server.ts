@@ -13,7 +13,7 @@ import {AccountWriteError} from './session-repository-async';
 import {CustomerWriteError} from './customer-write-repository-async';
 import {ImportAuthorizationChangedError} from './import-write-authorization-async';
 import {businessErrorMessages} from './business-http-errors';
-import {ReportProjectionWaitExpired} from './business-projection-budget';
+import {BusinessProjectionPreparing,ReportProjectionWaitExpired} from './business-projection-budget';
 import {sqlIdentifier,sqlQuery} from './sql-database';
 import {readAppSettingsSnapshot,readAgentSettingsSnapshot,readRegionalSettingsSnapshot,readManagerMailSettingsSnapshot,readOrderSettingsSnapshot} from './settings-repository-async';
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
@@ -241,9 +241,9 @@ export function handleError(err: unknown, method?: string) {
     return response({error:businessErrorMessages[err.code]||'Operațiunea nu este disponibilă în starea curentă. Reîncarcă datele și încearcă din nou.',...(revision===undefined?{}:{currentRevision:revision})},err.status);
   }
   captureError(err);
-  if(method==='GET' && err instanceof ReportProjectionWaitExpired) {
-    console.warn('Business report wait for the shared projection timed out');
-    return response({error:'Datele raportului se pregătesc. Încearcă din nou peste 30 de secunde.'},503,{'Retry-After':'30'});
+  if(method==='GET' && (err instanceof ReportProjectionWaitExpired || err instanceof BusinessProjectionPreparing)) {
+    console.warn(err instanceof BusinessProjectionPreparing ? 'Business report publication in progress' : 'Business report wait for the shared projection timed out');
+    return response({error:'Datele raportului se pregătesc. Încearcă din nou peste 30 de secunde.'},503,{'Retry-After':'30','X-Report-State':'preparing'});
   }
   console.error('Request failed',err instanceof Error?err.message:'unknown');
   return response({error:'Operațiunea nu a reușit. Datele salvate rămân disponibile; încearcă din nou.'},500);
