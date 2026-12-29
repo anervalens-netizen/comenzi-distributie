@@ -14,7 +14,7 @@ export async function observeReport(config, checkReference) {
   const {origin, role, months, expected, timeoutMs} = config;
   const annual = config.scenario === 'annual';
   const timingsMs = {}, apiMs = {}, fresh = new Set();
-  let owner, start, failure, deadline, originalMonths, result;
+  let owner, observer, start, failure, deadline, originalMonths, result;
   let stage = 'preflight';
   const fail = code => { failure = code; throw new Error(); };
   const now = () => performance.now();
@@ -41,6 +41,10 @@ export async function observeReport(config, checkReference) {
     const {user} = await (await fetchPinned('/api/auth/session')).json();
     if (!user?.id || user.role !== role || !user.canViewActivations || user.mustChangePassword ||
         (owner && owner !== user.id) || (config.accountId && config.accountId !== user.id)) fail('session_mismatch');
+    if (owner && observer !== (user.observer === true)) fail('session_mismatch');
+    observer = user.observer === true;
+    if (observer && (user.siteCode !== 'P1' || user.id !== 'observer-' + role)) fail('session_mismatch');
+    if (annual && expected.digi === null && !observer) fail('session_mismatch');
     owner = user.id;
     const shell = await (await fetchPinned('/sw.js')).text();
     if (!shell.includes("const CACHE='mobiup-shell-v3-" + config.shellVersion + "';")) fail('release_mismatch');
@@ -124,12 +128,15 @@ export async function observeReport(config, checkReference) {
     const coverage = expected.coverage;
     const commission = coverage === 'outside_scope' || coverage === 'missing'
       ? [...vodafone?.querySelectorAll('.activation-source-date') || []].some(el => visible(el) && el.textContent ===
-        'Comisionabile · ' + (coverage === 'outside_scope' ? 'fără gestiuni eligibile în selecție' : 'fără sursă Vodafone pentru selecție'))
+        'Comisionabile · ' + (coverage === 'outside_scope' ? (observer ? 'indisponibile la nivel de punct' : 'fără gestiuni eligibile în selecție') : 'fără sursă Vodafone pentru selecție'))
       : metric(vodafone, '.activation-eligibility .activation-trend-value span', expected.eligible) &&
         Boolean(vodafone.querySelector('p.activation-coverage-warning')) === (coverage === 'partial');
     return {
       vodafoneTotal: hasVodafone && metric(vodafone, total, expected.vodafone),
-      digiTotal: fresh.has('digi') && metric(digi, total, expected.digi),
+      ...(expected.digi === null ? {
+        digiUnavailable: observer && fresh.has('digi') && !one('.activation-primary', digi) &&
+          one('[data-point-coverage="unavailable"]', digi)?.textContent === 'Digi · indisponibil la nivel de punct'
+      } : {digiTotal: fresh.has('digi') && metric(digi, total, expected.digi)}),
       vodafoneDetails: hasVodafone && metric(vodafone, products('SIM 0'), expected.simZero) && metric(vodafone, products('SIM cu credit'), expected.simCredit),
       vodafoneCommission: hasVodafone && commission,
     };
@@ -144,7 +151,7 @@ export async function observeReport(config, checkReference) {
     }, 'annual_value_or_phase_missing');
     stage = 'vodafone_panels';
     await until(() => fresh.has('panels'), 'panels_not_confirmed');
-    for (const provider of ['vodafone','digi']) {
+    for (const provider of (expected.digi === null ? ['vodafone'] : ['vodafone','digi'])) {
       stage = provider + '_trend';
       one('.activation-primary', card(provider)).click();
       const dialog = await until(() => one('[role="dialog"].monthly-sales-dialog'), 'trend_missing');
@@ -162,7 +169,10 @@ export async function observeReport(config, checkReference) {
     const table = await until(() => fresh.has('bonus') && one('table', panel), 'bonus_register_missing');
     if (one('select', panel)?.value !== months[0] ||
         !/^Raport final din \d{2}\.\d{2}\.\d{4} ·/.test(one('.commerce-source', panel)?.textContent || '')) fail('bonus_month_not_final');
-    if (button(panel, 'Registru pe punct')?.getAttribute('aria-pressed') !== 'true' ||
+    if (observer) {
+      if (panel.getAttribute('aria-label') !== 'Registru pe punct' || !one('select', panel)?.disabled ||
+          one('button,input', panel) || table.tHead.rows[0].cells.length !== 3 || table.tBodies[0].rows.length !== 1) fail('bonus_view_mismatch');
+    } else if (button(panel, 'Registru pe punct')?.getAttribute('aria-pressed') !== 'true' ||
         one('input[type="search"]', panel)?.value !== '') fail('bonus_view_mismatch');
     const headers = [...table.tHead.rows[0].cells].map(cell => cell.textContent);
     const columns = {sim0Bonus:headers.indexOf('Bonus SIM 0 calculat'), totalBonus:headers.indexOf('Total calculat')};
@@ -201,8 +211,8 @@ export async function observeReport(config, checkReference) {
     prepay.click();
     const tab = text => button(one('nav[aria-label="Prepay"]', workspace()), text);
     // Prepare the period away from either measured report. This avoids intermediate annual requests.
-    (await until(() => tab('Verificare Sim'), 'prepay_missing')).click();
-    await until(() => tab('Verificare Sim')?.getAttribute('aria-pressed') === 'true' && !report(), 'prepay_reset_failed');
+    (await until(() => tab(observer ? 'Perioadă' : 'Verificare Sim'), 'prepay_missing')).click();
+    await until(() => tab(observer ? 'Perioadă' : 'Verificare Sim')?.getAttribute('aria-pressed') === 'true' && !report(), 'prepay_reset_failed');
     await until(picker, 'month_picker_missing');
     originalMonths = selection();
     await setPeriod(months);
@@ -229,7 +239,7 @@ export async function observeReport(config, checkReference) {
     if (selection().join() !== months.join()) fail('month_selection_mismatch');
     if (annual && !Object.values(annualReady()).every(Boolean)) fail('annual_values_changed');
     if (failure) fail(failure);
-    let verified = 'annual_values_and_months';
+    let verified = expected.digi === null ? 'annual_vodafone_digi_unavailable' : 'annual_values_and_months';
     if (!annual) {
       const amounts = [expected.sim0Bonus, expected.totalBonus].filter(value => value !== undefined);
       verified = !expected.rows ? 'closed_empty' : amounts.every(value => value === 0) ? 'closed_zero_bonus' : 'closed_reference_row';
@@ -252,7 +262,7 @@ export async function observeReport(config, checkReference) {
         failure = undefined;
         await checkIdentity();
         if (selection().join() !== originalMonths.join()) {
-          const neutral = button(one('nav[aria-label="Prepay"]', workspace()), 'Verificare Sim');
+          const neutral = button(one('nav[aria-label="Prepay"]', workspace()), observer ? 'Perioadă' : 'Verificare Sim');
           if (neutral) neutral.click();
           deadline = now() + timeoutMs;
           await setPeriod(originalMonths);

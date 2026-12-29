@@ -1,3 +1,4 @@
+import {observerRequest} from '@/lib/report-observer';
 import {commissionPreviewProfile} from '@/lib/commission-preview-access';
 import {parseWeeklyLimit,persistWeeklyLimit} from '@/lib/weekly-order-limit';
 import {searchPartnerCompanies} from '@/lib/partner-search';
@@ -902,10 +903,15 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
   fail(404,'Pagina solicitată nu există.');
 }
 async function run(req: Request) {
-  return requestIdentity.run({},()=>timedResponse(async noteError=>{
-    try { return await dispatch(req); }
-    catch(err) { noteError?.(err); return handleError(err,req.method); }
-  },runtimeKind==='node'?req:undefined));
+  return requestIdentity.run({},async()=>{
+    // Technical traffic must not bias the commercial dashboard's request histograms.
+    const observed=await observerRequest(req);
+    if(observed)return observed;
+    return timedResponse(async noteError=>{
+      try { return await dispatch(req); }
+      catch(err) { noteError?.(err); return handleError(err,req.method); }
+    },runtimeKind==='node'?req:undefined);
+  });
 }
 export const GET=run;
 export const POST=run;

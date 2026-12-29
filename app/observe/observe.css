@@ -1,0 +1,7 @@
+.observer-reports{max-width:1120px;margin:2rem auto;padding:0 1.25rem}
+.observer-reports nav{position:static;display:flex;gap:.5rem;margin-block:1rem}
+.observer-reports nav button,.observer-reports section>button{padding:.6rem 1rem;border:1px solid #c5cdd7;border-radius:.5rem;background:white;color:#243145;margin:.25rem}
+.observer-reports nav button[aria-pressed=true]{background:#243145;color:white}
+.observer-reports button:disabled{opacity:.55}
+.observer-reports .observer-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:1rem;margin-block:1rem}
+.observer-reports .vodafone-bonus{padding:1rem}
