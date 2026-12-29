@@ -29,6 +29,10 @@ export function reference(input) {
   const selected = scope.projects ?? (role === 'manager' ? projects : []);
   requireConfig(Array.isArray(selected) && selected.every(p => projects.includes(p)) && new Set(selected).size === selected.length);
   scope.projects = [...selected].sort((a,b) => a.localeCompare(b));
+  if (accountId === 'observer-manager' || accountId === 'observer-agent') {
+    requireConfig(accountId === 'observer-' + role && Object.keys(scope).length === 1);
+    requireConfig(scope.projects.join() === (role === 'manager' ? projects.join() : ''));
+  }
   const months = [month];
   if (scenario === 'annual') {
     requireConfig(['vodafone','simZero','simCredit'].every(key => integer(expected[key])));

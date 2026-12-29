@@ -61,6 +61,9 @@ export async function observerRequest(req:Request):Promise<Response|undefined>{
     const role=isManager?'manager' as const:'agent' as const;
     const scope={siteCode,pointCode,months,bonusMonth,role};
     const id='observer-'+role;
+    // P1 is the public alias of the sole authorized point. The projection uses
+    // the real siteCode and pointCode internally and emits exactly that alias
+    // in the bonus row. Neither business identifier belongs in the browser.
     const user={id,role,observer:true,siteCode:'P1',canViewActivations:true,mustChangePassword:false};
     const p=url.searchParams;
     const marker=req.headers.get('x-report-observer');
