@@ -140,12 +140,25 @@ def local_submission(message, config):
     mx = re.escape(host)
     loopback = r'\[127\.0\.0\.1\]'
     relay = rf'by {mx} \({mx}\) with'
+    transport, protocol, stamp = '', 'ESMTPS?A', r'[^;]+'
+    if 'using tls' in hops[2].casefold():
+        # A second, exact Postfix trace. TLS annotations never replace SMTP
+        # authentication, and must not hide another hop or a second identity.
+        if len(hops) != 3:
+            return False
+        tls = ('(using TLSv1.2 with cipher ECDHE-RSA-AES256-GCM-SHA384 (256/256 bits)) '
+               '(No client certificate requested)')
+        transport = rf'(?-i:{re.escape(tls)}) '
+        protocol = r'(?-i:ESMTPSA)'
+        stamp = (r'(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (?:0?[1-9]|[12]\d|3[01]) '
+                 r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} '
+                 r'(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d [+-](?:0\d|1[0-4])[0-5]\d(?: \([A-Z]{2,5}\))?')
     received = (
         rf'from localhost \(localhost {loopback}\) {relay} ESMTP',
         rf'from {mx} \({loopback}\) by localhost \({mx} {loopback}\) \(amavisd-new, port \d+\) with ESMTP',
-        rf'from [\w.-]+ \([\w.-]+ \[[\da-f:.]+\]\) \(Authenticated sender: {re.escape(address)}\) {relay} ESMTPS?A',
+        rf'from [\w.-]+ \([\w.-]+ \[[\da-f:.]+\]\) {transport}\(Authenticated sender: {re.escape(address)}\) {relay} {protocol}',
     )
-    return all(re.fullmatch(pattern + r' id [\w-]+; [^;]+', hop, re.I | re.ASCII)
+    return all(re.fullmatch(pattern + rf' id [\w-]+; {stamp}', hop, re.I | re.ASCII)
                for pattern, hop in zip(received, hops))
 
 
