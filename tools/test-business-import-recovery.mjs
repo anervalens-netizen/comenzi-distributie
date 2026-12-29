@@ -84,6 +84,49 @@ try{
   };
   const prepare=request=>api.withImportStageLock(request.job.id,()=>api.prepareStage(request));
   if(selected==='all'||selected==='sim'){
+    const directory=join(root,'sim-delta');
+    mkdirSync(directory,{mode:0o700});
+    const context={kind:'sim_sales_vodafone',actionId:randomUUID(),manifest:state.manifest,sourceVersion:'synthetic',changedSchemas:['vodafone_ledger']};
+    const row=(id,kind='upsert')=>({kind,cells:[['i',String(id)]]});
+    const run=async({fail=false,malformed=false,truncate=false}={})=>{
+      const records=[
+        {kind:'begin',format:'comenzi-business-import-delta-v1',sourceVersion:context.sourceVersion,actionId:context.actionId},
+        {kind:'table',schema:'vodafone_ledger',table:'fixture',mode:'keyed'},
+        ...Array.from({length:200},(_,i)=>row(i)),
+      ];
+      if(!truncate)records.push(malformed?row(200,'unexpected'):row(0,'delete'),
+        ...Array.from({length:201},(_,i)=>row(i+200)),{kind:'end_table'},{kind:'end',changes:402,tables:1});
+      const raw=records.map(record=>JSON.stringify(record)+'\n').join('');
+      writeFileSync(join(directory,'delta.ndjson'),raw);
+      writeFileSync(join(directory,'delta-receipt.json'),JSON.stringify({
+        bytes:Buffer.byteLength(raw),sha256:createHash('sha256').update(raw).digest('hex'),changes:402,tables:1}));
+      const calls=[];let active=false;
+      const writer={dialect:'postgresql',query:async(statement,values)=>{
+        assert.equal(active,false,'No second SQL statement before the previous batch settles');
+        active=true;
+        try{
+          calls.push([statement.postgresql.split(' ')[0],values.length,values[0]]);
+          await new Promise(resolve=>setTimeout(resolve,5));
+          if(fail)throw Error('Synthetic database failure');
+          return {changes:values.length,rows:[]};
+        }finally{active=false;}
+      }};
+      try{
+        const applied=await api.applyBusinessDelta(writer,directory,context);
+        assert.deepEqual(applied,{changes:402,tables:1});
+        assert.deepEqual(calls,[['INSERT',200,'0'],['DELETE',1,'0'],['INSERT',200,'200'],['INSERT',1,'400']]);
+      }finally{
+        assert.equal(active,false,'The transaction must be idle before commit or rollback');
+        if(fail||malformed||truncate)assert.equal(calls.length,1);
+      }
+    };
+    await run();
+    await assert.rejects(run({fail:true}),/Synthetic database failure/);
+    await assert.rejects(run({malformed:true}),/Invalid typed import event/);
+    await assert.rejects(run({truncate:true}),/changed or is incomplete/);
+    checks.push('SIM delta publication serializes SQL and drains pending writes on stream and statement failures');
+  }
+  if(selected==='all'||selected==='sim'){
     const digi=join(projection,api.PROJECTION_PATHS.digi_ledger);
     for(const [kind,bootstrap] of [['sim_sales_vodafone',false],['sim_activations_vodafone',false],
       ['sim_activations_digi',false],['sim_sales_digi',true],['sim_sales_digi',false]]){

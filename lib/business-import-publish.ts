@@ -72,7 +72,12 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
   let begun=false,ended=false,table:StorageTable|undefined,tableName='',tableSchema='',mode='',tables=0,changes=0;
   const seen=new Set<string>();
   let rows:SqlValue[][]=[],rowBytes=0,cleared=false;
-  const flush=async()=>{
+  // Decode the next bounded SIM batch while PostgreSQL applies the last one.
+  // The writer is still strictly serial. Deletes, table boundaries and the
+  // caller's authorization/receipt checks must observe a settled statement.
+  let pending:Promise<unknown>|undefined;
+  const flush=async(overlap=false)=>{
+    if(pending){const previous=pending;pending=undefined;await previous;}
     if(!table||!rows.length)return;
     const columns=table.columns.map(c=>storageIdentifier(c.name)),values:SqlValue[]=[];
     const placeholders=rows.map(row=>'('+row.map(value=>{values.push(value);return '$'+values.length;}).join(',')+')');
@@ -82,7 +87,14 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
       statement+=' ON CONFLICT ('+table.primaryKey.map(storageIdentifier).join(',')+') '+(updated.length
         ?'DO UPDATE SET '+updated.map(c=>storageIdentifier(c.name)+'=EXCLUDED.'+storageIdentifier(c.name)).join(','):'DO NOTHING');
     }
-    await transaction.query(write(statement),values);rows=[];rowBytes=0;
+    const sent=transaction.query(write(statement),values);
+    if(overlap){
+      pending=sent;
+      // Observe an early rejection while reading the stream. The original
+      // promise is awaited before issuing any further statement.
+      void sent.catch(()=>{});
+    }else await sent;
+    rows=[];rowBytes=0;
   };
   try{
     for await(const item of events(stream)){
@@ -126,13 +138,19 @@ export async function applyBusinessDelta(transaction:SqlWriter,directory:string,
         if(bytes>businessRowByteLimit(tableSchema,table.name))throw Error('Import row exceeded byte bound');
         if(rowBytes+bytes>2*1024**2)await flush();
         rows.push(row);rowBytes+=bytes;changes++;
-        if(rowBytes>=2*1024**2||rows.length>=Math.min(200,Math.floor(60000/table.columns.length)))await flush();
+        if(rowBytes>=2*1024**2||rows.length>=Math.min(200,Math.floor(60000/table.columns.length)))
+          await flush(context.kind==='sim_sales_vodafone'&&rowBytes<=2*1024**2);
       }else throw Error('Invalid typed import event');
     }
     if(!begun||!ended||digest.digest('hex')!==receipt.sha256)throw Error('Import delta changed or is incomplete');
     const after=lstatSync(path);if(after.ino!==info.ino||after.size!==info.size||after.mtimeMs!==info.mtimeMs)throw Error('Import delta changed during publication');
     return {changes,tables};
-  }finally{stream.destroy();}
+  }finally{
+    stream.destroy();
+    // A malformed or truncated stream can fail before the next flush.
+    // Drain in-flight work before the caller starts its rollback.
+    if(pending)await pending;
+  }
 }
 
 export function locateResults(directory:string,context:ImportStage){
