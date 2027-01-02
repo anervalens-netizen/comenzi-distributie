@@ -25,6 +25,13 @@ check('POST','orders',false);
 check('GET','imports/jobs?kind=sales_agent&limit=2',true);
 check('GET','imports/jobs?kind=sales_agent&limit=2&limit=2',false);
 check('GET','imports/jobs',false);
+const localToday=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Bucharest'}).format(new Date());
+const closedDay=new Date(Date.parse(localToday+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+const zeroQuery='imports/zero-activity?kind=sales_agent&start='+closedDay.slice(0,7)+'-01&end='+closedDay;
+check('GET',zeroQuery,true);
+check('GET',zeroQuery+'&extra=1',false);
+check('POST',zeroQuery,false);
+check('GET',zeroQuery.replace('sales_agent','stock_tr'),false);
 check('GET','activations?provider=digi&month=2026-03',true);
 check('GET','activations?provider=digi&month=2026-03&scope=all',false);
 for(const kind of ['sales_agent','sales_location','stock_tr','sim_sales_digi','sim_sales_vodafone','sim_activations_digi','sim_activations_vodafone']){

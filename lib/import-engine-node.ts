@@ -1,3 +1,5 @@
+import {inspectZeroActivity,zeroActivityPeriod} from './arsis-zero-activity';
+import {getBusinessRuntime,postgresBusinessEnabled} from './business-runtime-node';
 import {automationKind,isAutomationId,automationName,arsisPage,arsisKind} from './automation-authority';
 import {createHash,randomUUID} from 'node:crypto';
 import {chmod,lstat,mkdir,open,readFile,rename,rm,statfs} from 'node:fs/promises';
@@ -177,4 +179,14 @@ export async function importsJob(req:Request,user:User,id:string,part?:string){
   return response(await engine('/v1/jobs/'+id+'/commit','POST',{preview_hash:body.preview_hash,options:body.options,actor:actor(user),authorization:importAuthorization(req,user)}),202);
  }
  return fail(404,'Importul nu a fost găsit.');
+}
+
+/** Exact zero-count evidence for the narrow Arsis service, never an import receipt. */
+export async function importsZeroActivity(req:Request,user:User){
+  requireManager(user);
+  if(!isAutomationId(user.id)||!user.active||user.mustChangePassword||user.managerScope!=='global')fail(403,'Interogare de verificare nepermisă.');
+  const period=zeroActivityPeriod(new URL(req.url).searchParams);
+  if(!period||req.method!=='GET')fail(400,'Perioadă de verificare invalidă.');
+  if(!postgresBusinessEnabled())fail(503,'Sursa verificată nu este disponibilă.');
+  return response(await getBusinessRuntime().database.read(tx=>inspectZeroActivity(tx,period)));
 }

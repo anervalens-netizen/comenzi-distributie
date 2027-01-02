@@ -25,6 +25,7 @@ declare module '#mobiup-client-history-import' {
 }
 
 declare module '#mobiup-import-engine' {
+ export function importsZeroActivity(req:Request,user:import('./types').User):Promise<Response>;
  export function importsCatalog(req:Request,user:import('./types').User):Promise<Response>;
  export function importsJobs(req:Request,user:import('./types').User):Promise<Response>;
  export function importsJob(req:Request,user:import('./types').User,id:string,part?:string):Promise<Response>;
