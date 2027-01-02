@@ -451,6 +451,10 @@ try{
  await waitFor(()=>browser.evaluate('!!document.querySelector(".client-sales")'),'customer report contextual month');
  assert(!(await browser.evaluate('!!document.querySelector(".distribution-filters")')),'customer monthly report has no conflicting global multi-month control');
  assert.equal(await browser.evaluate('document.querySelectorAll(".report-period").length'),1,'one customer report monthly control');
+ // This report has its own single-month control, initially the current year.
+ // Navigate explicitly to the fixture's historical year before selecting it.
+ await browser.evaluate(`(()=>{const selector=document.querySelector('.client-sales .report-year select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(selector,'2026');selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await waitFor(()=>browser.evaluate(`!!document.querySelector('.client-sales [aria-label="septembrie 2026"]')`),'customer picker displays fixture year');
  await browser.evaluate(`document.querySelector('.client-sales [aria-label="septembrie 2026"]').click()`);
  await browser.evaluate('document.querySelector(".manager-ai-trigger").click()');
  await waitFor(()=>browser.evaluate(`[...document.querySelectorAll('aside[aria-label="AI Comenzi"] [title]')].some(el=>el.title.endsWith('Accesorii › Pe clienți · 2026-09'))`),'AI shows the selected customer-report month');
@@ -554,6 +558,9 @@ try{
  await browser.evaluate('document.querySelector(".manager-ai-trigger").click()');
  await waitFor(()=>browser.evaluate(`[...document.querySelectorAll('aside[aria-label="AI Comenzi"] [title]')].some(el=>el.title.endsWith('Prepay › Activări · 2026-09'))`),'AI uses the legacy Prepay activation month');
  await browser.evaluate('[...document.querySelectorAll(".prepay-workspace nav button")].find(button=>button.textContent==="Vânzări").click()');
+ // Legacy sales and activation controls keep independent month selections.
+ await waitFor(()=>browser.evaluate(`!!document.querySelector('.prepay-workspace .report-year select')`),'legacy Prepay sales year selector');
+ await browser.evaluate(`(()=>{const selector=document.querySelector('.prepay-workspace .report-year select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(selector,'2026');selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
  await waitFor(()=>browser.evaluate(`!!document.querySelector('.prepay-workspace [aria-label="august 2026"]')`),'legacy Prepay sales month control');
  await browser.evaluate(`document.querySelector('.prepay-workspace [aria-label="august 2026"]').click()`);
  await waitFor(()=>browser.evaluate(`[...document.querySelectorAll('aside[aria-label="AI Comenzi"] [title]')].some(el=>el.title.endsWith('Prepay › Vânzări · 2026-08'))`),'AI uses the legacy Prepay sales month');

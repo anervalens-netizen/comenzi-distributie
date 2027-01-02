@@ -6,7 +6,7 @@ import {consumeOrderLimitApproval,orderLimitApprovalsApi,orderLimitFinalization,
 import {leaveApi} from '@/lib/leave-server';
 import {notificationCenter} from '@/lib/notification-center';
 import {lookupAnafCompany} from '@/lib/anaf';
-import {importsCatalog,importsJobs,importsJob} from '@/lib/import-engine-runtime';
+import {importsCatalog,importsJobs,importsJob,importsZeroActivity} from '@/lib/import-engine-runtime';
 import {simVerification,simVerificationAccess} from '@/lib/sim-verification-api';
 import {captureRequestAuthority,assertRequestAuthority} from '@/lib/request-authority';
 import {writeAuthority} from '@/lib/request-write-context';
@@ -505,6 +505,7 @@ async function authenticatedRoute(req:Request,path:string[],user:User) {
     await check();
     return result;
   }
+  if(path.join('/')==='imports/zero-activity'&&req.method==='GET')return importsZeroActivity(req,user);
   if(path.join('/')==='imports/catalog'&&req.method==='GET')return importsCatalog(req,user);
   if(path.join('/')==='imports/jobs'&&['GET','POST'].includes(req.method))return importsJobs(req,user);
   if(path[0]==='imports'&&path[1]==='jobs'&&path[2]&&path.length<=4)return importsJob(req,user,path[2],path[3]);

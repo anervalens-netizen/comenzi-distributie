@@ -1,3 +1,4 @@
+import {zeroActivityPeriod} from './arsis-zero-activity';
 import type {User} from './types';
 import type {ActivationReport} from './activation-types';
 import {isActivationMailIdentity} from './activation-mail-authority';
@@ -29,6 +30,7 @@ export function automationRequestAllowed(req:Request,user:User) {
     return params.size===2&&params.get('provider')==='digi'&&/^20\d{2}-(0[1-9]|1[0-2])$/.test(params.get('month')||'');
   }
   if(req.method==='GET'&&path==='/api/imports/jobs')return arsisPage(params);
+  if(req.method==='GET'&&path==='/api/imports/zero-activity')return zeroActivityPeriod(params)!==null;
   if(params.size)return false;
   if(req.method==='GET')return path==='/api/auth/session'||path==='/api/imports/catalog'||
     /^\/api\/imports\/jobs\/[0-9a-f-]{36}$/.test(path);

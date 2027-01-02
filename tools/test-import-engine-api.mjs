@@ -9,12 +9,13 @@ import {build} from 'esbuild';
 const root=await mkdtemp(join(tmpdir(),'import-api-test-'));
 const requests=[];
 let journal;
+let journalSequence=[];
 const server=createServer(async(req,res)=>{
  let body='';for await(const b of req)body+=b;
  requests.push({url:req.url,authorization:req.headers.authorization,body:body&&JSON.parse(body)});
  res.setHeader('Content-Type','application/json');
  if(req.method==='GET'&&journal){
-  const result=req.url.startsWith('/v1/jobs?')?journal:{job:journal.jobs[0]};
+  const result=req.url.startsWith('/v1/jobs?')?(journalSequence.length?journalSequence.shift():journal):{job:journal.jobs[0]};
   return res.end(JSON.stringify(result));
  }
  res.end(JSON.stringify({job:body?JSON.parse(body):{actor:{id:'synthetic-manager'}}}));
@@ -22,8 +23,8 @@ const server=createServer(async(req,res)=>{
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 try {
  process.env.MOBIUP_DATA_DIR=root;process.env.IMPORT_ENGINE_URL=`http://127.0.0.1:${server.address().port}`;process.env.IMPORT_ENGINE_KEY='synthetic-key';
- const stubs={server:`export const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};export const requireManager=u=>{if(u.role!=='manager')fail(403,'denied')};export const response=(v,status=200)=>Response.json(v,{status});export const jsonBody=req=>req.json();`,authorization:`export const importAuthorization=(_,u)=>({userId:u.id,profileVersion:1,managerScope:u.managerScope,tokenHash:'synthetic-hash'});export const withImportAuthorization=(_r,_u,fn)=>fn();export const withBusinessImportAuthorization=(_r,_u,fn)=>fn();`};
- await build({entryPoints:[resolve('lib/import-engine-node.ts')],outfile:join(root,'api.mjs'),bundle:true,platform:'node',format:'esm',plugins:[{name:'stubs',setup(b){b.onResolve({filter:/^node:fs\/promises$/},args=>args.namespace==='file'?{path:args.path,namespace:'fsstub'}:undefined);b.onLoad({filter:/.*/,namespace:'fsstub'},()=>({contents:`export * from 'node:fs/promises';export const statfs=async()=>({bavail:100000000000n,bsize:1n});`,loader:'js'}));b.onResolve({filter:/^\.\/(server|import-write-authorization|business-import-authorization)$/},args=>({path:args.path,namespace:'stub'}));b.onLoad({filter:/.*/,namespace:'stub'},args=>({contents:args.path.endsWith('server')?stubs.server:stubs.authorization,loader:'js'}));}}]});
+ const stubs={runtime:`export const postgresBusinessEnabled=()=>true;export const getBusinessRuntime=()=>({database:{read:fn=>fn({dialect:'postgresql',query:async()=>({rows:[{rows:process.env.TEST_ZERO_ROWS||'0'}]})})}});`,server:`export const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};export const requireManager=u=>{if(u.role!=='manager')fail(403,'denied')};export const response=(v,status=200)=>Response.json(v,{status});export const jsonBody=req=>req.json();`,authorization:`export const importAuthorization=(_,u)=>({userId:u.id,profileVersion:1,managerScope:u.managerScope,tokenHash:'synthetic-hash'});export const withImportAuthorization=(_r,_u,fn)=>fn();export const withBusinessImportAuthorization=(_r,_u,fn)=>fn();`};
+ await build({entryPoints:[resolve('lib/import-engine-node.ts')],outfile:join(root,'api.mjs'),bundle:true,platform:'node',format:'esm',plugins:[{name:'stubs',setup(b){b.onResolve({filter:/^node:fs\/promises$/},args=>args.namespace==='file'?{path:args.path,namespace:'fsstub'}:undefined);b.onLoad({filter:/.*/,namespace:'fsstub'},()=>({contents:`export * from 'node:fs/promises';export const statfs=async()=>({bavail:100000000000n,bsize:1n});`,loader:'js'}));b.onResolve({filter:/^\.\/(server|import-write-authorization|business-import-authorization|business-runtime-node)$/},args=>({path:args.path,namespace:'stub'}));b.onLoad({filter:/.*/,namespace:'stub'},args=>({contents:args.path.endsWith('server')?stubs.server:args.path.endsWith('business-runtime-node')?stubs.runtime:stubs.authorization,loader:'js'}));}}]});
  const api=await import(pathToFileURL(join(root,'api.mjs'))),user={id:'synthetic-manager',name:'Synthetic Manager',role:'manager',managerScope:'global'};
  const content=Buffer.from('synthetic input'),hash=createHash('sha256').update(content).digest('hex'),id=randomUUID();
  function submit(bytes=content,overrides={}){return new Request('http://local/api/imports/jobs',{method:'POST',headers:{'X-Import-Id':id,'X-Import-Kind':'sales_agent','X-Import-Filename':'example.xlsx','X-Import-Sha256':hash,'X-Import-Date-Start':'2026-01-01','X-Import-Date-End':'2026-01-31',...overrides},body:bytes});}
@@ -84,5 +85,32 @@ try {
   journal=invalid;
   await assert.rejects(()=>list(),e=>e.status===502);
  }
+ // The new route does not return journal or row details to any caller.
+ const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Bucharest'}).format(new Date());
+ const end=new Date(Date.parse(today+'T00:00:00Z')-86400000).toISOString().slice(0,10),start=end.slice(0,7)+'-01';
+ const zeroReq=()=>new Request('http://local/api/imports/zero-activity?'+new URLSearchParams({kind:'sales_agent',start,end}));
+ const service={...automation,active:1};
+ await assert.rejects(()=>api.importsZeroActivity(zeroReq(),{...user,active:1}),e=>e.status===403);
+ await assert.rejects(()=>api.importsZeroActivity(zeroReq(),{...service,active:0}),e=>e.status===403);
+ await assert.rejects(()=>api.importsZeroActivity(zeroReq(),{...service,managerScope:'assigned'}),e=>e.status===403);
+ const rejected={kind:'sales_agent',state:'failed',phase:'preview',receipt:null,error:{code:'validation_failed'},source:{date_start:start,date_end:end}};
+ journal={jobs:[rejected],next_cursor:null};
+ const zero=await(await api.importsZeroActivity(zeroReq(),service)).json();
+ assert.deepEqual(zero,{version:1,kind:'sales_agent',period:{start,end},rows:0,source:'postgresql',verified:true});
+ assert.equal(requests.at(-1).url.includes('limit=100'),true);
+ journal.jobs=[{...rejected,state:'completed'}];
+ assert.equal((await(await api.importsZeroActivity(zeroReq(),service)).json()).verified,false);
+ journal.jobs=[rejected];process.env.TEST_ZERO_ROWS='1';
+ assert.equal((await(await api.importsZeroActivity(zeroReq(),service)).json()).verified,false);
+ delete process.env.TEST_ZERO_ROWS;
+ // An overlapping job arriving after the initial page must invalidate the
+ // zero observation even if no destination rows have been committed.
+ const before={jobs:[rejected],next_cursor:null};
+ const after={jobs:[{...rejected,state:'queued'},rejected],next_cursor:null};
+ journalSequence=[before,after];
+ const changed=await(await api.importsZeroActivity(zeroReq(),service)).json();
+ assert.equal(changed.rows,0);assert.equal(changed.verified,false);
+ assert.equal(journalSequence.length,0);
+
  console.log('Import API synthetic tests passed');
 } finally {await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true});}

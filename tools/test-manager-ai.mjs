@@ -32,7 +32,7 @@ const {outputFiles} = await build({
         if (globalThis.syntheticMissingPreview) return Response.json({jobs:[{state:'completed'}]});
         return Response.json({jobs:[{id:'test-import',kind:'sim_activations_digi',state:'completed',source:{date_start:'2026-06-01',date_end:'2026-06-22'},preview:{rows:17,matchingTR:0}}]});
       }
-      export const importsCatalog=undefined, importsJob=undefined;`}));
+      export const importsCatalog=undefined, importsJob=undefined, importsZeroActivity=undefined;`}));
     const mocks = {
       'activation-api':'activationReport',
       'commercial-focus-api':'commercialFocus',
