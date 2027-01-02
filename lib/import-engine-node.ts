@@ -188,11 +188,18 @@ export async function importsZeroActivity(req:Request,user:User){
   const period=zeroActivityPeriod(new URL(req.url).searchParams);
   if(!period||req.method!=='GET')fail(400,'Perioadă de verificare invalidă.');
   if(!postgresBusinessEnabled())fail(503,'Sursa verificată nu este disponibilă.');
-  const journal=await inspectZeroJournal(period,cursor=>{
+  const fetchPage=(cursor?:string)=>{
     const params=new URLSearchParams({kind:period.kind,limit:'100'});
     if(cursor)params.set('before',cursor);
     return engine('/v1/jobs?'+params.toString());
-  });
+  };
+  const first=await fetchPage();
+  const journal=await inspectZeroJournal(period,cursor=>cursor===undefined?Promise.resolve(first):fetchPage(cursor));
   const result=await getBusinessRuntime().database.read(tx=>inspectZeroActivity(tx,period));
-  return response({...result,verified:journal&&result.verified});
+  // A new submission sorts ahead of the scanned cursor. Recheck the journal
+  // head after the native count and refuse if any entry/cursor changed.
+  // Existing allowed overlapping jobs are terminal rejected previews;
+  // their immutable periods and terminal state cannot transition to writes.
+  const stable=journal&&result.verified&&isDeepStrictEqual(first,await fetchPage());
+  return response({...result,verified:stable});
 }

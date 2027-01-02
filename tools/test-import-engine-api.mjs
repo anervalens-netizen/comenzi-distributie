@@ -9,12 +9,13 @@ import {build} from 'esbuild';
 const root=await mkdtemp(join(tmpdir(),'import-api-test-'));
 const requests=[];
 let journal;
+let journalSequence=[];
 const server=createServer(async(req,res)=>{
  let body='';for await(const b of req)body+=b;
  requests.push({url:req.url,authorization:req.headers.authorization,body:body&&JSON.parse(body)});
  res.setHeader('Content-Type','application/json');
  if(req.method==='GET'&&journal){
-  const result=req.url.startsWith('/v1/jobs?')?journal:{job:journal.jobs[0]};
+  const result=req.url.startsWith('/v1/jobs?')?(journalSequence.length?journalSequence.shift():journal):{job:journal.jobs[0]};
   return res.end(JSON.stringify(result));
  }
  res.end(JSON.stringify({job:body?JSON.parse(body):{actor:{id:'synthetic-manager'}}}));
@@ -102,5 +103,14 @@ try {
  journal.jobs=[rejected];process.env.TEST_ZERO_ROWS='1';
  assert.equal((await(await api.importsZeroActivity(zeroReq(),service)).json()).verified,false);
  delete process.env.TEST_ZERO_ROWS;
+ // An overlapping job arriving after the initial page must invalidate the
+ // zero observation even if no destination rows have been committed.
+ const before={jobs:[rejected],next_cursor:null};
+ const after={jobs:[{...rejected,state:'queued'},rejected],next_cursor:null};
+ journalSequence=[before,after];
+ const changed=await(await api.importsZeroActivity(zeroReq(),service)).json();
+ assert.equal(changed.rows,0);assert.equal(changed.verified,false);
+ assert.equal(journalSequence.length,0);
+
  console.log('Import API synthetic tests passed');
 } finally {await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true});}
