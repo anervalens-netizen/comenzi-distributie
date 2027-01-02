@@ -199,6 +199,9 @@ try {
   // The simplified manager view owns a separately keyed customer report.
   await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Accesorii manager fixture').click();true");
   await waitFor("document.querySelector('.manager-commerce')!==null&&document.querySelector('.client-sales-table')?.textContent.includes('a 00')");
+  // The contextual report defaults independently of wall-clock year.
+  await select('.client-sales .report-year select','2026');
+  await waitFor("document.querySelector('.client-sales [aria-label=\"septembrie 2026\"]')!==null");
   await click('[aria-label="septembrie 2026"]');
   await waitFor("document.querySelector('.client-sales-source')?.textContent.includes('28.09.2026')");
   await click('.client-sales-cards button:nth-child(2)');
@@ -243,6 +246,8 @@ try {
   check(!(await evaluate("document.querySelector('.prepay-legacy-sales').textContent.includes('Media')")),'Legacy segment totals do not invent a credit-only mean');
   await click('.prepay-legacy-sales .commerce-details summary');
   check(await evaluate("document.querySelectorAll('.prepay-legacy-sales .commerce-product-table tbody tr').length===2"),'Legacy Prepay keeps the underlying SIM and card products reachable');
+  await select('.prepay-workspace .report-year select','2026');
+  await waitFor("document.querySelector('.prepay-workspace [aria-label=\"august 2026\"]')!==null");
   await click('[aria-label="august 2026"]');
   await waitFor("document.querySelector('.prepay-legacy-sales .distribution-metric strong')?.textContent==='4 buc.'");
   check(await evaluate("document.querySelector('.prepay-legacy-sales .distribution-metric>span:last-child').textContent.replaceAll(String.fromCharCode(160),' ')==='40,00 RON'"),'Changing the legacy month updates quantities and value');
