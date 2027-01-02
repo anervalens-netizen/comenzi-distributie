@@ -29,3 +29,29 @@ export async function inspectZeroActivity(transaction:SqlReader,period:Period){
   if(rows<0)throw Error('Invalid row count');
   return {version:1,kind:period.kind,period:{start:period.start,end:period.end},rows,source:'postgresql',verified:rows===0};
 }
+
+/** Traverse the authoritative internal journal, including older future-dated jobs.
+ * Never infer exhaustiveness from creation dates. No job data leaves this function. */
+export async function inspectZeroJournal(period:Period,fetchPage:(cursor?:string)=>Promise<unknown>){
+  let cursor:string|undefined;
+  const seen=new Set<string>();
+  for(let pageIndex=0;pageIndex<100;pageIndex++){
+    const page=await fetchPage(cursor) as {jobs?:unknown[],next_cursor?:unknown};
+    if(!Array.isArray(page.jobs)||page.jobs.length>100)throw Error('Journal evidence unavailable');
+    for(const entry of page.jobs){
+      const job=entry as {kind?:string,state?:string,phase?:string,receipt?:unknown,error?:{code?:string},source?:{date_start?:string,date_end?:string}};
+      const start=job.source?.date_start,end=job.source?.date_end;
+      if(job.kind!==period.kind||!start||!end||!validDate(start)||!validDate(end)||start>end)throw Error('Invalid journal period');
+      if(start<=period.end&&end>=period.start){
+        // Only a proven rejected preview (no write authority or receipt) can
+        // coexist with zero activity. Failed commits are not equivalent.
+        if(job.state!=='failed'||job.phase!=='preview'||job.error?.code!=='validation_failed'||job.receipt!=null)return false;
+      }
+    }
+    const next=page.next_cursor;
+    if(next===null)return true;
+    if(typeof next!=='string'||!page.jobs.length||!/^[A-Za-z0-9_-]{1,256}$/.test(next)||seen.has(next))throw Error('Invalid journal cursor');
+    seen.add(next);cursor=next;
+  }
+  throw Error('Journal coverage exceeded verification bound');
+}

@@ -1,4 +1,4 @@
-import {inspectZeroActivity,zeroActivityPeriod} from './arsis-zero-activity';
+import {inspectZeroActivity,inspectZeroJournal,zeroActivityPeriod} from './arsis-zero-activity';
 import {getBusinessRuntime,postgresBusinessEnabled} from './business-runtime-node';
 import {automationKind,isAutomationId,automationName,arsisPage,arsisKind} from './automation-authority';
 import {createHash,randomUUID} from 'node:crypto';
@@ -188,5 +188,11 @@ export async function importsZeroActivity(req:Request,user:User){
   const period=zeroActivityPeriod(new URL(req.url).searchParams);
   if(!period||req.method!=='GET')fail(400,'Perioadă de verificare invalidă.');
   if(!postgresBusinessEnabled())fail(503,'Sursa verificată nu este disponibilă.');
-  return response(await getBusinessRuntime().database.read(tx=>inspectZeroActivity(tx,period)));
+  const journal=await inspectZeroJournal(period,cursor=>{
+    const params=new URLSearchParams({kind:period.kind,limit:'100'});
+    if(cursor)params.set('before',cursor);
+    return engine('/v1/jobs?'+params.toString());
+  });
+  const result=await getBusinessRuntime().database.read(tx=>inspectZeroActivity(tx,period));
+  return response({...result,verified:journal&&result.verified});
 }
